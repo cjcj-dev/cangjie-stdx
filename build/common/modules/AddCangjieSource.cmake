@@ -525,6 +525,9 @@ function(add_cangjie_library target_name
         set(bc_depends ${resolved_depends} ${CANGJIELIB_SOURCE_DIR} ${target_name})
         set(bc_cangjie_path ${CMAKE_BINARY_DIR}/modules/${output_cj_lib_dir})
     endif()
+    # The postBuild bitcode target compiles against published modules. The in-build
+    # bitcode edge compiles the same package as ${target_name}, so it must use the
+    # same environment, including the host macro closure path for macro consumers.
     set(_cj_bc_compile_env
         "CANGJIE_PATH=${bc_cangjie_path}"
         "LIBRARY_PATH=${CMAKE_BINARY_DIR}/lib"
@@ -549,7 +552,7 @@ function(add_cangjie_library target_name
             add_custom_command(
                 OUTPUT ${output_lto_bc_full_name}
                 COMMAND ${CMAKE_COMMAND} -E make_directory ${output_bc_dir}
-                COMMAND ${CMAKE_COMMAND} -E env ${_cj_bc_compile_env}
+                COMMAND ${CMAKE_COMMAND} -E env ${_cj_lib_compile_env}
                         ${COMPILE_BC_CMD}
                 # ${target_name}_bc depends on ${target_name} so they will not run simultaneously. <target> and <target>_bc
                 # compile the same package, which means they may write the same bc cache file. Running simultaneously
