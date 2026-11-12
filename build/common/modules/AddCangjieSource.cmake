@@ -23,6 +23,26 @@ else()
     set(STDX_HOST_PATH_SEP ":")
 endif()
 
+# Host cjc loads macro dependencies in place, even when producing target packages.
+function(cj_get_host_library_config out_lib_dir out_env)
+    if(CMAKE_CROSSCOMPILING)
+        set(lib_dir "${STDX_HOST_STDX_LIB_DIR}")
+        set(runtime_dir "${STDX_HOST_RUNTIME_LIB_DIR}")
+    else()
+        string(TOLOWER "${TARGET_TRIPLE_DIRECTORY_PREFIX}_cjnative${SANITIZER_SUBPATH}" host_lib_dir)
+        set(lib_dir "${CMAKE_BINARY_DIR}/lib/${host_lib_dir}")
+        set(runtime_dir "$ENV{CANGJIE_HOME}/runtime/lib/${host_lib_dir}")
+    endif()
+    set(search_path "${lib_dir}${STDX_HOST_PATH_SEP}${runtime_dir}${STDX_HOST_PATH_SEP}${CMAKE_BINARY_DIR}/lib")
+    if(NOT "$ENV{${STDX_HOST_LIB_PATH_ENV}}" STREQUAL "")
+        string(APPEND search_path "${STDX_HOST_PATH_SEP}$ENV{${STDX_HOST_LIB_PATH_ENV}}")
+    endif()
+    # Preserve Windows PATH as one argument when expanding a CMake command list.
+    string(REPLACE ";" "\;" search_path "${search_path}")
+    set(${out_lib_dir} "${lib_dir}" PARENT_SCOPE)
+    set(${out_env} "${STDX_HOST_LIB_PATH_ENV}=${search_path}" PARENT_SCOPE)
+endfunction()
+
 # Resolve a list of CMake target names / plain file paths to the actual output
 # files those targets produce, so that add_custom_command(OUTPUT) DEPENDS can
 # track them via file timestamps.
@@ -113,6 +133,7 @@ function(add_cangjie_macro_library_in_local target_name)
     else()
         set(output_dir "${CMAKE_BINARY_DIR}/${CANGJIE_LIB_DIR}/${TARGET_TRIPLE_DIRECTORY_PREFIX}_${BACKEND}/${CANGJIELIB_MODULE_NAME}/${CANGJIELIB_OUTPUT_DIR}")
     endif()
+    cj_get_host_library_config(_host_stdx_lib_dir _host_library_env)
 
     set(full_package_name "${CANGJIELIB_PACKAGE_NAME}")
     if(NOT ("${CANGJIELIB_MODULE_NAME}" STREQUAL ""))
@@ -162,7 +183,6 @@ function(add_cangjie_macro_library_in_local target_name)
         file(GLOB source_files CONFIGURE_DEPENDS ${CANGJIELIB_SOURCE_DIR}/*.cj)
     endif()
 
-    set(_macro_library_path "${CMAKE_BINARY_DIR}/lib")
     set(_macro_compile_env
         "CANGJIE_PATH=${CMAKE_BINARY_DIR}/modules/${output_cj_lib_dir}")
     if(CANGJIELIB_HOST_CLOSURE)
@@ -170,7 +190,9 @@ function(add_cangjie_macro_library_in_local target_name)
         stdx_host_compile_environment(_macro_compile_env)
         list(APPEND resolved_depends "${STDX_HOST_CJC}")
     else()
-        list(APPEND _macro_compile_env "LIBRARY_PATH=${_macro_library_path}")
+        list(APPEND _macro_compile_env
+            "LIBRARY_PATH=${CMAKE_BINARY_DIR}/lib"
+            "${_host_library_env}")
     endif()
 
     # cjc --compile-macro links against stdx dylibs with @rpath install names but does not
@@ -392,6 +414,7 @@ function(add_cangjie_library target_name
     endforeach()
 
     string(TOLOWER ${TARGET_TRIPLE_DIRECTORY_PREFIX}_${BACKEND} output_cj_lib_dir)
+    cj_get_host_library_config(_host_stdx_lib_dir _host_library_env)
     if(CANGJIELIB_LINK_MACRO_LIBS)
         set(_compile_stdx_dylib_dir "${CMAKE_BINARY_DIR}/lib/${output_cj_lib_dir}${SANITIZER_SUBPATH}")
         # Host macros and their host-only dependencies precede target publication paths.
@@ -408,9 +431,11 @@ function(add_cangjie_library target_name
     set(COMPILE_BC_CMD
         ${COMPILE_CMD}
         --lto=full
-        $<$<BOOL:${IOS}>:--experimental>
         ${output_argument}
         ${output_lto_bc_full_name})
+    if(IOS)
+        list(APPEND COMPILE_BC_CMD --experimental)
+    endif()
     set(COMPILE_CMD ${COMPILE_CMD} ${output_argument} ${output_full_name})
     
     if(CANGJIE_CODEGEN_CJNATIVE_BACKEND)
@@ -428,8 +453,6 @@ function(add_cangjie_library target_name
     if(CANGJIE_BUILD_STDLIB_WITH_COVERAGE)
         list(APPEND COMPILE_CMD "--coverage")
     endif()
-
-    set(ENV{${STDX_HOST_LIB_PATH_ENV}} "$ENV{${STDX_HOST_LIB_PATH_ENV}}${STDX_HOST_PATH_SEP}${CMAKE_BINARY_DIR}/lib")
 
     cj_resolve_depends(resolved_depends ${CANGJIELIB_DEPENDS})
 
@@ -452,6 +475,9 @@ function(add_cangjie_library target_name
         endif()
         list(APPEND _cj_lib_compile_env
             "${STDX_HOST_LIB_PATH_ENV}=${_cj_host_lib_prefix}${_cj_stdx_dylib_dir}${STDX_HOST_PATH_SEP}${_cj_runtime_lib_dir}${STDX_HOST_PATH_SEP}$ENV{${STDX_HOST_LIB_PATH_ENV}}")
+    else()
+        # Host cjc may still load macro dependencies in place for this package.
+        list(APPEND _cj_lib_compile_env "${_host_library_env}")
     endif()
 
     if(NOT CMAKE_BUILD_STAGE STREQUAL "postBuild")
@@ -489,16 +515,20 @@ function(add_cangjie_library target_name
         set_target_properties(${target_name} PROPERTIES CJ_OUTPUT_FILE ${output_full_name})
     endif()
     if(CMAKE_BUILD_STAGE STREQUAL "postBuild")
-        set(bc_depends ${CANGJIELIB_DEPENDS} ${CANGJIELIB_SOURCE_DIR})
+        set(bc_depends ${resolved_depends} ${CANGJIELIB_SOURCE_DIR})
         if(CMAKE_CROSSCOMPILING)
             set(bc_cangjie_path ${CMAKE_SOURCE_DIR}/${target_dir}/${TRIPLE}/${lowercase_build_type}/stdx)
         else()
             set(bc_cangjie_path ${CMAKE_SOURCE_DIR}/${target_dir}/${lowercase_build_type}/stdx)
         endif()
     else()
-        set(bc_depends ${CANGJIELIB_DEPENDS} ${CANGJIELIB_SOURCE_DIR} ${target_name})
+        set(bc_depends ${resolved_depends} ${CANGJIELIB_SOURCE_DIR} ${target_name})
         set(bc_cangjie_path ${CMAKE_BINARY_DIR}/modules/${output_cj_lib_dir})
     endif()
+    set(_cj_bc_compile_env
+        "CANGJIE_PATH=${bc_cangjie_path}"
+        "LIBRARY_PATH=${CMAKE_BINARY_DIR}/lib"
+        "${_host_library_env}")
     if(CANGJIE_CODEGEN_CJNATIVE_BACKEND
        AND NOT WIN32
        AND (NOT DARWIN OR IOS))
@@ -506,25 +536,27 @@ function(add_cangjie_library target_name
             add_custom_target(
                 ${target_name}_bc ALL
                 COMMAND ${CMAKE_COMMAND} -E make_directory ${output_bc_dir}
-                COMMAND ${CMAKE_COMMAND} -E env "CANGJIE_PATH=${bc_cangjie_path}" "LIBRARY_PATH=${CMAKE_BINARY_DIR}/lib"
+                COMMAND ${CMAKE_COMMAND} -E env ${_cj_bc_compile_env}
                         ${COMPILE_BC_CMD}
                 BYPRODUCTS ${output_lto_bc_full_name}
                 # The ${target_name}_bc depends on ${target_name} so they will not run simultaneously. <target> and <target>_bc
                 # compile the same package, which means they may write the same bc cache file. Running simultaneously
                 # may cause IO error on windows in some cases.
                 DEPENDS ${bc_depends}
-                COMMENT "Generating ${target_name}_bc")
+                COMMENT "Generating ${target_name}_bc"
+                VERBATIM)
         else()
             add_custom_command(
                 OUTPUT ${output_lto_bc_full_name}
                 COMMAND ${CMAKE_COMMAND} -E make_directory ${output_bc_dir}
-                COMMAND ${CMAKE_COMMAND} -E env ${_cj_lib_compile_env}
+                COMMAND ${CMAKE_COMMAND} -E env ${_cj_bc_compile_env}
                         ${COMPILE_BC_CMD}
                 # ${target_name}_bc depends on ${target_name} so they will not run simultaneously. <target> and <target>_bc
                 # compile the same package, which means they may write the same bc cache file. Running simultaneously
                 # may cause IO error on windows in some cases.
-                DEPENDS ${target_name} ${bc_depends}
-                COMMENT "Generating ${target_name}_bc")
+                DEPENDS ${bc_depends}
+                COMMENT "Generating ${target_name}_bc"
+                VERBATIM)
 
             add_custom_target(
                 ${target_name}_bc ALL
