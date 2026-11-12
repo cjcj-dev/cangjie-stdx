@@ -159,42 +159,27 @@ class CHIRDeserializerImpl {
         }
     }
 
-    private func convertMode(local: CHIRFormat_Mode): Mode {
-        return match (local) {
-            case CHIRFormat_Mode.Mode_NONE => Mode.Absent
-            case CHIRFormat_Mode.Mode_MAYBE => Mode.Maybe
-            case CHIRFormat_Mode.Mode_MUST => Mode.Must
-        }
-    }
-
-    private func readModalInfo(base: CHIRFormat_Type): ModalInfo {
-        if (let Some(m) <- base.GetModal()) {
-            return ModalInfo(local: convertMode(m.GetLocal()))
-        }
-        return ModalInfo()
-    }
-
-    private func getBasicTypeFromBuilder(typeFormat: CHIRFormat_CHIRTypeKind, modal: ModalInfo): Option<Type> {
+    private func getBasicTypeFromBuilder(typeFormat: CHIRFormat_CHIRTypeKind) : Option<Type> {
         return match (typeFormat) {
-            case CHIRFormat_CHIRTypeKind.CHIRTypeKind_BOOLEAN => BoolType.get(modal: modal)
-            case CHIRFormat_CHIRTypeKind.CHIRTypeKind_INT8 => IntType.getInt8(modal: modal)
-            case CHIRFormat_CHIRTypeKind.CHIRTypeKind_INT16 => IntType.getInt16(modal: modal)
-            case CHIRFormat_CHIRTypeKind.CHIRTypeKind_INT32 => IntType.getInt32(modal: modal)
-            case CHIRFormat_CHIRTypeKind.CHIRTypeKind_INT64 => IntType.getInt64(modal: modal)
-            case CHIRFormat_CHIRTypeKind.CHIRTypeKind_INT_NATIVE => IntType.getIntNative(modal: modal)
-            case CHIRFormat_CHIRTypeKind.CHIRTypeKind_UINT8 => IntType.getUInt8(modal: modal)
-            case CHIRFormat_CHIRTypeKind.CHIRTypeKind_UINT16 => IntType.getUInt16(modal: modal)
-            case CHIRFormat_CHIRTypeKind.CHIRTypeKind_UINT32 => IntType.getUInt32(modal: modal)
-            case CHIRFormat_CHIRTypeKind.CHIRTypeKind_UINT64 => IntType.getUInt64(modal: modal)
-            case CHIRFormat_CHIRTypeKind.CHIRTypeKind_UINT_NATIVE => IntType.getUIntNative(modal: modal)
-            case CHIRFormat_CHIRTypeKind.CHIRTypeKind_FLOAT16 => FloatType.getFloat16(modal: modal)
-            case CHIRFormat_CHIRTypeKind.CHIRTypeKind_FLOAT32 => FloatType.getFloat32(modal: modal)
-            case CHIRFormat_CHIRTypeKind.CHIRTypeKind_FLOAT64 => FloatType.getFloat64(modal: modal)
-            case CHIRFormat_CHIRTypeKind.CHIRTypeKind_C_STRING => CStringType.get(modal: modal)
-            case CHIRFormat_CHIRTypeKind.CHIRTypeKind_UNIT => UnitType.get(modal: modal)
-            case CHIRFormat_CHIRTypeKind.CHIRTypeKind_NOTHING => NothingType.get(modal: modal)
-            case CHIRFormat_CHIRTypeKind.CHIRTypeKind_RUNE => RuneType.get(modal: modal)
-            case CHIRFormat_CHIRTypeKind.CHIRTypeKind_THIS => ThisType.get(modal: modal)
+            case CHIRFormat_CHIRTypeKind.CHIRTypeKind_BOOLEAN => BoolType.get()
+            case CHIRFormat_CHIRTypeKind.CHIRTypeKind_INT8 => IntType.getInt8()
+            case CHIRFormat_CHIRTypeKind.CHIRTypeKind_INT16 => IntType.getInt16()
+            case CHIRFormat_CHIRTypeKind.CHIRTypeKind_INT32 => IntType.getInt32()
+            case CHIRFormat_CHIRTypeKind.CHIRTypeKind_INT64 => IntType.getInt64()
+            case CHIRFormat_CHIRTypeKind.CHIRTypeKind_INT_NATIVE => IntType.getIntNative()
+            case CHIRFormat_CHIRTypeKind.CHIRTypeKind_UINT8 => IntType.getUInt8()
+            case CHIRFormat_CHIRTypeKind.CHIRTypeKind_UINT16 => IntType.getUInt16()
+            case CHIRFormat_CHIRTypeKind.CHIRTypeKind_UINT32 => IntType.getUInt32()
+            case CHIRFormat_CHIRTypeKind.CHIRTypeKind_UINT64 => IntType.getUInt64()
+            case CHIRFormat_CHIRTypeKind.CHIRTypeKind_UINT_NATIVE => IntType.getUIntNative()
+            case CHIRFormat_CHIRTypeKind.CHIRTypeKind_FLOAT16 => FloatType.getFloat16()
+            case CHIRFormat_CHIRTypeKind.CHIRTypeKind_FLOAT32 => FloatType.getFloat32()
+            case CHIRFormat_CHIRTypeKind.CHIRTypeKind_FLOAT64 => FloatType.getFloat64()
+            case CHIRFormat_CHIRTypeKind.CHIRTypeKind_C_STRING => CStringType.get()
+            case CHIRFormat_CHIRTypeKind.CHIRTypeKind_UNIT => UnitType.get()
+            case CHIRFormat_CHIRTypeKind.CHIRTypeKind_NOTHING => NothingType.get()
+            case CHIRFormat_CHIRTypeKind.CHIRTypeKind_RUNE => RuneType.get()
+            case CHIRFormat_CHIRTypeKind.CHIRTypeKind_THIS => ThisType.get()
             case _ => None
         }
     }
@@ -236,8 +221,8 @@ class CHIRDeserializerImpl {
         }
     }
 
-    private func getBasicTypeFromBuilder(typeFormat: UInt32, modal!: ModalInfo = ModalInfo()): Option<Type> {
-        return getBasicTypeFromBuilder(EnumValuesCHIRFormat_CHIRTypeKind(UInt8(typeFormat)), modal)
+    private func getBasicTypeFromBuilder(typeFormat: UInt32) : Option<Type> {
+        return getBasicTypeFromBuilder(EnumValuesCHIRFormat_CHIRTypeKind(UInt8(typeFormat)))
     }
 
     private func getType(id: UInt32): Type {
@@ -251,9 +236,8 @@ class CHIRDeserializerImpl {
             case CHIRFormat_TypeElem.TypeElem_TYPE =>
                 let t = pkgFormat.GetTypesAsType(id - 1).getOrThrow()
                 let kind = t.GetKind()
-                let modal = readModalInfo(t)
                 // some types, that don't have argTys, can be directly constructed from kind
-                let basicType = getBasicTypeFromBuilder(kind, modal)
+                let basicType = getBasicTypeFromBuilder(kind)
                 if (let Some(ty) <- basicType) {
                     ty
                 } else {
@@ -261,66 +245,56 @@ class CHIRDeserializerImpl {
                     let tk = convertTypeKind(kind)
                     match (tk) {
                         case TypeKind.Tuple =>
-                            TupleType.get(argTys.toArray(), modal: modal)
+                            TupleType.get(argTys.toArray())
                         case TypeKind.Ref =>
                             RefType.get(argTys[0])
                         case TypeKind.Box =>
                             BoxType.get(argTys[0])
                         case TypeKind.CPointer =>
-                            CPointerType.get(argTys[0], modal: modal)
+                            CPointerType.get(argTys[0])
                         case _ => throw IllegalArgumentException("Unsupported type kind '${tk}'.")
                     }
                 }
             case CHIRFormat_TypeElem.TypeElem_RAWARRAYTYPE =>
                 let rawArrayType = pkgFormat.GetTypesAsRawArrayType(id - 1).getOrThrow()
-                let base = rawArrayType.GetBase().getOrThrow()
-                let modal = readModalInfo(base)
-                let elemTy = getType(base.GetArgTys().first.getOrThrow())
+                let elemTy = getType(rawArrayType.GetBase().getOrThrow().GetArgTys().first.getOrThrow())
                 let dims = rawArrayType.GetDims()
-                RawArrayType.get(elemTy, dims, modal: modal)
+                RawArrayType.get(elemTy, dims)
             case CHIRFormat_TypeElem.TypeElem_VARRAYTYPE =>
                 let varrayType = pkgFormat.GetTypesAsVArrayType(id - 1).getOrThrow()
-                let base = varrayType.GetBase().getOrThrow()
-                let modal = readModalInfo(base)
-                let elemTy = getType(base.GetArgTys().first.getOrThrow())
+                let elemTy = getType(varrayType.GetBase().getOrThrow().GetArgTys().first.getOrThrow())
                 let size = varrayType.GetSize()
-                VArrayType.get(elemTy, size, modal: modal)
+                VArrayType.get(elemTy, size)
             case CHIRFormat_TypeElem.TypeElem_FUNCTYPE =>
                 let funcType = pkgFormat.GetTypesAsFuncType(id - 1).getOrThrow()
-                let base = funcType.GetBase().getOrThrow()
-                let modal = readModalInfo(base)
-                let argTyIndices = base.GetArgTys()
+                let argTyIndices = funcType.GetBase().getOrThrow().GetArgTys()
                 let retTy = getType(argTyIndices.last.getOrThrow())
                 let argTys = collectArrayList<Type>(getTypeAs<Type>(argTyIndices.slice(0, argTyIndices.size - 1))).toArray()
                 let hasVarArg = funcType.GetHasVarArg()
                 let isCFuncType = funcType.GetIsCFuncType()
-                FuncType.get(argTys, retTy, varArg: hasVarArg, cFunc: isCFuncType, modal: modal)
+                FuncType.get(argTys, retTy, varArg: hasVarArg, cFunc: isCFuncType)
             case CHIRFormat_TypeElem.TypeElem_CUSTOMTYPE =>
                 let customType = pkgFormat.GetTypesAsCustomType(id - 1).getOrThrow()
-                let base = customType.GetBase().getOrThrow()
-                let modal = readModalInfo(base)
-                let typeKind = convertTypeKind(base.GetKind())
+                let typeKind = convertTypeKind(customType.GetBase().getOrThrow().GetKind())
                 let def = customType.GetCustomTypeDef()
-                let typeArgs = getType(base.GetArgTys())
+                let typeArgs = getType(customType.GetBase().getOrThrow().GetArgTys())
                 match (typeKind) {
                     case TypeKind.ClassLike =>
                         let classDef = getCustomTypeDefAs<ClassLikeDef>(def)
-                        ClassLikeType.get(classDef, typeArgs, modal: modal)
+                        ClassLikeType.get(classDef, typeArgs)
                     case TypeKind.Struct =>
                         let structDef = getCustomTypeDefAs<StructDef>(def)
-                        StructType.get(structDef, typeArgs, modal: modal)
+                        StructType.get(structDef, typeArgs)
                     case TypeKind.Enum =>
                         let enumDef = getCustomTypeDefAs<EnumDef>(def)
-                        EnumType.get(enumDef, typeArgs, modal: modal)
+                        EnumType.get(enumDef, typeArgs)
                     case _ => throw IllegalArgumentException("Invalid custom type kind '${typeKind}'.")
                 }
             case CHIRFormat_TypeElem.TypeElem_GENERICTYPE =>
                 let genericType = pkgFormat.GetTypesAsGenericType(id - 1).getOrThrow()
-                let base = genericType.GetBase().getOrThrow()
-                let modal = readModalInfo(base)
                 let identifier = genericType.GetIdentifier()
                 let srcCodeIdentifier = genericType.GetSrcCodeIdentifier()
-                let result = GenericType.get(identifier, srcCodeIdentifier, modal: modal)
+                let result = GenericType.get(identifier, srcCodeIdentifier)
                 genericTypeConfig.add((result, genericType))
                 result
             case CHIRFormat_TypeElem.TypeElem_NONE =>
@@ -673,12 +647,10 @@ class CHIRDeserializerImpl {
         var result: BlockGroup
         if (let Some(owner) <- tryGetValueAs<Function>(blockGroupFormat.GetOwnedFunc())) {
             result = BlockGroup("", owner)
-        } else if (let Some(lambda) <- tryGetExpressionAs<Lambda>(blockGroupFormat.GetOwnedExpression())) {
-            result = BlockGroup("", lambda)
-        } else if (let Some(owner) <- tryGetExpressionAs<Exclave>(blockGroupFormat.GetOwnedExpression())) {
-            result = BlockGroup("", owner)
+        } else if (let Some(owner) <- tryGetExpressionAs<Lambda>(blockGroupFormat.GetOwnedExpression())) {
+            result = BlockGroup("", owner._result.getOrThrow())
         } else {
-            throw CHIRException("Invalid owner: expected a function, lambda, or Exclave")
+            throw CHIRException("Invalid owner: expected a function or lambda.")
         }
         return result
     }
@@ -918,16 +890,6 @@ class CHIRDeserializerImpl {
             lambda._parameters.add(getValueAs<Parameter>(id))
         }
         lambda._returnValue = getValueAs<LocalVar>(buffer.GetRetVal())
-        // Nested default-value funcs stay Lambda until closure conversion.
-        // The reverse edge points at the Lambda result LocalVar, same as compiler SetParamDftValHostParam.
-        if (let Some(v) <- tryGetValueAs<Parameter>(buffer.GetParamDftValHostParam())) {
-            lambda._paramDftValHostParam = v
-            v._paramDftValFunc = lambda.result
-        }
-        // Instantiated nested local func points at the generic Lambda (exprs id).
-        if (let Some(v) <- tryGetExpressionAs<Lambda>(buffer.GetGenericDecl())) {
-            lambda._genericDecl = v
-        }
     }
 
     private func convertExprKind(kind: CHIRFormat_CHIRExprKind): ExprKind {
@@ -937,7 +899,6 @@ class CHIRDeserializerImpl {
             case CHIRFormat_CHIRExprKind.CHIRExprKind_BRANCH => ExprKind.Branch
             case CHIRFormat_CHIRExprKind.CHIRExprKind_MULTIBRANCH => ExprKind.MultiBranch
             case CHIRFormat_CHIRExprKind.CHIRExprKind_EXIT => ExprKind.Exit
-            case CHIRFormat_CHIRExprKind.CHIRExprKind_EXCLAVE => ExprKind.Exclave
             case CHIRFormat_CHIRExprKind.CHIRExprKind_TRYAPPLY => ExprKind.TryApply
             case CHIRFormat_CHIRExprKind.CHIRExprKind_TRYINVOKE => ExprKind.TryInvoke
             case CHIRFormat_CHIRExprKind.CHIRExprKind_TRYINTRINSIC => ExprKind.TryIntrinsic
@@ -1011,8 +972,6 @@ class CHIRDeserializerImpl {
             case CHIRFormat_CHIRExprKind.CHIRExprKind_INTRINSIC => ExprKind.Intrinsic
             case CHIRFormat_CHIRExprKind.CHIRExprKind_GETRTTI => ExprKind.GetRtti
             case CHIRFormat_CHIRExprKind.CHIRExprKind_GETRTTISTATIC => ExprKind.GetRttiStatic
-            case CHIRFormat_CHIRExprKind.CHIRExprKind_STARTREGION => ExprKind.StartRegion
-            case CHIRFormat_CHIRExprKind.CHIRExprKind_ENDREGION => ExprKind.EndRegion
         }
     }
 
@@ -1436,12 +1395,6 @@ class CHIRDeserializerImpl {
                 Constant(getValueAs<LiteralValue>(operands[0]))
             case ExprKind.Exit =>
                 Exit()
-            case ExprKind.Exclave =>
-                Exclave()
-            case ExprKind.StartRegion =>
-                StartRegion()
-            case ExprKind.EndRegion =>
-                EndRegion()
             case ExprKind.GetException =>
                 GetException()
             case ExprKind.GetRtti =>
@@ -1880,10 +1833,9 @@ class CHIRDeserializerImpl {
             function._originalLambdaInfo = deserializeFuncSigInfo(v)
         }
 
-        // Set paramDftValHostParam
-        if (let Some(v) <- tryGetValueAs<Parameter>(funcFormat.GetParamDftValHostParam())) {
-            function._paramDftValHostParam = v
-            v._paramDftValFunc = function
+        // Set paramDftValHostFunc
+        if (let Some(v) <- tryGetValueAs<Function>(funcFormat.GetParamDftValHostFunc())) {
+            function._paramDftValHostFunc = v
         }
 
         // Set parameters
