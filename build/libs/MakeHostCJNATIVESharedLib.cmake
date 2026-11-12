@@ -111,7 +111,6 @@ if(STDX_HOST_CLOSURE_ENABLED)
         list(APPEND STDX_HOST_BASE_LINK_FLAGS
             -shared
             -static
-            -fstack-protector-all
             -Wl,--no-insert-timestamp
             -Wl,--export-all-symbols
             "${STDX_HOST_CJ_LIB_PATH}/section.o"
