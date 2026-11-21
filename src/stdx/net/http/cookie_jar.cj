@@ -578,11 +578,10 @@ func parseAttributes(cookie: Cookie, cookieAttributesList: Array<String>, defaul
         let (attributeName, attributeValue) = getAttributeNameAndValue(cookieAttribute) ?? continue
 
         match (attributeName) {
-            // expires-av = "Expires=" sane-cookie-date
-            // sane-cookie-date = <rfc1123-date, defined in [RFC2616], Section 3.3.1>
+            // RFC 6265 5.2.1: interpret received Expires as a cookie-date.
             case "expires" =>
-                if (parseExpires(cookie, attributeValue)) {
-                    continue
+                if (let Some(expires) <- parseCookieDate(attributeValue)) {
+                    cookie._expires = expires
                 }
             case "max-age" =>
                 if (attributeValue.isEmpty()) {
@@ -622,24 +621,6 @@ func parseAttributes(cookie: Cookie, cookieAttributesList: Array<String>, defaul
                 cookie._others.add(cookieAttribute.trimAscii())
         }
     }
-}
-
-func parseExpires(cookie: Cookie, attributeValue: String): Bool {
-    if (attributeValue.isEmpty()) {
-        return true
-    }
-    let time = try {
-        // Preserve the RFC1123 path, including the timezone forms it already accepts.
-        DateTime.parse(attributeValue, DateTimeFormat.RFC1123)
-    } catch (e: TimeParseException) {
-        // Received cookies also use the more permissive cookie-date grammar.
-        parseCookieDate(attributeValue) ?? return true
-    }
-    if (!isCookieExpiresValid(time.year)) {
-        return true
-    }
-    cookie._expires = time
-    return false
 }
 
 // RFC 6265 5.1.1: order-independent fields; delimiters partition tokens and
