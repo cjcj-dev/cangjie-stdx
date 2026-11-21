@@ -624,23 +624,131 @@ func parseAttributes(cookie: Cookie, cookieAttributesList: Array<String>, defaul
     }
 }
 
-func parseExpires(cookie: Cookie, attributeValue: String) {
+func parseExpires(cookie: Cookie, attributeValue: String): Bool {
     if (attributeValue.isEmpty()) {
         return true
     }
-    try {
-        let time = DateTime.parse(attributeValue, DateTimeFormat.RFC1123)
-        if (!isCookieExpiresValid(time.year)) {
-            return true
-        }
-        cookie._expires = time
-    // if the attribute-value failed to parse as a cookie date,
-    // ignore the cookie-av
-    // RFC 6265 5.2.1.
+    let time = try {
+        // Preserve the RFC1123 path, including the timezone forms it already accepts.
+        DateTime.parse(attributeValue, DateTimeFormat.RFC1123)
     } catch (e: TimeParseException) {
+        // Received cookies also use the more permissive cookie-date grammar.
+        parseCookieDate(attributeValue) ?? return true
+    }
+    if (!isCookieExpiresValid(time.year)) {
         return true
     }
+    cookie._expires = time
     return false
+}
+
+// RFC 6265 5.1.1: order-independent fields; delimiters partition tokens and
+// the hour, minute and second stay together. Weekday and timezone are ignored.
+private func parseCookieDate(value: String): ?DateTime {
+    var time: ?(Int64, Int64, Int64) = None
+    var day = -1
+    var month = -1
+    var year = -1
+    var end = 0
+    while (end < value.size) {
+        if (isCookieDateDelimiter(value[end])) {
+            end++
+            continue
+        }
+        let start = end
+        while (end < value.size && !isCookieDateDelimiter(value[end])) {
+            end++
+        }
+        let token = value[start..end]
+        if (time.isNone()) {
+            if (let Some(parsed) <- parseCookieDateTime(token)) {
+                time = Some(parsed)
+                continue
+            }
+        }
+        if (let Some((number, length)) <- readCookieDateDigits(token, 0, 4)) {
+            if (day < 0 && length <= 2) {
+                day = number
+            } else if (year < 0 && length >= 2) {
+                year = number
+            }
+        } else if (month < 0) {
+            month = parseCookieDateMonth(token)
+        }
+    }
+    let (hour, minute, second) = time ?? return None
+    if (year < 0 || month < 0 || day < 1) {
+        return None
+    }
+    if (year <= 69) {
+        year += 2000
+    } else if (year <= 99) {
+        year += 1900
+    }
+    if (!isCookieExpiresValid(year)) {
+        return None
+    }
+    try {
+        return DateTime.of(year: year, month: month, dayOfMonth: day, hour: hour,
+            minute: minute, second: second, timeZone: TimeZone.UTC)
+    } catch (e: IllegalArgumentException) {
+        // Includes invalid calendar dates and out-of-range time fields.
+        return None
+    }
+}
+
+private func isCookieDateDelimiter(b: Byte): Bool {
+    return b == 0x09 || (0x20 <= b && b <= 0x2f) || (0x3b <= b && b <= 0x40) ||
+        (0x5b <= b && b <= 0x60) || (0x7b <= b && b <= 0x7e)
+}
+
+private func parseCookieDateTime(token: String): ?(Int64, Int64, Int64) {
+    let (hour, h) = readCookieDateDigits(token, 0, 2) ?? return None
+    if (h == token.size || token[h] != b':') {
+        return None
+    }
+    let (minute, m) = readCookieDateDigits(token, h + 1, 2) ?? return None
+    let next = h + 1 + m
+    if (next == token.size || token[next] != b':') {
+        return None
+    }
+    let (second, _) = readCookieDateDigits(token, next + 1, 2) ?? return None
+    return (hour, minute, second)
+}
+
+// A token may have a non-digit suffix; a longer run of digits is not a match.
+private func readCookieDateDigits(token: String, start: Int64, max: Int64): ?(Int64, Int64) {
+    var end = start
+    var number = 0
+    while (end < token.size && token[end].isAsciiNumber()) {
+        if (end - start == max) {
+            return None
+        }
+        number = number * 10 + Int64(token[end] - b'0')
+        end++
+    }
+    return if (end == start) { None } else { Some((number, end - start)) }
+}
+
+private func parseCookieDateMonth(token: String): Int64 {
+    if (token.size < 3 || !token[0].isAsciiLetter() || !token[1].isAsciiLetter() || !token[2].isAsciiLetter()) {
+        return -1
+    }
+    match (token[..3].toAsciiLower()) {
+        case "jan" => 1
+        case "feb" => 2
+        case "mar" => 3
+        case "apr" => 4
+        case "may" => 5
+        case "jun" => 6
+        case "jul" => 7
+        case "aug" => 8
+        case "sep" => 9
+        case "oct" => 10
+        case "nov" => 11
+        case "dec" => 12
+        case _ => -1
+    }
 }
 
 /**
