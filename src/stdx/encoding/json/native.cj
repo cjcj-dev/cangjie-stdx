@@ -210,6 +210,12 @@ func buildParseErrorMessage(parser: JsonParser): String {
     return "Parse Error: [Line]: ${errRowAndCol[0]}, [Pos]: ${errRowAndCol[1]}, [Error]: Unexpected character: \'${errStr}\'."
 }
 
+private class UnescapedControlCharacter <: Exception {
+    init() {
+        super("Unescaped control character in JSON string.")
+    }
+}
+
 func parseString(str: String): JsonValue {
     if (str.size == 0) {
         throw JsonException("JSON string is empty.")
@@ -224,8 +230,11 @@ func parseString(str: String): JsonValue {
             throw JsonException("Failed to parse JSON data.")
         }
         return res
-    } catch (_: Exception) {
+    } catch (e: Exception) {
         let errMsg = buildParseErrorMessage(parser)
+        if (e is UnescapedControlCharacter) {
+            throw JsonException("Invalid JSON data: ${errMsg} ${e.message}")
+        }
         throw JsonException("Invalid JSON data: ${errMsg}")
     }
 }
@@ -623,7 +632,7 @@ func parseJsonString(parser: JsonParser): JsonString {
         // JSON strings must escape all control characters (U+0000..U+001F).
         // Accepting them here creates values that strict JSON parsers reject.
         if (next < 0x20) {
-            throw JsonException()
+            throw UnescapedControlCharacter()
         }
         parser.offset++
     }
@@ -637,7 +646,7 @@ func parseJsonString(parser: JsonParser): JsonString {
     while (next != b'\"') {
         // Control characters are not allowed unescaped inside a JSON string.
         if (next < 0x20) {
-            throw JsonException()
+            throw UnescapedControlCharacter()
         }
         if (next == b'\\') {
             parser.strCache.add(all: parser.data[tmpStart..parser.offset])
