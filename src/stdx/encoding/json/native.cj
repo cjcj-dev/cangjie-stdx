@@ -658,8 +658,6 @@ func parseJsonString(parser: JsonParser): JsonString {
             parser.offset++
             handleEscape(parser)
             tmpStart = parser.offset + 1
-        } else if (next < 0x20) {
-            throw JsonException()
         }
         parser.offset++
         next = requireCurrentByte(parser)
@@ -795,9 +793,9 @@ func parseString(str: String @local!): JsonValue @local! {
         } catch (e: Exception) {
             let errMsg = buildParseErrorMessage(parser)
             if (e is UnescapedControlCharacter) {
-                throw JsonException("The json data is Non-standard, please check:\n${errMsg} ${e.message}")
+                throw JsonException("Invalid JSON data: ${errMsg} ${e.message}")
             }
-            throw JsonException("The json data is Non-standard, please check:\n${errMsg}")
+            throw JsonException("Invalid JSON data: ${errMsg}")
         }
     }
 }
@@ -1232,8 +1230,6 @@ exclave func parseJsonString(parser: JsonParser @local!): JsonString @local! {
             parser.offset++
             handleEscape(parser)
             tmpStart = parser.offset + 1
-        } else if (next < 0x20) {
-            throw JsonException()
         }
         parser.offset++
         next = requireCurrentByte(parser)
