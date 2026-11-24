@@ -194,6 +194,10 @@ function(add_cangjie_macro_library_in_local target_name)
             "LIBRARY_PATH=${CMAKE_BINARY_DIR}/lib"
             "${_host_library_env}")
     endif()
+    # Contract macro plugins read the package identity from the macro build environment.
+    list(APPEND _macro_compile_env
+        "CANGJIE_STDX_CONTRACT_PKG_NAME=${full_package_name}"
+        "CANGJIE_STDX_CONTRACT_META_DIR=${CMAKE_BINARY_DIR}/${CANGJIE_LIB_DIR}/${output_cj_lib_dir}")
 
     # cjc --compile-macro links against stdx dylibs with @rpath install names but does not
     # set LC_RPATH. On macOS, stage plugin.manager next to the macro and add @loader_path.
@@ -281,7 +285,7 @@ function(add_cangjie_library target_name
         PACKAGE_NAME
         MODULE_NAME
         SOURCE_DIR)
-    set(multi_value_args SOURCES DEPENDS FFI LINK_MACRO_LIBS)
+    set(multi_value_args SOURCES DEPENDS FFI LINK_MACRO_LIBS EXTRA_COMPILE_FLAGS)
     cmake_parse_arguments(
         CANGJIELIB
         "${options}"
@@ -335,6 +339,24 @@ function(add_cangjie_library target_name
     endif()
 
     list(APPEND cangjie_compile_flags "--experimental" "--enable-local-mode")
+    # Whether local-mode APIs themselves are compiled is decided by the user-defined condition
+    # `local_mode_api`. It is always passed explicitly: cjc rejects @When that references an
+    # undefined condition, and rejects a repeated key (e.g. another `--cfg local_mode_api=...`
+    # from CANGJIE_BUILD_ARGS), so it cannot be bypassed silently.
+    # Note: once any key-value `--cfg` is given, cjc no longer reads a package's cfg.toml.
+    # That is intended for src/stdx/encoding/json/cfg.toml, which only provides the default
+    # for cjpm builds; a package that relies on its own cfg.toml must not be built with this.
+    if(CANGJIE_ENABLE_LOCAL_MODE_API)
+        list(APPEND cangjie_compile_flags "--cfg" "local_mode_api=on")
+    else()
+        list(APPEND cangjie_compile_flags "--cfg" "local_mode_api=off")
+    endif()
+
+    # Per-target extra cjc options (e.g. conditional-compilation variables for a specific
+    # package). Applied to both the object build and the LTO bitcode rebuild.
+    if(CANGJIELIB_EXTRA_COMPILE_FLAGS)
+        list(APPEND cangjie_compile_flags ${CANGJIELIB_EXTRA_COMPILE_FLAGS})
+    endif()
 
     if(NOT ("${CANGJIELIB_MODULE_NAME}" STREQUAL ""))
         set(output_full_name "${output_dir}/${CANGJIELIB_MODULE_NAME}.${CANGJIELIB_PACKAGE_NAME}")
@@ -459,6 +481,18 @@ function(add_cangjie_library target_name
 
     cj_resolve_depends(resolved_depends ${CANGJIELIB_DEPENDS})
 
+    # Expose the package identity to contract macro plugins: `CANGJIE_STDX_CONTRACT_PKG_NAME`
+    # turns `.cmeta` records and clause origins into package-qualified names, and the shared
+    # `CANGJIE_STDX_CONTRACT_META_DIR` lets sibling packages of one build discover each
+    # other's records.
+    # These are injected into every Cangjie library build environment; only contract macro
+    # plugins consume them, other packages ignore them harmlessly.
+    set(_contract_pkg_name "${CANGJIELIB_PACKAGE_NAME}")
+    if(NOT ("${CANGJIELIB_MODULE_NAME}" STREQUAL ""))
+        set(_contract_pkg_name "${CANGJIELIB_MODULE_NAME}.${CANGJIELIB_PACKAGE_NAME}")
+    endif()
+    set(_contract_meta_dir "${CMAKE_BINARY_DIR}/${CANGJIE_LIB_DIR}/${output_cj_lib_dir}")
+
     set(_cj_compile_path "${CMAKE_BINARY_DIR}/modules/${output_cj_lib_dir}")
     if(STDX_HOST_CLOSURE_ENABLED AND CANGJIELIB_LINK_MACRO_LIBS)
         set(_cj_compile_path
@@ -466,7 +500,9 @@ function(add_cangjie_library target_name
     endif()
     set(_cj_lib_compile_env
         "CANGJIE_PATH=${_cj_compile_path}"
-        "LIBRARY_PATH=${CMAKE_BINARY_DIR}/lib")
+        "LIBRARY_PATH=${CMAKE_BINARY_DIR}/lib"
+        "CANGJIE_STDX_CONTRACT_PKG_NAME=${_contract_pkg_name}"
+        "CANGJIE_STDX_CONTRACT_META_DIR=${_contract_meta_dir}")
     if(CANGJIELIB_LINK_MACRO_LIBS)
         set(_cj_stdx_dylib_dir "${CMAKE_BINARY_DIR}/lib/${output_cj_lib_dir}${SANITIZER_SUBPATH}")
         set(_cj_runtime_lib_dir "$ENV{CANGJIE_HOME}/runtime/lib/${output_cj_lib_dir}${SANITIZER_SUBPATH}")
@@ -534,6 +570,8 @@ function(add_cangjie_library target_name
     set(_cj_bc_compile_env
         "CANGJIE_PATH=${bc_cangjie_path}"
         "LIBRARY_PATH=${CMAKE_BINARY_DIR}/lib"
+        "CANGJIE_STDX_CONTRACT_PKG_NAME=${_contract_pkg_name}"
+        "CANGJIE_STDX_CONTRACT_META_DIR=${_contract_meta_dir}"
         "${_host_library_env}")
     if(CANGJIE_CODEGEN_CJNATIVE_BACKEND
        AND NOT WIN32
@@ -615,7 +653,7 @@ function(add_cangjie_library target_name
     endif()
     if(CMAKE_BUILD_STAGE STREQUAL "postBuild")
         if(CMAKE_CROSSCOMPILING)
-            if(${CANGJIELIB_PACKAGE_NAME} STREQUAL "actors.macros")
+            if(CANGJIELIB_PACKAGE_NAME MATCHES "^(actors|contract)\\.macros$")
                 set(install_files "${CANGJIE_CJPM_DIR}/${target_dir}/${lowercase_build_type}/stdx/${file_name}.cjo")
             else()
                 set(install_files "${CANGJIE_CJPM_DIR}/${target_dir}/${TRIPLE}/${lowercase_build_type}/stdx/${file_name}.cjo")

@@ -272,6 +272,40 @@ set_target_properties(stdx.unittest.data PROPERTIES LINKER_LANGUAGE C)
 install(TARGETS stdx.unittest.data DESTINATION ${output_triple_name}_${CJNATIVE_BACKEND}${SANITIZER_SUBPATH}/static/stdx)
 
 make_cangjie_lib(
+    unittest.concurrent IS_SHARED
+    DEPENDS cangjie${BACKEND_TYPE}StdxUnittestConcurrent
+    CANGJIE_STD_LIB_LINK
+        std-core
+        std-math
+        std-time
+        std-runtime
+        std-random
+        std-ref
+        std-sync
+        std-collection
+        std-collection.concurrent
+        std-unittest.common
+    OBJECTS ${output_cj_object_dir}/stdx/unittest.concurrent.o)
+
+add_library(stdx.unittest.concurrent STATIC ${output_cj_object_dir}/stdx/unittest.concurrent.o)
+set_target_properties(stdx.unittest.concurrent PROPERTIES LINKER_LANGUAGE C)
+install(TARGETS stdx.unittest.concurrent DESTINATION ${output_triple_name}_${CJNATIVE_BACKEND}${SANITIZER_SUBPATH}/static/stdx)
+
+make_cangjie_lib(
+    unittest.sync IS_SHARED
+    DEPENDS cangjie${BACKEND_TYPE}StdxUnittestSync
+    CANGJIE_STDX_LIB_DEPENDS unittest.concurrent
+    CANGJIE_STD_LIB_LINK
+        std-core
+        std-sync
+        std-time
+    OBJECTS ${output_cj_object_dir}/stdx/unittest.sync.o)
+
+add_library(stdx.unittest.sync STATIC ${output_cj_object_dir}/stdx/unittest.sync.o)
+set_target_properties(stdx.unittest.sync PROPERTIES LINKER_LANGUAGE C)
+install(TARGETS stdx.unittest.sync DESTINATION ${output_triple_name}_${CJNATIVE_BACKEND}${SANITIZER_SUBPATH}/static/stdx)
+
+make_cangjie_lib(
     net IS_SHARED
     DEPENDS cangjie${BACKEND_TYPE}StdxNet
     CANGJIE_STD_LIB_LINK std-core
@@ -504,6 +538,46 @@ else()
     set(actors_macros_full_name ${CANGJIE_CJPM_DIR}/${target_dir}/${lowercase_build_type}/stdx/lib-macro_stdx.actors.macros${CMAKE_SHARED_LIBRARY_SUFFIX})
     install(FILES ${actors_macros_full_name} DESTINATION ${output_stdx_cj_lib_dir}/dynamic/stdx)
     install(FILES ${actors_macros_full_name} DESTINATION ${output_stdx_cj_lib_dir}/static/stdx)
+endif()
+
+make_cangjie_lib(
+    contract.runtime IS_SHARED
+    DEPENDS cangjie${BACKEND_TYPE}ContractRuntime
+    CANGJIE_STD_LIB_LINK std-core std-sync
+    OBJECTS ${output_cj_object_dir}/stdx/contract.runtime.o)
+
+add_library(stdx.contract.runtime STATIC ${output_cj_object_dir}/stdx/contract.runtime.o)
+set_target_properties(stdx.contract.runtime PROPERTIES LINKER_LANGUAGE C)
+install(TARGETS stdx.contract.runtime DESTINATION ${output_triple_name}_${CJNATIVE_BACKEND}${SANITIZER_SUBPATH}/static/stdx)
+
+if(NOT CMAKE_BUILD_STAGE STREQUAL "postBuild")
+    make_cangjie_lib(
+        contract.macros IS_SHARED IS_MACRO
+        DEPENDS
+            cangjie${BACKEND_TYPE}ContractRuntime
+            cangjie${BACKEND_TYPE}ContractMacrosTokens
+            cangjie${BACKEND_TYPE}ContractMacrosSyntax
+            cangjie${BACKEND_TYPE}ContractMacrosParse
+            cangjie${BACKEND_TYPE}ContractMacrosValidation
+            cangjie${BACKEND_TYPE}ContractMacrosInheritance
+            cangjie${BACKEND_TYPE}ContractMacrosGenerate
+            cangjie${BACKEND_TYPE}ContractMacros
+        CANGJIE_STD_LIB_LINK std-core std-ast std-collection std-fs std-env std-convert std-sync
+        OBJECTS
+            ${output_cj_object_dir}/stdx/contract.runtime.o
+            ${output_cj_object_dir}/stdx/contract.macros.tokens.o
+            ${output_cj_object_dir}/stdx/contract.macros.syntax.o
+            ${output_cj_object_dir}/stdx/contract.macros.parse.o
+            ${output_cj_object_dir}/stdx/contract.macros.validation.o
+            ${output_cj_object_dir}/stdx/contract.macros.inheritance.o
+            ${output_cj_object_dir}/stdx/contract.macros.generate.o
+            ${output_cj_object_dir}/stdx/contract.macros.o)
+else()
+    string(TOLOWER ${TARGET_TRIPLE_DIRECTORY_PREFIX}_${CJNATIVE_BACKEND} output_stdx_cj_lib_dir)
+    set(output_stdx_cj_lib_dir ${output_stdx_cj_lib_dir}${SANITIZER_SUBPATH})
+    set(contract_macros_full_name ${CANGJIE_CJPM_DIR}/${target_dir}/${lowercase_build_type}/stdx/lib-macro_stdx.contract.macros${CMAKE_SHARED_LIBRARY_SUFFIX})
+    install(FILES ${contract_macros_full_name} DESTINATION ${output_stdx_cj_lib_dir}/dynamic/stdx)
+    install(FILES ${contract_macros_full_name} DESTINATION ${output_stdx_cj_lib_dir}/static/stdx)
 endif()
 
 if(NOT CANGJIE_BUILD_WITHOUT_EFFECT_HANDLERS)
@@ -1200,6 +1274,30 @@ add_cangjie_library(
     DEPENDS ${UNITTEST_DATA_DEPENDENCIES})
 
 add_cangjie_library(
+    cangjie${BACKEND_TYPE}StdxUnittestConcurrent
+    NO_SUB_PKG
+    IS_STDXLIB
+    IS_PACKAGE
+    IS_CJNATIVE_BACKEND
+    PACKAGE_NAME "unittest.concurrent"
+    MODULE_NAME "stdx"
+    SOURCES ${UNITTEST_CONCURRENT_SRCS}
+    SOURCE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/stdx/unittest/concurrent
+    DEPENDS ${UNITTEST_CONCURRENT_DEPENDENCIES})
+
+add_cangjie_library(
+    cangjie${BACKEND_TYPE}StdxUnittestSync
+    NO_SUB_PKG
+    IS_STDXLIB
+    IS_PACKAGE
+    IS_CJNATIVE_BACKEND
+    PACKAGE_NAME "unittest.sync"
+    MODULE_NAME "stdx"
+    SOURCES ${UNITTEST_SYNC_SRCS}
+    SOURCE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/stdx/unittest/sync
+    DEPENDS ${UNITTEST_SYNC_DEPENDENCIES})
+
+add_cangjie_library(
     cangjie${BACKEND_TYPE}StdxNet
     NO_SUB_PKG
     IS_PACKAGE
@@ -1289,6 +1387,99 @@ add_cangjie_library(
     SOURCE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/stdx/actors/macros
     DEPENDS ${ACTORS_MACROS_DEPENDENCIES})
 
+add_cangjie_library(
+    cangjie${BACKEND_TYPE}ContractRuntime
+    NO_SUB_PKG
+    IS_PACKAGE
+    IS_CJNATIVE_BACKEND
+    PACKAGE_NAME "contract.runtime"
+    MODULE_NAME "stdx"
+    SOURCES ${CONTRACT_RUNTIME_SRCS}
+    SOURCE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/stdx/contract/runtime
+    # The global switch in runtime.cj is baked in when this package is compiled. cjc reads
+    # `cfg.toml` from the working directory, which is the build directory here (not the
+    # package source dir), so the shipped runtime must be built with the checks explicitly
+    # enabled; disabling them requires rebuilding this package with `--cfg "contract_check=off"`.
+    EXTRA_COMPILE_FLAGS --cfg "contract_check=on"
+    DEPENDS ${CONTRACT_RUNTIME_DEPENDENCIES})
+
+add_cangjie_library(
+    cangjie${BACKEND_TYPE}ContractMacrosTokens
+    NO_SUB_PKG
+    IS_PACKAGE
+    IS_CJNATIVE_BACKEND
+    PACKAGE_NAME "contract.macros.tokens"
+    MODULE_NAME "stdx"
+    SOURCES ${CONTRACT_MACROS_TOKENS_SRCS}
+    SOURCE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/stdx/contract/macros/tokens
+    DEPENDS ${CONTRACT_MACROS_TOKENS_DEPENDENCIES})
+
+add_cangjie_library(
+    cangjie${BACKEND_TYPE}ContractMacrosSyntax
+    NO_SUB_PKG
+    IS_PACKAGE
+    IS_CJNATIVE_BACKEND
+    PACKAGE_NAME "contract.macros.syntax"
+    MODULE_NAME "stdx"
+    SOURCES ${CONTRACT_MACROS_SYNTAX_SRCS}
+    SOURCE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/stdx/contract/macros/syntax
+    DEPENDS ${CONTRACT_MACROS_SYNTAX_DEPENDENCIES})
+
+add_cangjie_library(
+    cangjie${BACKEND_TYPE}ContractMacrosParse
+    NO_SUB_PKG
+    IS_PACKAGE
+    IS_CJNATIVE_BACKEND
+    PACKAGE_NAME "contract.macros.parse"
+    MODULE_NAME "stdx"
+    SOURCES ${CONTRACT_MACROS_PARSE_SRCS}
+    SOURCE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/stdx/contract/macros/parse
+    DEPENDS ${CONTRACT_MACROS_PARSE_DEPENDENCIES})
+
+add_cangjie_library(
+    cangjie${BACKEND_TYPE}ContractMacrosValidation
+    NO_SUB_PKG
+    IS_PACKAGE
+    IS_CJNATIVE_BACKEND
+    PACKAGE_NAME "contract.macros.validation"
+    MODULE_NAME "stdx"
+    SOURCES ${CONTRACT_MACROS_VALIDATION_SRCS}
+    SOURCE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/stdx/contract/macros/validation
+    DEPENDS ${CONTRACT_MACROS_VALIDATION_DEPENDENCIES})
+
+add_cangjie_library(
+    cangjie${BACKEND_TYPE}ContractMacrosInheritance
+    NO_SUB_PKG
+    IS_PACKAGE
+    IS_CJNATIVE_BACKEND
+    PACKAGE_NAME "contract.macros.inheritance"
+    MODULE_NAME "stdx"
+    SOURCES ${CONTRACT_MACROS_INHERITANCE_SRCS}
+    SOURCE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/stdx/contract/macros/inheritance
+    DEPENDS ${CONTRACT_MACROS_INHERITANCE_DEPENDENCIES})
+
+add_cangjie_library(
+    cangjie${BACKEND_TYPE}ContractMacrosGenerate
+    NO_SUB_PKG
+    IS_PACKAGE
+    IS_CJNATIVE_BACKEND
+    PACKAGE_NAME "contract.macros.generate"
+    MODULE_NAME "stdx"
+    SOURCES ${CONTRACT_MACROS_GENERATE_SRCS}
+    SOURCE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/stdx/contract/macros/generate
+    DEPENDS ${CONTRACT_MACROS_GENERATE_DEPENDENCIES})
+
+add_cangjie_library(
+    cangjie${BACKEND_TYPE}ContractMacros
+    NO_SUB_PKG
+    IS_PACKAGE
+    IS_CJNATIVE_BACKEND
+    PACKAGE_NAME "contract.macros"
+    MODULE_NAME "stdx"
+    SOURCES ${CONTRACT_MACROS_SRCS}
+    SOURCE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/stdx/contract/macros
+    DEPENDS ${CONTRACT_MACROS_DEPENDENCIES})
+
 if(NOT CANGJIE_CJPM_BUILD_TYPE AND NOT CANGJIE_BUILD_WITHOUT_SYNTAX)
     if(DARWIN)
         set(syntaxFFI_flags -lc++)
@@ -1297,6 +1488,15 @@ if(NOT CANGJIE_CJPM_BUILD_TYPE AND NOT CANGJIE_BUILD_WITHOUT_SYNTAX)
     else()
         set(syntaxFFI_flags -lstdc++)
     endif()
+    # Both static and shared syntaxFFI variants are produced now; link the
+    # shared one explicitly so libstdx.syntax.so records a deterministic
+    # DT_NEEDED on libstdx.syntaxFFI.so instead of whichever variant the
+    # linker happens to pick from the build lib dir.
+    if(DARWIN)
+        set(syntaxFFI_link_flag -lstdx.syntaxFFI)
+    else()
+        set(syntaxFFI_link_flag -l:libstdx.syntaxFFI${CMAKE_SHARED_LIBRARY_SUFFIX})
+    endif()
 
     make_cangjie_lib(
         syntax IS_SHARED
@@ -1304,13 +1504,14 @@ if(NOT CANGJIE_CJPM_BUILD_TYPE AND NOT CANGJIE_BUILD_WITHOUT_SYNTAX)
         DEPENDS
             cangjie${BACKEND_TYPE}Syntax
             stdx.syntaxFFI
+            stdx.syntaxFFI-shared
             cangjie-flatbuffers
             cangjie${BACKEND_TYPE}Flatbuffers
         CANGJIE_STD_LIB_LINK std-core std-collection std-sync std-convert std-fs std-sort std-ast
         OBJECTS ${output_cj_object_dir}/stdx/syntax.o
         FORCE_LINK_ARCHIVES stdx.syntaxFFI cangjie-flatbuffers
         FLAGS ${syntaxFFI_flags}
-            -lstdx.syntaxFFI
+            ${syntaxFFI_link_flag}
             $<$<BOOL:${OHOS}>:-lunwind>
             $<$<NOT:$<BOOL:${WIN32}>>:-ldl>
             ${EXCLUDE_FLATBUFFERS_OPTION}
