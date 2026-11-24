@@ -218,6 +218,9 @@ private class UnescapedControlCharacter <: Exception {
     }
 }
 
+// Shared by the plain and the local-mode (@When[local_mode_api == "on"]) string parsers.
+const INVALID_JSON_STRING_CONTROL_CHARACTER = "Unescaped control character in JSON string."
+
 func parseString(str: String): JsonValue {
     if (str.size == 0) {
         throw JsonException("JSON string is empty.")
@@ -616,8 +619,6 @@ func isHexNum(char: UInt8): Bool {
 }
 
 func parseJsonString(parser: JsonParser): JsonString {
-    const INVALID_JSON_STRING_CONTROL_CHARACTER = "Unescaped control character in JSON string."
-
     if (requireCurrentByte(parser) != b'\"') {
         throw JsonException("Failed to parse JSON string.")
     }
@@ -791,8 +792,11 @@ func parseString(str: String @local!): JsonValue @local! {
                 throw JsonException()
             }
             res
-        } catch (_: Exception) {
+        } catch (e: Exception) {
             let errMsg = buildParseErrorMessage(parser)
+            if (e is UnescapedControlCharacter) {
+                throw JsonException("The json data is Non-standard, please check:\n${errMsg} ${e.message}")
+            }
             throw JsonException("The json data is Non-standard, please check:\n${errMsg}")
         }
     }
@@ -1204,7 +1208,7 @@ exclave func parseJsonString(parser: JsonParser @local!): JsonString @local! {
             break
         }
         if (next < 0x20) {
-            throw JsonException()
+            throw UnescapedControlCharacter(INVALID_JSON_STRING_CONTROL_CHARACTER)
         }
         parser.offset++
     }
@@ -1216,6 +1220,10 @@ exclave func parseJsonString(parser: JsonParser @local!): JsonString @local! {
     var next = parser.data[parser.offset]
     var tmpStart = start
     while (next != b'\"') {
+        // Control characters are not allowed unescaped inside a JSON string.
+        if (next < 0x20) {
+            throw UnescapedControlCharacter(INVALID_JSON_STRING_CONTROL_CHARACTER)
+        }
         if (next == b'\\') {
             let segment = parser.data[tmpStart..parser.offset]
             for (index in 0..segment.size) {

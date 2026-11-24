@@ -122,8 +122,23 @@ if(DARWIN)
     endif()
 else()
     if (MINGW)
-        add_library(cangjie-lsp SHARED IMPORTED)
-        set_target_properties(cangjie-lsp PROPERTIES IMPORTED_IMPLIB ${LSP_LIB_DIR}/libcangjie-lsp.dll.a)
+        # Link the LSP artifact the compiler SDK actually installed in tools/lib.
+        # A Release SDK installs the cangjie-lsp-share import library (libcangjie-lsp.dll.a).
+        # A MinGW Debug/RelWithDebInfo SDK (WIN_DEBUG_USE_STATIC_LIB in the compiler's
+        # src/CMakeLists.txt) skips that shared producer and installs only the static
+        # archive libcangjie-lsp.a, so link that archive with the closure the compiler's
+        # cangjie-lsp-share recipe uses (boundscheck-static, -pthread).
+        if(EXISTS "${LSP_LIB_DIR}/libcangjie-lsp.dll.a")
+            add_library(cangjie-lsp SHARED IMPORTED)
+            set_target_properties(cangjie-lsp PROPERTIES IMPORTED_IMPLIB ${LSP_LIB_DIR}/libcangjie-lsp.dll.a)
+        elseif(EXISTS "${LSP_LIB_DIR}/libcangjie-lsp.a")
+            add_library(cangjie-lsp STATIC IMPORTED)
+            set_target_properties(cangjie-lsp PROPERTIES
+                IMPORTED_LOCATION ${LSP_LIB_DIR}/libcangjie-lsp.a
+                INTERFACE_LINK_LIBRARIES "boundscheck-static;-pthread")
+        else()
+            message(FATAL_ERROR "NOT FOUND cangjie-lsp: neither ${LSP_LIB_DIR}/libcangjie-lsp.dll.a nor ${LSP_LIB_DIR}/libcangjie-lsp.a")
+        endif()
         target_link_libraries(${libname} PUBLIC cangjie-lsp)
         target_link_libraries(${libname}-shared PUBLIC cangjie-lsp)
     endif()
@@ -132,10 +147,13 @@ endif()
 if(DARWIN AND NOT IOS)
     # libcangjie-lsp.dylib is installed in <CANGJIE_HOME>/tools/lib, which is not part of
     # dyld's default search path. macOS resolves all load commands eagerly, so without
-    # this rpath the shared library fails to load with "Library not loaded".
+    # an rpath the shared library fails to load with "Library not loaded".
+    # The dylib is installed to <stdx>/<triple>_cjnative/dynamic/stdx and the SDK
+    # publishes <stdx> as <CANGJIE_HOME>/stdx, so resolve tools/lib relative to the
+    # loaded file instead of freezing the build-time SDK path into LC_RPATH.
     set_target_properties(${libname}-shared PROPERTIES
         BUILD_WITH_INSTALL_RPATH ON
-        INSTALL_RPATH "${LSP_LIB_DIR}")
+        INSTALL_RPATH "@loader_path/../../../../tools/lib")
 endif()
 
 # install for dynamic and static lib
