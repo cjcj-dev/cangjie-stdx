@@ -37,18 +37,31 @@ class DarwinCross(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         cls.addClassCleanup(tmp.cleanup)
         cls.root = Path(tmp.name)
-        (cls.root / "CMakeLists.txt").symlink_to(FIXTURE)
+        cls.sdk = cls.root / "MacOSX.sdk"
+        cls.sdk.mkdir()
+        (cls.sdk / "SDKSettings.json").write_text('{"Version": "15.2"}')
+        (cls.root / "CMakeLists.txt").write_text(FIXTURE.read_text().replace("/target/MacOSX.sdk", str(cls.sdk)))
         (cls.root / "stdx").symlink_to(ROOT / "src/stdx", target_is_directory=True)
         host = cls.root / "host-sdk"
         (host / "bin").mkdir(parents=True)
         (host / "bin/cjc").touch(mode=0o755)  # configure only checks identity on PATH
         xcrun = host / "bin/xcrun"
-        xcrun.write_text('#!/bin/sh\ncase "$3" in\n'
-                         '  --show-sdk-path) echo "$2";;\n'
-                         '  --show-sdk-version) [ "$2" = "/target/MacOSX.sdk" ] && echo 15.0;;\nesac\n')
+        xcrun.write_text("""#!/bin/sh
+if [ "$#" != 3 ] || [ "$1" != --sdk ] || [ "$2" != macosx ]; then
+    echo "unsupported xcrun arguments: $*" >&2; exit 2
+fi
+case "$3" in
+    --show-sdk-path) echo "$FIXTURE_SDK"; exit "$FIXTURE_PATH_RC";;
+    --show-sdk-version)
+        if [ "$FIXTURE_VERSION_RC" != 0 ]; then echo "fixture-version-error" >&2; fi
+        echo "$FIXTURE_VERSION"; exit "$FIXTURE_VERSION_RC";;
+    *) echo "unsupported xcrun arguments: $*" >&2; exit 2;;
+esac
+""")
         xcrun.chmod(0o755)
         (host / "third_party/flatbuffers/cangjie").mkdir(parents=True)
-        cls.env = dict(os.environ, CANGJIE_HOME=str(cls.root / "target-sdk"),
+        cls.env = dict(os.environ, FIXTURE_SDK=str(cls.sdk), FIXTURE_VERSION="14.0",
+                       FIXTURE_PATH_RC="0", FIXTURE_VERSION_RC="0", CANGJIE_HOME=str(cls.root / "target-sdk"),
                        STDX_HOST_CANGJIE_HOME=str(host), PATH=str(host / "bin") + os.pathsep + os.environ["PATH"])
         cls.graphs = {}
 
@@ -57,7 +70,8 @@ class DarwinCross(unittest.TestCase):
         if out not in self.graphs:
             cmake("-S", self.root, "-B", out, "-G", "Ninja", f"-DSTDX={ROOT}", f"-DHOST_CPU={cpu}",
                   f"-DPLATFORM={platform}", f"-DCANGJIE_BUILD_WITHOUT_PLUGIN={int(skip_plugin)}",
-                  "-DCMAKE_OSX_ARCHITECTURES=arm64", env=self.env)
+                  "-DCMAKE_OSX_ARCHITECTURES=arm64",
+                  env={**self.env, "FIXTURE_PATH_RC": "7", "FIXTURE_VERSION_RC": "7"})
             self.graphs[out] = ((out / "build.ninja").read_text(),
                                 (out / "cmake_install.cmake").read_text().replace("/./", "/").replace("//", "/"))
         return out, *self.graphs[out]
@@ -104,7 +118,7 @@ class DarwinCross(unittest.TestCase):
     def test_architecture_including_nested_zlib(self):
         out, _, _ = self.configure()
         self.assertIn("CMAKE_OSX_ARCHITECTURES:STRING=x86_64", (out / "CMakeCache.txt").read_text())
-        self.assertEqual((out / "ffi-config").read_text().splitlines(), ["x86_64", "/target/MacOSX.sdk"])
+        self.assertEqual((out / "ffi-config").read_text().splitlines(), ["x86_64", str(self.sdk)])
         # Run the real nested configure/build/install recipe with a no-language
         # zlib project; no platform compiler or third-party source is needed.
         with tempfile.TemporaryDirectory() as tmp:
@@ -153,10 +167,51 @@ class DarwinCross(unittest.TestCase):
         _, graph, _ = self.configure()
         link = self.rule(graph, f"lib/{TARGET}/libstdx.chir.dylib")
         self.assertIn("/ld64.lld ", link)
-        self.assertIn("-syslibroot /target/MacOSX.sdk", link)
-        self.assertIn("-platform_version macos 12.0.0 15.0", link)
+        self.assertIn(f"-syslibroot {self.sdk} -platform_version macos 12.0.0 15.2 ", link)
         self.assertNotIn("--sysroot=", link)
         self.assertNotIn("-B/target/bin", link)
+
+    def sdk_info(self, *definitions, **env):
+        return subprocess.run(["cmake", *definitions, "-P", ROOT / "build/common/modules/ReadDarwinSDKInfo.cmake"],
+                              env={**self.env, **env}, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+
+    def test_default_sdk_uses_xcrun_for_path_and_version(self):
+        result = self.sdk_info()
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn(f"CANGJIE_MACOSX_SDK_PATH: {self.sdk}\n", result.stdout)
+        self.assertIn("CANGJIE_MACOSX_SDK_VERSION: 14.0\n", result.stdout)
+
+    def test_cmake_sysroot_uses_named_version_fallback(self):
+        with tempfile.TemporaryDirectory() as sdk:
+            result = self.sdk_info(f"-DCMAKE_SYSROOT={sdk}")
+            self.assertEqual(result.returncode, 0, result.stdout)
+            self.assertIn(f"CANGJIE_MACOSX_SDK_PATH: {sdk}\n", result.stdout)
+            self.assertIn("CANGJIE_MACOSX_SDK_VERSION: 14.0\n", result.stdout)
+
+    def test_missing_target_sysroot_stops_before_using_other_sdk(self):
+        missing = self.root / "missing.sdk"
+        result = self.sdk_info(f"-DCANGJIE_TARGET_SYSROOT={missing}", f"-DCMAKE_SYSROOT={self.sdk}")
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn(f"macOS SDK directory does not exist: {missing}", result.stdout)
+
+    def test_missing_version_and_failed_xcrun_stops_configuration(self):
+        with tempfile.TemporaryDirectory() as sdk:
+            (Path(sdk) / "SDKSettings.json").write_text("{}")
+            result = self.sdk_info(f"-DCANGJIE_TARGET_SYSROOT={sdk}", FIXTURE_VERSION_RC="7")
+            self.assertNotEqual(result.returncode, 0, result.stdout)
+            self.assertIn("--show-sdk-version failed (rc=7", result.stdout)
+            self.assertIn("fixture-version-error", result.stdout)
+
+    def test_default_sdk_requires_success_and_nonempty_output(self):
+        for env, option in (({"FIXTURE_PATH_RC": "7"}, "--show-sdk-path"),
+                            ({"FIXTURE_SDK": ""}, "--show-sdk-path"),
+                            ({"FIXTURE_VERSION_RC": "7"}, "--show-sdk-version"),
+                            ({"FIXTURE_VERSION": ""}, "--show-sdk-version"),
+                            ({"FIXTURE_VERSION": "unknown"}, "Invalid macOS SDK version")):
+            with self.subTest(env=env):
+                result = self.sdk_info(**env)
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertIn(option, result.stdout)
 
     def test_macos_host_macro_for_chir(self):
         for skip_plugin in (False, True):
