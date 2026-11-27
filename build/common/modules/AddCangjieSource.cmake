@@ -285,7 +285,7 @@ function(add_cangjie_library target_name
         PACKAGE_NAME
         MODULE_NAME
         SOURCE_DIR)
-    set(multi_value_args SOURCES DEPENDS FFI LINK_MACRO_LIBS EXTRA_COMPILE_FLAGS)
+    set(multi_value_args SOURCES DEPENDS FFI LINK_MACRO_LIBS HOST_MACROS EXTRA_COMPILE_FLAGS)
     cmake_parse_arguments(
         CANGJIELIB
         "${options}"
@@ -293,6 +293,7 @@ function(add_cangjie_library target_name
         "${multi_value_args}"
         ${ARGN})
 
+    list(APPEND CANGJIELIB_DEPENDS ${CANGJIELIB_HOST_MACROS})
     # std.ast (SDK) depends on private flatbuffers; ensure it is built into CANGJIE_PATH first.
     if(TARGET cangjieCJNATIVEFlatbuffers AND NOT ("${CANGJIELIB_PACKAGE_NAME}" STREQUAL "flatbuffers"))
         list(APPEND CANGJIELIB_DEPENDS cangjieCJNATIVEFlatbuffers)
@@ -494,7 +495,7 @@ function(add_cangjie_library target_name
     set(_contract_meta_dir "${CMAKE_BINARY_DIR}/${CANGJIE_LIB_DIR}/${output_cj_lib_dir}")
 
     set(_cj_compile_path "${CMAKE_BINARY_DIR}/modules/${output_cj_lib_dir}")
-    if(STDX_HOST_CLOSURE_ENABLED AND CANGJIELIB_LINK_MACRO_LIBS)
+    if(STDX_HOST_CLOSURE_ENABLED AND (CANGJIELIB_LINK_MACRO_LIBS OR CANGJIELIB_HOST_MACROS))
         set(_cj_compile_path
             "${STDX_HOST_MACRO_PATH}${STDX_HOST_PATH_SEP}${_cj_compile_path}")
     endif()
@@ -612,8 +613,10 @@ function(add_cangjie_library target_name
         if(CANGJIE_CODEGEN_CJNATIVE_BACKEND)
             set(TARGET_AR ar)
             if(CMAKE_CROSSCOMPILING)
-                if(IOS)
-                    set(TARGET_AR ${CANGJIE_TARGET_TOOLCHAIN}/ar)
+                if(DARWIN)
+                    if(CANGJIE_TARGET_TOOLCHAIN)
+                        set(TARGET_AR ${CANGJIE_TARGET_TOOLCHAIN}/ar)
+                    endif()
                 elseif(CMAKE_C_COMPILER_ID STREQUAL "Clang")
                     set(TARGET_AR ${CANGJIE_TARGET_TOOLCHAIN}/llvm-ar)
                 else()

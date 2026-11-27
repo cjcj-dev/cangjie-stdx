@@ -42,6 +42,7 @@ TARGET_DICTIONARY = {
     "ohos-arm": "arm-linux-ohos",
     "ohos-x86_64": "x86_64-linux-ohos",
     "windows-x86_64": "x86_64-w64-mingw32",
+    "darwin-x86_64": "x86_64-apple-darwin",
     "ios-simulator-aarch64": "arm64-apple-ios11-simulator",
     "ios-simulator-x86_64": "x86_64-apple-ios11-simulator",
     "ios-aarch64": "arm64-apple-ios11",
@@ -91,6 +92,8 @@ def generate_cmake_defs(args):
             toolchain_file = "ohos_x86_64_clang_toolchain.cmake"
         elif args.target == "x86_64-w64-mingw32":
             toolchain_file = "mingw_x86_64_toolchain.cmake"
+        elif args.target == "x86_64-apple-darwin":
+            toolchain_file = "darwin_x86_64_toolchain.cmake"
         elif "aarch64-linux-android" in args.target:
             toolchain_file = "android_aarch64_toolchain.cmake"
         elif "x86_64-linux-android" in args.target:

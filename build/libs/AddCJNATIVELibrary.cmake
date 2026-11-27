@@ -782,38 +782,68 @@ add_cangjie_library(
     DEPENDS ${STDX_DEPENDENCIES})
 
 if(NOT CANGJIE_CJPM_BUILD_TYPE AND NOT CANGJIE_BUILD_WITHOUT_CHIR)
+    set(macos_cross_macro OFF)
+    if(DARWIN AND MACOS AND CMAKE_CROSSCOMPILING)
+        set(macos_cross_macro ON)
+    endif()
+    # Host CHIR and cross-compiled macOS CHIR both execute this host macro.
+    if(STDX_HOST_CLOSURE_ENABLED AND (macos_cross_macro OR NOT CANGJIE_BUILD_WITHOUT_PLUGIN))
+        make_host_cangjie_flatbuffers_archive()
+        add_cangjie_macro_library_in_local(
+            cangjie${BACKEND_TYPE}ChirToStringMacroHost
+            HOST_CLOSURE
+            NO_SUB_PKG
+            PACKAGE_NAME "chir.to_string_macro"
+            MODULE_NAME "stdx"
+            SOURCE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/stdx/chir/to_string_macro)
+    endif()
+
     set(to_string_macro_install INSTALL)
-    if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROSSCOMPILING AND NOT CMAKE_SKIP_RPATH)
-        # cjc --compile-macro binds its first RPATH to the producer SDK. Keep
-        # that image for build consumers; install a normally linked native image
-        # using the same object pipeline as actors.macros and plugin.
+    set(macro_package "")
+    set(chir_host_macros)
+    if(macos_cross_macro)
+        # Import the target CJO from the normal module directory. Resolve the
+        # executable macro separately from the image-only host search path.
+        set(chir_host_macros cangjie${BACKEND_TYPE}ChirToStringMacroHost)
+        set(macro_package cangjie${BACKEND_TYPE}ChirToStringMacro)
+        set(macro_subdir .)
+    elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROSSCOMPILING AND NOT CMAKE_SKIP_RPATH)
+        # Native cjc --compile-macro binds its first RPATH to the producer SDK.
+        # Build the install image separately and keep the local macro for CHIR.
+        set(macro_package cangjie${BACKEND_TYPE}ChirToStringMacroInstall)
+        set(macro_subdir install-macros)
+    endif()
+    if(macro_package)
         set(to_string_macro_install)
         add_cangjie_library(
-            cangjie${BACKEND_TYPE}ChirToStringMacroInstall
+            ${macro_package}
             NO_SUB_PKG IS_PACKAGE IS_CJNATIVE_BACKEND NO_INSTALL_CJO
-            OUTPUT_DIR install-macros
+            OUTPUT_DIR ${macro_subdir}
             PACKAGE_NAME "chir.to_string_macro"
             MODULE_NAME "stdx"
             SOURCE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/stdx/chir/to_string_macro
             DEPENDS ${CHIR_TOSTRING_MACRO_DEPENDENCIES})
+        set(macro_objects ${output_cj_object_dir}/stdx/${macro_subdir})
         make_cangjie_lib(
             chir.to_string_macro IS_SHARED IS_MACRO
-            DEPENDS cangjie${BACKEND_TYPE}ChirToStringMacroInstall
+            DEPENDS ${macro_package}
             CANGJIE_STD_LIB_LINK std-core std-ast std-collection
-            OBJECTS ${output_cj_object_dir}/stdx/install-macros/chir.to_string_macro.o)
+            OBJECTS ${macro_objects}/chir.to_string_macro.o)
         foreach(variant static dynamic)
-            install(FILES ${output_cj_object_dir}/stdx/install-macros/stdx.chir.to_string_macro.cjo
+            install(FILES ${macro_objects}/stdx.chir.to_string_macro.cjo
                 DESTINATION "${output_triple_name}_${CJNATIVE_BACKEND}${SANITIZER_SUBPATH}/${variant}/stdx")
         endforeach()
     endif()
-    add_cangjie_macro_library_in_local(
-        cangjie${BACKEND_TYPE}ChirToStringMacro
-        ${to_string_macro_install}
-        NO_SUB_PKG
-        PACKAGE_NAME "chir.to_string_macro"
-        MODULE_NAME "stdx"
-        SOURCE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/stdx/chir/to_string_macro
-        DEPENDS ${CHIR_TOSTRING_MACRO_DEPENDENCIES})
+    if(NOT macos_cross_macro)
+        add_cangjie_macro_library_in_local(
+            cangjie${BACKEND_TYPE}ChirToStringMacro
+            ${to_string_macro_install}
+            NO_SUB_PKG
+            PACKAGE_NAME "chir.to_string_macro"
+            MODULE_NAME "stdx"
+            SOURCE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/stdx/chir/to_string_macro
+            DEPENDS ${CHIR_TOSTRING_MACRO_DEPENDENCIES})
+    endif()
 
     add_cangjie_library(
         cangjie${BACKEND_TYPE}Chir
@@ -823,6 +853,7 @@ if(NOT CANGJIE_CJPM_BUILD_TYPE AND NOT CANGJIE_BUILD_WITHOUT_CHIR)
         MODULE_NAME "stdx"
         SOURCES ${CHIR_SRCS}
         SOURCE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/stdx/chir
+        HOST_MACROS ${chir_host_macros}
         DEPENDS ${CHIR_DEPENDENCIES})
     if(TARGET CHIR_FLATC_OUTPUTS)
         add_dependencies(cangjie${BACKEND_TYPE}Chir CHIR_FLATC_OUTPUTS)
@@ -902,18 +933,10 @@ if(NOT CANGJIE_CJPM_BUILD_TYPE AND NOT CANGJIE_BUILD_WITHOUT_CHIR
     # Compile-time macro for host cjc lives in the isolated host closure whenever an
     # explicit host SDK is provided; the shipped target libraries remain under lib/.
     if(STDX_HOST_CLOSURE_ENABLED)
-        make_host_cangjie_flatbuffers_archive()
         set(_host_chir_exclude)
         if(NOT CMAKE_HOST_APPLE AND NOT CMAKE_HOST_WIN32)
             set(_host_chir_exclude -Wl,--exclude-libs=libcangjie-flatbuffers.a)
         endif()
-        add_cangjie_macro_library_in_local(
-            cangjie${BACKEND_TYPE}ChirToStringMacroHost
-            HOST_CLOSURE
-            NO_SUB_PKG
-            PACKAGE_NAME "chir.to_string_macro"
-            MODULE_NAME "stdx"
-            SOURCE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/stdx/chir/to_string_macro)
         make_host_cangjie_shared_lib(
             chir
             SOURCES ${CHIR_SRCS}
