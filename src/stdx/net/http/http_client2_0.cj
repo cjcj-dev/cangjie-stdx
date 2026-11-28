@@ -103,7 +103,7 @@ class HttpClient2 <: HttpClient {
             }
             // clean closed connection
             if (let Some(v) <- closingEngines.get(connnectKey)) {
-                if (v.streams.size == 0) {
+                if (v.activeStreamsSize() == 0) {
                     v.close()
                     closingEngines.remove(connnectKey)
                 }
@@ -116,7 +116,7 @@ class HttpClient2 <: HttpClient {
                 // route the current request to the new engine instead of the
                 // dead one, which would fail with "Connection closed."
                 httpEngine = newHttpEngine
-            } else if (httpEngine.closing || httpEngine.lastStreamId.load() >= httpEngine.maxStreamId) {
+            } else if (httpEngine.closing.load() || httpEngine.lastStreamId.load() >= httpEngine.maxStreamId.load()) {
                 httpLogDebug(logger, "[HttpClient2#request] restart engine to ${connnectKey}")
                 // keep most 2 connections to one server
                 if (closingEngines.contains(connnectKey)) {
@@ -238,9 +238,9 @@ class HttpClient2 <: HttpClient {
 class HttpClientEngine2 {
     let conn: BufferedConn
     let quit: AtomicBool = AtomicBool(false)
-    var closing: Bool = false
+    let closing: AtomicBool = AtomicBool(false)
     // max stream id can be create in this connection, can be changed by goaway
-    var maxStreamId: UInt32 = MAX_STREAM_ID
+    let maxStreamId: AtomicUInt32 = AtomicUInt32(MAX_STREAM_ID)
 
     var localWindow: AtomicUInt32 = AtomicUInt32(DEFAULT_WINDOW_SIZE)
     var remoteWindow: AtomicUInt32 = AtomicUInt32(DEFAULT_WINDOW_SIZE)
@@ -438,18 +438,26 @@ class HttpClientEngine2 {
                         }
                         continue
                 }
-                if (activeStream.status == Closed) {
+                if (activeStream.getStatus() == Closed) {
                     if (!isPushStream(frame.streamId)) {
                         discardStreamCache(frame.streamId, readyFrames, cacheMap)
                         lastSendId = markStreamOpenedOrSkipped(frame.streamId, lastSendId, skippedIds, cacheMap)
                     }
                     continue
                 }
+                if (activeStream.isCancelled() && !(frame is RstStreamFrame)) {
+                    if (!isPushStream(frame.streamId)) {
+                        discardStreamCache(frame.streamId, readyFrames, cacheMap)
+                    }
+                    continue
+                }
                 let parseResult = parseFrame(activeStream, frame, cacheMap, nextSendId)
                 if (!parseResult) {
-                    if (activeStream.status == Closed && !isPushStream(frame.streamId)) {
+                    if (activeStream.isClosed() && !isPushStream(frame.streamId)) {
                         discardStreamCache(frame.streamId, readyFrames, cacheMap)
-                        lastSendId = markStreamOpenedOrSkipped(frame.streamId, lastSendId, skippedIds, cacheMap)
+                        if (activeStream.getStatus() == Closed) {
+                            lastSendId = markStreamOpenedOrSkipped(frame.streamId, lastSendId, skippedIds, cacheMap)
+                        }
                     }
                     continue
                 }
@@ -529,7 +537,7 @@ class HttpClientEngine2 {
                 try {
                     stream.preProcess(frame)
                 } catch (e: HttpConnectionException) {
-                    if (stream.status == Closed) {
+                    if (stream.getStatus() == Closed) {
                         return false
                     }
                     throw e
@@ -539,10 +547,9 @@ class HttpClientEngine2 {
                 frame.writeTo(fieldsWriter, encoder)
             case frame: WindowUpdateFrame => frame.writeTo(conn.bufferedWriter)
             case frame: RstStreamFrame =>
-                let isIdle = stream.status == Idle
                 cacheMap.remove(frame.streamId)
-                stream.preProcess(frame)
-                if (!isIdle) {
+                let prevStatus = stream.closeOnRstWrite()
+                if (prevStatus != Idle && prevStatus != Closed) {
                     frame.writeTo(conn.bufferedWriter)
                 }
             case frame: DataFrame =>
@@ -554,6 +561,9 @@ class HttpClientEngine2 {
                 }
                 // flow control
                 waitWindow(frame.payloadLen, stream)
+                if (quit.load() || stream.isClosed() || isStreamRefused(stream.streamId)) {
+                    return false
+                }
                 try {
                     stream.preProcess(frame)
                 } catch (e: HttpConnectionException) {
@@ -566,14 +576,33 @@ class HttpClientEngine2 {
         return true
     }
 
+    func activeStreamsSize(): Int64 {
+        synchronized(streamsLock) {
+            streams.size
+        }
+    }
+
+    func notifyRemoteWindow(): Unit {
+        synchronized(remoteWindowMonitor) {
+            remoteWindowMonitor.notifyAll()
+        }
+    }
+
+    private func isStreamRefused(streamId: UInt32): Bool {
+        !isPushStream(streamId) && streamId > maxStreamId.load()
+    }
+
     private func waitWindow(size: UInt32, stream: ClientStream): Unit {
-        while (size > remoteWindow.load() && !quit.load() && stream.status != Closed) {
-            remoteWindowMonitor.lock()
+        while (size > remoteWindow.load() && !quit.load() && !stream.isClosed() && !isStreamRefused(stream.streamId)) {
             httpLogDebug(logger,
                 "[HttpClientEngine2#waitWindow] connection wait for window update, current window:${remoteWindow.load()}, toWrite payloadLen:${size}"
             )
-            remoteWindowMonitor.wait(timeout: Duration.millisecond * 10)
-            remoteWindowMonitor.unlock()
+            synchronized(remoteWindowMonitor) {
+                if (size <= remoteWindow.load() || quit.load() || stream.isClosed() || isStreamRefused(stream.streamId)) {
+                    return
+                }
+                remoteWindowMonitor.wait(timeout: Duration.millisecond * 10)
+            }
         }
     }
 
@@ -737,41 +766,60 @@ class HttpClientEngine2 {
 
         let stream: ClientStream = send(req)
         // block in receive
-        httpLogDebug(logger,
-            "[HttpClientEngine2#request] write request on ${stream.streamId} finished, wait for receiving response")
-        return receive(stream)
+        try {
+            httpLogDebug(logger,
+                "[HttpClientEngine2#request] write request on ${stream.streamId} finished, wait for receiving response")
+            return receive(stream)
+        } catch (e: Exception) {
+            stream.close(Cancel)
+            throw e
+        }
     }
 
     private func send(request: HttpRequest): ClientStream {
-        if (conn.isClosed()) {
-            throw HttpException("Connection closed.") // client should start a new connection
-        }
-        // throw to user thread, doesn't affect existing thread
-        if (activeClientStreamNum.fetchAdd(1) > remoteSettings[SettingsMaxConcurrentStreams.code]) {
-            activeClientStreamNum.fetchSub(1)
-            // try to block follow requests instead of throw exception
-            throw HttpException(
-                "Active streams count '${remoteSettings[SettingsMaxConcurrentStreams.code]}' reaches limit."
-            )
-        }
-
         let streamId: UInt32
-        if (lastStreamId.compareAndSwap(0, 1)) {
-            streamId = 1
-        } else {
-            streamId = lastStreamId.fetchAdd(2) + 2
-        }
-        let stream = ClientStream(streamId, this)
-        httpLogDebug(logger, "[HttpClientEngine2#send] start new stream,id:${streamId}")
+        let stream: ClientStream
         synchronized(streamsLock) {
+            if (quit.load() || closing.load() || conn.isClosed()) {
+                throw HttpException("Connection closed.") // client should start a new connection
+            }
+            let currentLast = lastStreamId.load()
+            let nextId: UInt32 = if (currentLast == 0) {
+                1
+            } else {
+                currentLast + 2
+            }
+            if (nextId > maxStreamId.load() || nextId > MAX_STREAM_ID) {
+                throw HttpException("Connection closed.")
+            }
+            // throw to user thread, doesn't affect existing thread
+            if (activeClientStreamNum.fetchAdd(1) >= remoteSettings[SettingsMaxConcurrentStreams.code]) {
+                activeClientStreamNum.fetchSub(1)
+                // try to block follow requests instead of throw exception
+                throw HttpException(
+                    "Active streams count '${remoteSettings[SettingsMaxConcurrentStreams.code]}' reaches limit."
+                )
+            }
+            lastStreamId.store(nextId)
+            streamId = nextId
+            stream = ClientStream(streamId, this)
             streams.add(streamId, stream)
         }
-        // this request is not the first request on the connection and
-        // there is only current stream, send a ping first to check connection
-        if (activeClientStreamNum.load() == 1 && streamId != 1) {
-            sendPing()
+        try {
+            httpLogDebug(logger, "[HttpClientEngine2#send] start new stream,id:${streamId}")
+            // this request is not the first request on the connection and
+            // there is only current stream, send a ping first to check connection
+            if (activeClientStreamNum.load() == 1 && streamId != 1) {
+                sendPing()
+            }
+            stream.send(request)
+        } catch (e: Exception) {
+            // Always close/cancel the reserved stream so any throw (including a custom
+            // ClientBuilder.logger callback before stream.send) purges activeClientStreamNum
+            // and leaves no unskippable stream-id hole for later streams.
+            stream.close(Cancel)
+            throw e
         }
-        stream.send(request)
         return stream
     }
 
@@ -833,41 +881,34 @@ class HttpClientEngine2 {
     private func shutdown(): Unit {
         httpLogTrace(logger, "[HttpClientEngine2#shutdown] Shutdown.")
         quit.store(true)
+        closing.store(true)
         // close queue in case queue block at receive
         settingsWaitingQueue.close()
         pingWaitingqueue.close()
         outputQueue.close()
         // close connection
         conn.close()
+        let activeStreams = ArrayList<ClientStream>()
         synchronized(streamsLock) {
             for ((_, stream) in streams) {
-                if (stream.status == Closed) {
-                    continue
+                if (stream.markClosed()) {
+                    activeStreams.add(stream)
                 }
-                stream.status = Closed
-                stream.closeConn()
-                stream.remoteWindowMonitor.lock()
-                stream.remoteWindowMonitor.notify()
-                stream.remoteWindowMonitor.unlock()
-                stream.writeTimer.cancel()
-                stream.readTimer.cancel()
             }
+            streams.clear()
         }
-        remoteWindowMonitor.lock()
-        remoteWindowMonitor.notifyAll()
-        remoteWindowMonitor.unlock()
+        for (stream in activeStreams) {
+            stream.closeConn()
+            stream.writeTimer.cancel()
+            stream.readTimer.cancel()
+        }
+        notifyRemoteWindow()
     }
 
     /*
      * purged stream may occupy to much memory
      */
     func purgeStream(id: UInt32): Unit {
-        if (streamPurged(id)) {
-            return
-        }
-        if (logger.enabled(LogLevel.DEBUG)) {
-            httpLogDebug(logger, "[HttpClientEngine2#purgeStream] purge stream ${id}.")
-        }
         let stream = synchronized(streamsLock) {
             streams.remove(id)
         }
@@ -877,11 +918,17 @@ class HttpClientEngine2 {
             } else {
                 activeClientStreamNum.fetchSub(1)
             }
+            if (logger.enabled(LogLevel.DEBUG)) {
+                httpLogDebug(logger, "[HttpClientEngine2#purgeStream] purge stream ${id}.")
+            }
         }
     }
 
     func streamPurged(id: UInt32): Bool {
-        if (streams.contains(id)) {
+        let present = synchronized(streamsLock) {
+            streams.contains(id)
+        }
+        if (present) {
             return false
         }
         if (isPushStream(id)) {
@@ -934,7 +981,7 @@ class HttpClientEngine2 {
         if (logger.enabled(LogLevel.TRACE)) {
             httpLogTrace(logger, "[HttpClientEngine2#sendGoaway] prepare to send goaway frame, lastStreamId=${lastStreamId}, errCode=${errCode.code}.")
         }
-        closing = true
+        closing.store(true)
         let goaway: GoawayFrame
         match (debugMsg) {
             case Some(v) => goaway = GoawayFrame(lastStreamId, errCode.code, data: v.toArray())
@@ -948,19 +995,42 @@ class HttpClientEngine2 {
         httpLogDebug(logger,
             "[HttpClientEngine2#onGoawayRead] HTTP/2 client received goaway, error code:${code}, debug msg:${sanitizeForLog(frame.debugData)}"
         )
-        // if error code is NO_ERROR or there is no active stream, close the connection
-        if (streams.size == 0 || code != NoError.code) {
+        if (code != NoError.code) {
+            closing.store(true)
             shutdown()
             return
         }
-        maxStreamId = frame.lastStreamId
-        // need wait for active streams
-        if (maxStreamId > lastStreamId.load()) {
+        let refusedStreams = ArrayList<ClientStream>()
+        let shouldShutdown = synchronized(streamsLock) {
+            // RFC 9113 §6.8: once GOAWAY is received, stop admitting any new streams
+            // on this connection regardless of whether lastStreamId exceeds lastStreamId.load().
+            closing.store(true)
+            if (frame.lastStreamId < maxStreamId.load()) {
+                maxStreamId.store(frame.lastStreamId)
+            }
+            for ((id, stream) in streams) {
+                if (!isPushStream(id) && id > frame.lastStreamId) {
+                    refusedStreams.add(stream)
+                }
+            }
+            for (stream in refusedStreams) {
+                if (streams.remove(stream.streamId).isSome()) {
+                    activeClientStreamNum.fetchSub(1)
+                }
+                stream.markRefusedByGoaway()
+            }
+            streams.isEmpty()
+        }
+        for (stream in refusedStreams) {
+            stream.writeTimer.cancel()
+            stream.readTimer.cancel()
+            stream.closeConn()
+        }
+        if (shouldShutdown) {
+            shutdown()
             return
         }
-        if (maxStreamId <= lastStreamId.load()) {
-            closing = true
-        }
+        notifyRemoteWindow()
     }
 
     /*
@@ -999,9 +1069,7 @@ class HttpClientEngine2 {
             throw HttpConnectionException(FlowControlError, "Window overflow.")
         }
         remoteWindow.fetchAdd(frame.increment)
-        remoteWindowMonitor.lock()
-        remoteWindowMonitor.notifyAll()
-        remoteWindowMonitor.unlock()
+        notifyRemoteWindow()
     }
 
     /*

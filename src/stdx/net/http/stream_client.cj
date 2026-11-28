@@ -11,7 +11,7 @@ package stdx.net.http
 import std.net.*
 import std.io.*
 import std.collection.*
-import std.sync.{Monitor, AtomicInt64, AtomicUInt32}
+import std.sync.{Monitor, Mutex, AtomicBool, AtomicInt64, AtomicUInt32}
 import std.convert.Parsable
 import stdx.log.Logger
 
@@ -21,7 +21,9 @@ class ClientStream {
     // initialed when we use it
     var engineConn: ?Http2ClientEngineConn = None
     var streamEnd: Bool = false
-    var status: Status = Idle
+    private var status: Status = Idle
+    private let statusLock = Mutex()
+    private let cancelled: AtomicBool = AtomicBool(false)
     // queues
     // outputQueue for request, inputQueue for response
     let inputQueue: ClosableBlockingQueue<Frame> = ClosableBlockingQueue<Frame>(Int64.Max)
@@ -67,9 +69,43 @@ class ClientStream {
         }
     }
 
+    func getStatus(): Status {
+        synchronized(statusLock) {
+            status
+        }
+    }
+
+    func isCancelled(): Bool {
+        cancelled.load()
+    }
+
+    func isClosed(): Bool {
+        cancelled.load() || getStatus() == Closed
+    }
+
+    func markClosed(): Bool {
+        synchronized(statusLock) {
+            if (status == Closed) {
+                return false
+            }
+            status = Closed
+            return true
+        }
+    }
+
+    func markRefusedByGoaway(): Unit {
+        cancelled.store(true)
+        synchronized(statusLock) {
+            status = Closed
+        }
+    }
+
     /**************************************** encode request & decode response ****************************************/
     /* this func should be called only once in a stream */
     func send(req: HttpRequest): Unit {
+        if (isClosed()) {
+            throw HttpException("Stream '${streamId}' is closed.")
+        }
         request = req
         match (request?.headers.getFirst("expect") ?? None) {
             case Some(v) =>
@@ -146,7 +182,7 @@ class ClientStream {
         var index = 0
         var maxFrameSize = min(Int64(engine.remoteSettings[SettingsMaxFrameSize.code]), remoteWindow.load())
         while (remaining > maxFrameSize) {
-            if (status == Closed || (engineConn?.quit ?? false)) {
+            if (isClosed() || (engineConn?.isClosed() ?? false)) {
                 return
             }
             if (maxFrameSize <= 0) {
@@ -177,7 +213,7 @@ class ClientStream {
             if (len <= 0) {
                 break
             }
-            if (status == Closed || (engineConn?.quit ?? false)) {
+            if (isClosed() || (engineConn?.isClosed() ?? false)) {
                 return
             }
             engineConn?.writeBody(buf[0..len], false)
@@ -193,18 +229,21 @@ class ClientStream {
 
     /* block when remote window is zero, and return new max frame size */
     private func blockForWindowUpdate(): Int64 {
-        while (remoteWindow.load() <= 0 && status != Closed && !(engineConn?.quit ?? false)) {
-            remoteWindowMonitor.lock()
+        while (remoteWindow.load() <= 0 && !isClosed() && !(engineConn?.isClosed() ?? false)) {
             httpLogDebug(
                 logger,
-                "[ClientStream#blockForWindowUpdate] stream wait for window update, current window:${remoteWindow.load()}, stream.status: ${status}"
+                "[ClientStream#blockForWindowUpdate] stream wait for window update, current window:${remoteWindow.load()}, stream.status: ${getStatus()}"
             )
-            remoteWindowMonitor.wait(timeout: Duration.millisecond * 10)
-            remoteWindowMonitor.unlock()
+            synchronized(remoteWindowMonitor) {
+                if (remoteWindow.load() > 0 || isClosed() || (engineConn?.isClosed() ?? false)) {
+                    break
+                }
+                remoteWindowMonitor.wait(timeout: Duration.millisecond * 10)
+            }
         }
 
         let maxFrameSize = min(Int64(engine.remoteSettings[SettingsMaxFrameSize.code]), remoteWindow.load())
-        if (maxFrameSize == 0 && status != Closed && !(engineConn?.quit ?? false)) {
+        if (maxFrameSize == 0 && !isClosed() && !(engineConn?.isClosed() ?? false)) {
             throw HttpStreamException(FlowControlError, "Stream remote window is 0.")
         }
         return maxFrameSize
@@ -460,58 +499,82 @@ class ClientStream {
     }
 
     private func onDataWrite(frame: DataFrame): Unit {
-        match (status) {
-            case Open =>
-                if (frame.streamEnd) {
-                    status = HalfClosedLocal
-                }
-            case HalfClosedRemote =>
-                if (frame.streamEnd) {
-                    status = Closed
-                    engine.purgeStream(streamId)
-                }
-            case _ => throw HttpConnectionException(ProtocolError, "Write data in '${status}' status.")
+        let shouldPurge = synchronized(statusLock) {
+            match (status) {
+                case Open =>
+                    if (frame.streamEnd) {
+                        status = HalfClosedLocal
+                    }
+                    false
+                case HalfClosedRemote =>
+                    if (frame.streamEnd) {
+                        status = Closed
+                        true
+                    } else {
+                        false
+                    }
+                case _ => throw HttpConnectionException(ProtocolError, "Write data in '${status}' status.")
+            }
+        }
+        if (shouldPurge) {
+            engine.purgeStream(streamId)
         }
     }
 
     private func onFieldsWrite(frame: FieldsFrame): Unit {
-        match (status) {
-            case Idle =>
-                if (frame.streamEnd) {
+        let shouldPurge = synchronized(statusLock) {
+            match (status) {
+                case Idle =>
+                    if (frame.streamEnd) {
+                        status = HalfClosedLocal
+                    } else {
+                        status = Open
+                    }
+                    false
+                case Open =>
+                    if (request?.trailers.isEmpty() ?? false) {
+                        throw HttpConnectionException(ProtocolError, "Sent headers in 'Open' state: request has no trailer.")
+                    }
+                    if (!frame.streamEnd) {
+                        throw HttpConnectionException(ProtocolError, "Trailer must have streamEnd flag.")
+                    }
                     status = HalfClosedLocal
-                } else {
-                    status = Open
-                }
-            case Open =>
-                if (request?.trailers.isEmpty() ?? false) {
-                    throw HttpConnectionException(ProtocolError, "Sent headers in 'Open' state: request has no trailer.")
-                }
-                if (!frame.streamEnd) {
-                    throw HttpConnectionException(ProtocolError, "Trailer must have streamEnd flag.")
-                }
-                status = HalfClosedLocal
-            case HalfClosedRemote =>
-                if (request?.trailers.isEmpty() ?? false) {
-                    throw HttpConnectionException(ProtocolError,
-                        "Sent headers in 'HalfClosedRemote' state: request has no trailer.")
-                }
-                if (!frame.streamEnd) {
-                    throw HttpConnectionException(ProtocolError, "Trailer must have streamEnd flag.")
-                }
-                status = Closed
-                engine.purgeStream(streamId)
-            case _ => throw HttpConnectionException(ProtocolError,
-                "Headers frame can only be sent in 'Idle', 'Open', or 'HalfClosedRemote' states.")
+                    false
+                case HalfClosedRemote =>
+                    if (request?.trailers.isEmpty() ?? false) {
+                        throw HttpConnectionException(ProtocolError,
+                            "Sent headers in 'HalfClosedRemote' state: request has no trailer.")
+                    }
+                    if (!frame.streamEnd) {
+                        throw HttpConnectionException(ProtocolError, "Trailer must have streamEnd flag.")
+                    }
+                    status = Closed
+                    true
+                case _ => throw HttpConnectionException(ProtocolError,
+                    "Headers frame can only be sent in 'Idle', 'Open', or 'HalfClosedRemote' states.")
+            }
+        }
+        if (shouldPurge) {
+            engine.purgeStream(streamId)
         }
     }
 
     /* write reset come from stream.close, only happen in user thread */
-    private func onRstWrite(): Unit {
-        status = Closed
+    func closeOnRstWrite(): Status {
+        let prevStatus = synchronized(statusLock) {
+            let prev = status
+            status = Closed
+            prev
+        }
         writeTimer.cancel()
         readTimer.cancel()
         engine.purgeStream(streamId)
         closeConn()
+        return prevStatus
+    }
+
+    private func onRstWrite(): Unit {
+        _ = closeOnRstWrite()
     }
 
     /* process stream status after receive frames */
@@ -523,29 +586,39 @@ class ClientStream {
             case frame: WindowUpdateFrame => onWindowUpdateRead(frame)
             case _ => throw HttpStreamException(ProtocolError, "Unexpected frame: '${frame}'.")
         }
-        if ((status == Closed || status == HalfClosedRemote) && !inputQueue.isClosed()) {
+        let currentStatus = getStatus()
+        if ((currentStatus == Closed || currentStatus == HalfClosedRemote) && !inputQueue.isClosed()) {
             inputQueue.close()
         }
     }
 
     private func onDataRead(frame: DataFrame): Unit {
-        streamEnd = frame.streamEnd
-        if (streamEnd) {
+        let isEnd = frame.streamEnd
+        streamEnd = isEnd
+        if (isEnd) {
             readTimer.cancel()
         }
-        match (status) {
-            case Open =>
-                if (streamEnd) {
-                    status = HalfClosedRemote
-                }
-            case HalfClosedLocal =>
-                if (streamEnd) {
-                    status = Closed
-                    engine.purgeStream(streamId)
-                }
-            case HalfClosedRemote | Closed => throw HttpStreamException(StreamClosed,
-                "Received data when remote closed.")
-            case _ => throw HttpConnectionException(ProtocolError, "Received data in state '${status}'.")
+        let shouldPurge = synchronized(statusLock) {
+            match (status) {
+                case Open =>
+                    if (isEnd) {
+                        status = HalfClosedRemote
+                    }
+                    false
+                case HalfClosedLocal =>
+                    if (isEnd) {
+                        status = Closed
+                        true
+                    } else {
+                        false
+                    }
+                case HalfClosedRemote | Closed => throw HttpStreamException(StreamClosed,
+                    "Received data when remote closed.")
+                case _ => throw HttpConnectionException(ProtocolError, "Received data in state '${status}'.")
+            }
+        }
+        if (shouldPurge) {
+            engine.purgeStream(streamId)
         }
         if (localWindow.load() < 5 * 1024 * 1024) {
             sendWindowUpdate(5 * 1024 * 1024)
@@ -563,8 +636,9 @@ class ClientStream {
     }
 
     private func onFieldsRead(frame: FieldsFrame): Unit {
-        streamEnd = frame.streamEnd
-        if (streamEnd) {
+        let isEnd = frame.streamEnd
+        streamEnd = isEnd
+        if (isEnd) {
             readTimer.cancel()
         }
         if (expectContinuation) {
@@ -572,7 +646,7 @@ class ClientStream {
         }
 
         if (frame.pushId == 0) {
-            onHeadersRead()
+            onHeadersRead(isEnd)
             inputQueue.enqueue(frame)
         } else {
             onPushRead()
@@ -584,56 +658,69 @@ class ClientStream {
         }
     }
 
-    private func onHeadersRead(): Unit {
-        match (status) {
-            case Open =>
-                if (streamEnd) {
-                    status = HalfClosedRemote
-                }
-            case HalfClosedLocal =>
-                if (streamEnd) {
-                    status = Closed
-                    engine.purgeStream(streamId)
-                }
-            // this case will occur when client receives PushPromise
-            case ReservedRemote =>
-                status = HalfClosedLocal
-                if (streamEnd) {
-                    status = Closed
-                    engine.purgeStream(streamId)
-                }
-            case Closed => throw HttpConnectionException(StreamClosed, "Received headers frame in state 'Closed'.")
-            case _ => throw HttpConnectionException(ProtocolError, "Received headers frame in state '${status}'.")
+    private func onHeadersRead(isEnd: Bool): Unit {
+        let shouldPurge = synchronized(statusLock) {
+            match (status) {
+                case Open =>
+                    if (isEnd) {
+                        status = HalfClosedRemote
+                    }
+                    false
+                case HalfClosedLocal =>
+                    if (isEnd) {
+                        status = Closed
+                        true
+                    } else {
+                        false
+                    }
+                // this case will occur when client receives PushPromise
+                case ReservedRemote =>
+                    status = HalfClosedLocal
+                    if (isEnd) {
+                        status = Closed
+                        true
+                    } else {
+                        false
+                    }
+                case Closed => throw HttpConnectionException(StreamClosed, "Received headers frame in state 'Closed'.")
+                case _ => throw HttpConnectionException(ProtocolError, "Received headers frame in state '${status}'.")
+            }
+        }
+        if (shouldPurge) {
+            engine.purgeStream(streamId)
         }
     }
 
     private func onRstRead(frame: RstStreamFrame): Unit {
         httpLogDebug(logger, "[ClientStream#onRstRead] stream received reset: ${frame}")
-        match (status) {
-            case Idle => throw HttpConnectionException(ProtocolError, "Received rstStream frame on idle stream.")
-            case _ =>
-                status = Closed
-                writeTimer.cancel()
-                readTimer.cancel()
-                engine.purgeStream(frame.streamId)
-                closeConn()
+        synchronized(statusLock) {
+            match (status) {
+                case Idle => throw HttpConnectionException(ProtocolError, "Received rstStream frame on idle stream.")
+                case _ => status = Closed
+            }
         }
+        writeTimer.cancel()
+        readTimer.cancel()
+        engine.purgeStream(frame.streamId)
+        closeConn()
+        engine.notifyRemoteWindow()
     }
 
     /* http_client will throw push if setting not allowed */
     private func onPushRead(): Unit {
-        match (status) {
+        let currentStatus = getStatus()
+        match (currentStatus) {
             case Idle => throw HttpConnectionException(ProtocolError, "Received push frame on idle stream.")
             case HalfClosedLocal | Open => ()
             case HalfClosedRemote => throw HttpStreamException(StreamClosed,
-                "Received push frame in '${status}' status.")
-            case Closed => throw HttpConnectionException(StreamClosed, "Received push frame in '${status}' status.")
-            case _ => throw HttpConnectionException(ProtocolError, "Received push frame in '${status}' status.")
+                "Received push frame in '${currentStatus}' status.")
+            case Closed => throw HttpConnectionException(StreamClosed, "Received push frame in '${currentStatus}' status.")
+            case _ => throw HttpConnectionException(ProtocolError, "Received push frame in '${currentStatus}' status.")
         }
     }
 
     private func onWindowUpdateRead(frame: WindowUpdateFrame): Unit {
-        match (status) {
+        match (getStatus()) {
             case Idle => throw HttpConnectionException(ProtocolError, "Received window update frame on idle stream.")
             case _ => ()
         }
@@ -642,23 +729,47 @@ class ClientStream {
         }
         remoteWindow.fetchAdd(Int64(frame.increment))
         // locked at func writeRequest write body
-        remoteWindowMonitor.lock()
-        remoteWindowMonitor.notifyAll()
-        remoteWindowMonitor.unlock()
+        synchronized(remoteWindowMonitor) {
+            remoteWindowMonitor.notifyAll()
+        }
     }
 
     /**************************************** closing  ****************************************/
     func close(code: H2Error) {
-        // shutdown all thread, change status
-        outputQueue.send(RstStreamFrame(streamId, code.code), CONTROL_PRIORITY)
+        let firstCancel = cancelled.compareAndSwap(false, true)
+        if (firstCancel) {
+            let closedFromIdle = synchronized(statusLock) {
+                if (status == Idle) {
+                    status = Closed
+                    true
+                } else {
+                    false
+                }
+            }
+            if (closedFromIdle) {
+                writeTimer.cancel()
+                readTimer.cancel()
+                engine.purgeStream(streamId)
+                // Enqueue RstStreamFrame as a local skip marker so the write thread advances
+                // lastSendId across this never-opened stream without sending RST on wire.
+                outputQueue.send(RstStreamFrame(streamId, code.code), CONTROL_PRIORITY)
+            } else if (getStatus() != Closed) {
+                outputQueue.send(RstStreamFrame(streamId, code.code), CONTROL_PRIORITY)
+            }
+        }
         closeConn()
+        engine.notifyRemoteWindow()
     }
 
     func closeConn() {
+        if (!inputQueue.isClosed()) {
+            inputQueue.close()
+        }
         engineConn?.close()
-        remoteWindowMonitor.lock()
-        remoteWindowMonitor.notifyAll()
-        remoteWindowMonitor.unlock()
+        notifyContinue()
+        synchronized(remoteWindowMonitor) {
+            remoteWindowMonitor.notifyAll()
+        }
     }
 }
 
@@ -668,7 +779,7 @@ class Http2ClientEngineConn <: StreamingSocket {
     let inputQueue: ClosableBlockingQueue<Frame>
     let outputQueue: SPMCLevelQueue<Frame>
 
-    var quit = false
+    let quit = AtomicBool(false)
     var bodyReadEnd = false
     var remaining: BytesIOStream = BytesIOStream()
     let logger: Logger
@@ -679,6 +790,9 @@ class Http2ClientEngineConn <: StreamingSocket {
         this.inputQueue = stream.inputQueue
         this.outputQueue = stream.outputQueue
         this.logger = stream.logger
+        if (stream.isClosed()) {
+            this.quit.store(true)
+        }
     }
 
     public prop localAddress: SocketAddress {
@@ -733,11 +847,11 @@ class Http2ClientEngineConn <: StreamingSocket {
                     buf.size
                 }
                 case _ =>
-                    quit = true
+                    quit.store(true)
                     throw HttpStreamException(ProtocolError, "WebSocket received unexpected frame: '${frame}'.")
             }
             case None =>
-                quit = true
+                quit.store(true)
                 throw HttpException("Failed to fetch data: connection is closed.")
         }
     }
@@ -754,7 +868,7 @@ class Http2ClientEngineConn <: StreamingSocket {
 
     /* receive field blocks (from encoder), send frames */
     func writeHeaders(fieldBlock: FieldsList, streamEnd!: Bool = false): Unit {
-        if (quit) {
+        if (quit.load() || stream.isClosed()) {
             return
         }
         checkHeaderListSize(fieldBlock)
@@ -777,7 +891,7 @@ class Http2ClientEngineConn <: StreamingSocket {
     }
 
     func writeBody(bytes: Array<UInt8>, streamEnd: Bool): Unit {
-        if (quit) {
+        if (quit.load() || stream.isClosed()) {
             return
         }
         let data = DataFrame(streamId, bytes, bytes.size, last: streamEnd)
@@ -841,11 +955,11 @@ class Http2ClientEngineConn <: StreamingSocket {
             inputQueue.close()
         }
         // cannot close outputQueue, it`s belong to connection
-        quit = true
+        quit.store(true)
     }
 
     public func isClosed(): Bool {
-        quit
+        quit.load()
     }
 
     public func toString(): String {
@@ -897,14 +1011,14 @@ class Http2ClientBodyProvider <: InputStream & WebSocketConn & Resource {
         if (!isConnect) {
             throw HttpException("Cannot write to non-CONNECT response.")
         }
-        if (conn.quit) {
+        if (conn.isClosed()) {
             throw ConnectionException("Connection closed.")
         }
         conn.write(byteArray)
     }
 
     public func close(): Unit {
-        if (conn.quit) {
+        if (conn.isClosed()) {
             return
         }
         conn.writeWebSocketReset()
@@ -912,6 +1026,6 @@ class Http2ClientBodyProvider <: InputStream & WebSocketConn & Resource {
     }
 
     public func isClosed(): Bool {
-        conn.quit
+        conn.isClosed()
     }
 }
