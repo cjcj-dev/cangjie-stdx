@@ -287,6 +287,46 @@ class SignalOnStream5QueuedLogger <: Logger {
     }
 }
 
+class ThrowLevelOnGoawayPurgeLogger <: Logger {
+    private var _level: LogLevel = LogLevel.DEBUG
+    private let levelThrowFired: AtomicInt64
+    private let armed = AtomicBool(false)
+    private var closed = false
+
+    init(levelThrowFired: AtomicInt64) {
+        this.levelThrowFired = levelThrowFired
+    }
+
+    public mut prop level: LogLevel {
+        get() {
+            if (armed.compareAndSwap(true, false)) {
+                levelThrowFired.fetchAdd(1)
+                throw Exception("injected logger.level throw during GOAWAY purge")
+            }
+            _level
+        }
+        set(v) { _level = v }
+    }
+
+    public func withAttrs(_: Array<Attr>): Logger {
+        this
+    }
+
+    public func log(record: LogRecord): Unit {
+        if (record.message.contains("[HttpClientEngine2#onGoawayRead]")) {
+            armed.store(true)
+        }
+    }
+
+    public func close(): Unit {
+        closed = true
+    }
+
+    public func isClosed(): Bool {
+        closed
+    }
+}
+
 class TwoStepBody <: InputStream {
     private var step = 0
 
@@ -819,6 +859,94 @@ func h2ClientResponseCloseZeroWindow(client: Client, base: String): Unit {
     check(f5.get(3 * Duration.second) == "after-resp-close-ok", "h2-resp-close-s5-unblocked")
 }
 
+func h2ClientEarlyEmptyResponseCloseZeroWindow(client: Client, base: String): Unit {
+    // Drain connection remoteWindow to 0 (server never sends any connection WINDOW_UPDATE).
+    let drainBody = Array<UInt8>(65535, repeat: b'd')
+    check(body(client.send(h2Request(base + "/drain").post().body(drainBody).build())) == "drained",
+        "h2-early-empty-close-drain")
+
+    // Stream 3: POST 16384B body parks on zero connection window while server immediately
+    // returns 200 OK response HEADERS with END_STREAM (empty body, HalfClosedRemote).
+    let req3 = h2Request(base + "/early-empty-close").post().body(Array<UInt8>(16384, repeat: b'e'))
+        .readTimeout(10 * Duration.second).build()
+    let resp3 = client.send(req3)
+    check(resp3.status == 200, "h2-early-empty-close-s3-status")
+    check((resp3.bodySize ?? -1) == 0, "h2-early-empty-close-s3-size-zero")
+    check(resp3.body.read(Array<UInt8>(16, repeat: 0)) == 0, "h2-early-empty-close-s3-read-zero")
+
+    // Stream 5: HEADERS-only GET queued behind Stream 3's parked DATA(3) while window stays 0.
+    let req5 = h2Request(base + "/after-early-empty-close").readTimeout(1500 * Duration.millisecond).build()
+    let f5 = spawn {
+        body(client.send(req5))
+    }
+    sleep(60 * Duration.millisecond)
+
+    // Public HttpResponse.close() on the early empty response must cancel Stream 3,
+    // wake waitWindow, emit RST_STREAM(3), abandon DATA(3), and unblock Stream 5.
+    resp3.close()
+    check(f5.get(3 * Duration.second) == "after-early-empty-close-ok", "h2-early-empty-close-s5-unblocked")
+}
+
+func h2WsCloseFrameBeforeRst(client: Client, base: String): Unit {
+    // Drain connection remoteWindow to 0 so the WebSocket Close DATA frames stay queued
+    // behind flow control while ws.closeConn() runs immediately after ws.writeCloseFrame().
+    let drainBody = Array<UInt8>(65535, repeat: b'd')
+    check(body(client.send(h2Request(base + "/drain").post().body(drainBody).build())) == "drained",
+        "h2-ws-close-drain")
+
+    let wssUrl = "wss" + base[5..] + "/ws"
+    let (ws, _) = WebSocket.upgradeFromClient(client, URL.parse(wssUrl), version: HTTP2_0)
+    ws.writeCloseFrame(status: 1000, reason: "bye")
+    ws.closeConn()
+    say("WS_CLOSE_CALLED")
+    check(readln() == "done", "h2-ws-close-barrier")
+}
+
+func h2ClientGoawayThrowingLevelLogger(base: String, certPath: String): Unit {
+    let levelThrowFired = AtomicInt64(0)
+    var cfg = TlsClientConfig()
+    cfg.supportedAlpnProtocols = ["h2"]
+    cfg.verifyMode = CustomCA(X509Certificate.decodeFromPem(readFile(certPath)).map({ c => c }))
+    let client = ClientBuilder()
+        .noProxy()
+        .poolSize(1)
+        .readTimeout(3 * Duration.second)
+        .writeTimeout(3 * Duration.second)
+        .tlsConfig(cfg)
+        .logger(ThrowLevelOnGoawayPurgeLogger(levelThrowFired))
+        .build()
+    try {
+        let f1 = spawn {
+            body(client.send(h2Request(base + "/inbound-1").build()))
+        }
+        sleep(60 * Duration.millisecond)
+
+        let s3Start = MonoTime.now()
+        let f3 = spawn {
+            var refused = false
+            var isTimeout = false
+            try {
+                let _ = body(client.send(h2Request(base + "/outbound-3").build()))
+            } catch (_: HttpTimeoutException) {
+                isTimeout = true
+            } catch (e: HttpException) {
+                refused = e.message.contains("Connection closed")
+            }
+            (refused && !isTimeout, MonoTime.now() - s3Start)
+        }
+
+        let (s3Refused, s3Elapsed) = f3.get(4 * Duration.second)
+        check(levelThrowFired.load() == 1, "h2-goaway-level-throw-fired")
+        check(s3Refused, "h2-goaway-level-s3-refused")
+        check(s3Elapsed < 2 * Duration.second, "h2-goaway-level-s3-fast")
+        check(f1.get(4 * Duration.second) == "inbound-1-level-ok", "h2-goaway-level-s1-ok")
+        check(body(client.send(h2Request(base + "/after-goaway-level").build())) == "conn2-level-ok",
+            "h2-goaway-level-conn2-ok")
+    } finally {
+        client.close()
+    }
+}
+
 func h2ClientLoggerDoubleThrow(base: String, certPath: String): Unit {
     let startFired = AtomicInt64(0)
     let purgeFired = AtomicInt64(0)
@@ -1116,6 +1244,8 @@ main(args: Array<String>): Int64 {
         h2ClientGoawayBoundary(args[1], args[2], args[3])
     } else if (mode == "h2-client-goaway-idle-no-open") {
         h2ClientGoawayIdleNoOpen(args[1], args[2])
+    } else if (mode == "h2-client-goaway-throwing-level-logger") {
+        h2ClientGoawayThrowingLevelLogger(args[1], args[2])
     } else {
         let base = args[1]
         let builder = ClientBuilder().noProxy().poolSize(1).readTimeout(3 * Duration.second)
@@ -1252,6 +1382,8 @@ main(args: Array<String>): Int64 {
                     case "h2-peer-rst-cursor" => h2PeerRstCursor(client, base)
                     case "h2-client-local-cancel-zero-window" => h2ClientLocalCancelZeroWindow(client, base)
                     case "h2-client-response-close-zero-window" => h2ClientResponseCloseZeroWindow(client, base)
+                    case "h2-client-early-empty-response-close-zero-window" => h2ClientEarlyEmptyResponseCloseZeroWindow(client, base)
+                    case "h2-ws-close-frame-before-rst" => h2WsCloseFrameBeforeRst(client, base)
                     case "h2-client-half-close-concurrent" => h2ClientHalfCloseConcurrent(client, base)
                     case "h2-client-reconnect" =>
                         check(body(client.send(h2Request(base + "/first").build())) == "first", "h2-first-stream")

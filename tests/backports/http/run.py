@@ -1021,6 +1021,234 @@ def run_h2_client_response_close_zero_window(binary: str, cert_path: str, key_pa
     assert not seen_data_s3, f"expected zero DATA frames on response-closed stream 3, got {seen_data_s3}"
 
 
+def run_h2_client_early_empty_response_close_zero_window(binary: str, cert_path: str, key_path: str) -> None:
+    ctx = make_h2_server_ctx(cert_path, key_path)
+    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    srv.bind(("127.0.0.1", 0))
+    port = srv.getsockname()[1]
+    srv.listen(4)
+    srv.settimeout(10.0)
+
+    srv_err: list[Exception] = []
+    seen_headers: list[int] = []
+    seen_rst: list[int] = []
+    seen_data_s3: list[int] = []
+
+    def worker():
+        try:
+            raw_conn, _ = srv.accept()
+            conn = ctx.wrap_socket(raw_conn, server_side=True)
+            conn.settimeout(6.0)
+            try:
+                assert recv_exact(conn, len(H2_PREFACE)) == H2_PREFACE
+                # Per-stream window 131072 > 65535; connection window stays default 65535.
+                # Server NEVER sends any connection WINDOW_UPDATE.
+                conn.sendall(h2_frame(FRAME_SETTINGS, 0, 0, struct.pack("!HI", 0x4, 131072)))
+                drain_bytes = 0
+                while True:
+                    try:
+                        ftype, flags, sid, payload = recv_h2_frame(conn)
+                    except (EOFError, OSError, ssl.SSLError, socket.timeout):
+                        break
+                    if ftype == FRAME_SETTINGS and not (flags & FLAG_ACK):
+                        conn.sendall(h2_frame(FRAME_SETTINGS, FLAG_ACK, 0))
+                    elif ftype == FRAME_PING and not (flags & FLAG_ACK):
+                        conn.sendall(h2_frame(FRAME_PING, FLAG_ACK, 0, payload))
+                    elif ftype == FRAME_HEADERS:
+                        seen_headers.append(sid)
+                        if sid == 3:
+                            # Return early empty 200 OK response HEADERS WITH END_STREAM while
+                            # request DATA(3) is parked on zero connection window.
+                            conn.sendall(
+                                h2_frame(
+                                    FRAME_HEADERS,
+                                    FLAG_END_HEADERS | FLAG_END_STREAM,
+                                    3,
+                                    hpack_encode([(":status", "200")]),
+                                )
+                            )
+                        elif sid == 5:
+                            conn.sendall(h2_frame(FRAME_HEADERS, FLAG_END_HEADERS, 5, hpack_encode([(":status", "200")])))
+                            conn.sendall(h2_frame(FRAME_DATA, FLAG_END_STREAM, 5, b"after-early-empty-close-ok"))
+                    elif ftype == FRAME_DATA:
+                        if sid == 1:
+                            drain_bytes += len(payload)
+                            if flags & FLAG_END_STREAM:
+                                assert drain_bytes == 65535, f"expected 65535 drain bytes, got {drain_bytes}"
+                                conn.sendall(h2_frame(FRAME_HEADERS, FLAG_END_HEADERS, 1, hpack_encode([(":status", "200")])))
+                                conn.sendall(h2_frame(FRAME_DATA, FLAG_END_STREAM, 1, b"drained"))
+                        elif sid == 3:
+                            seen_data_s3.append(len(payload))
+                    elif ftype == FRAME_RST_STREAM:
+                        seen_rst.append(sid)
+            finally:
+                conn.close()
+        except Exception as e:
+            srv_err.append(e)
+        finally:
+            srv.close()
+
+    t = threading.Thread(target=worker, daemon=True)
+    t.start()
+    try:
+        run_consumer(
+            binary,
+            ["h2-client-early-empty-response-close-zero-window", f"https://127.0.0.1:{port}", cert_path],
+            timeout=15.0,
+        )
+    finally:
+        t.join(timeout=5)
+    if srv_err:
+        raise srv_err[0]
+    assert seen_headers == [1, 3, 5], f"expected HEADERS [1, 3, 5], got {seen_headers}"
+    assert 3 in seen_rst, f"expected RST_STREAM for early-empty response-closed stream 3, got {seen_rst}"
+    assert not seen_data_s3, f"expected zero DATA frames on early-empty response-closed stream 3, got {seen_data_s3}"
+
+
+def run_h2_ws_close_frame_before_rst(binary: str, cert_path: str, key_path: str) -> None:
+    ctx = make_h2_server_ctx(cert_path, key_path)
+    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    srv.bind(("127.0.0.1", 0))
+    port = srv.getsockname()[1]
+    srv.listen(4)
+    srv.settimeout(10.0)
+
+    srv_err: list[Exception] = []
+    seen_headers: list[int] = []
+    seen_rst: list[int] = []
+    ws_data_before_rst = bytearray()
+    ws_close_called = threading.Event()
+    ws_rst_seen = threading.Event()
+
+    def worker():
+        try:
+            raw_conn, _ = srv.accept()
+            conn = ctx.wrap_socket(raw_conn, server_side=True)
+            conn.settimeout(6.0)
+            send_lock = threading.Lock()
+
+            def safe_send(data: bytes) -> None:
+                with send_lock:
+                    conn.sendall(data)
+
+            def release_window():
+                if not ws_close_called.wait(timeout=5.0):
+                    return
+                try:
+                    # Wait briefly so any premature CONTROL_PRIORITY RST would already be queued/sent,
+                    # then grant connection window so FIFO Close DATA + MESSAGE_PRIORITY RST drain.
+                    time.sleep(0.04)
+                    safe_send(h2_frame(FRAME_WINDOW_UPDATE, 0, 0, struct.pack("!I", 65536)))
+                except OSError:
+                    pass
+
+            rel_thread = threading.Thread(target=release_window, daemon=True)
+            try:
+                assert recv_exact(conn, len(H2_PREFACE)) == H2_PREFACE
+                # Per-stream window 131072 and SETTINGS_ENABLE_CONNECT_PROTOCOL = 1 (RFC 8441).
+                safe_send(h2_frame(FRAME_SETTINGS, 0, 0, struct.pack("!HIHI", 0x4, 131072, 0x8, 1)))
+                drain_bytes = 0
+                while True:
+                    try:
+                        ftype, flags, sid, payload = recv_h2_frame(conn)
+                    except (EOFError, OSError, ssl.SSLError, socket.timeout):
+                        break
+                    if ftype == FRAME_SETTINGS and not (flags & FLAG_ACK):
+                        safe_send(h2_frame(FRAME_SETTINGS, FLAG_ACK, 0))
+                    elif ftype == FRAME_PING and not (flags & FLAG_ACK):
+                        safe_send(h2_frame(FRAME_PING, FLAG_ACK, 0, payload))
+                    elif ftype == FRAME_HEADERS:
+                        seen_headers.append(sid)
+                        if sid == 3:
+                            safe_send(h2_frame(FRAME_HEADERS, FLAG_END_HEADERS, 3, hpack_encode([(":status", "200")])))
+                            rel_thread.start()
+                    elif ftype == FRAME_DATA:
+                        if sid == 1:
+                            drain_bytes += len(payload)
+                            if flags & FLAG_END_STREAM:
+                                assert drain_bytes == 65535, f"expected 65535 drain bytes, got {drain_bytes}"
+                                safe_send(h2_frame(FRAME_HEADERS, FLAG_END_HEADERS, 1, hpack_encode([(":status", "200")])))
+                                safe_send(h2_frame(FRAME_DATA, FLAG_END_STREAM, 1, b"drained"))
+                        elif sid == 3 and 3 not in seen_rst:
+                            ws_data_before_rst.extend(payload)
+                    elif ftype == FRAME_RST_STREAM:
+                        seen_rst.append(sid)
+                        if sid == 3:
+                            ws_rst_seen.set()
+                            break
+            finally:
+                ws_rst_seen.set()
+                rel_thread.join(timeout=2)
+                conn.close()
+        except Exception as e:
+            srv_err.append(e)
+        finally:
+            ws_rst_seen.set()
+            srv.close()
+
+    t = threading.Thread(target=worker, daemon=True)
+    t.start()
+    proc = subprocess.Popen(
+        [binary, "h2-ws-close-frame-before-rst", f"https://127.0.0.1:{port}", cert_path],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        bufsize=1,
+    )
+    out_lines: list[str] = []
+
+    def read_stdout():
+        assert proc.stdout is not None
+        for line in proc.stdout:
+            out_lines.append(line)
+            if line.strip() == "WS_CLOSE_CALLED":
+                ws_close_called.set()
+
+    rt = threading.Thread(target=read_stdout, daemon=True)
+    rt.start()
+    try:
+        assert ws_close_called.wait(timeout=8.0), f"consumer never printed WS_CLOSE_CALLED: {''.join(out_lines)}"
+        ws_rst_seen.wait(timeout=6.0)
+        assert proc.stdin is not None
+        try:
+            proc.stdin.write("done\n")
+            proc.stdin.flush()
+            proc.stdin.close()
+        except OSError:
+            pass
+        proc.wait(timeout=10.0)
+        rt.join(timeout=3.0)
+        err = proc.stderr.read() if proc.stderr is not None else ""
+        out = "".join(out_lines)
+        if proc.returncode != 0 or "PASS h2-ws-close-frame-before-rst" not in out:
+            raise AssertionError(f"consumer h2-ws-close-frame-before-rst failed (rc={proc.returncode}): {out} {err}")
+    finally:
+        ws_close_called.set()
+        if proc.poll() is None:
+            proc.kill()
+        rt.join(timeout=2)
+        t.join(timeout=5)
+    if srv_err:
+        raise srv_err[0]
+    assert seen_headers == [1, 3], f"expected HEADERS [1, 3], got {seen_headers}"
+    assert 3 in seen_rst, f"expected RST_STREAM(3), got {seen_rst}"
+    raw = bytes(ws_data_before_rst)
+    assert len(raw) >= 6, f"expected WebSocket Close frame DATA before RST_STREAM(3), got {raw!r}"
+    fin = bool(raw[0] & 0x80)
+    opcode = raw[0] & 0x0F
+    masked = bool(raw[1] & 0x80)
+    plen = raw[1] & 0x7F
+    assert fin and opcode == 8 and masked, f"expected masked FIN Close frame, got b0=0x{raw[0]:02x} b1=0x{raw[1]:02x}"
+    assert len(raw) >= 6 + plen, f"truncated Close frame DATA before RST_STREAM(3): {raw!r}"
+    mask = raw[2:6]
+    payload = bytes(raw[6 + i] ^ mask[i % 4] for i in range(plen))
+    expected_payload = struct.pack("!H", 1000) + b"bye"
+    assert payload == expected_payload, f"expected Close payload {expected_payload!r}, got {payload!r}"
+
+
 def run_h2_client_half_close_concurrent(binary: str, cert_path: str, key_path: str) -> None:
     ctx = make_h2_server_ctx(cert_path, key_path)
     srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -1568,6 +1796,117 @@ def run_h2_client_goaway_idle_no_open(binary: str, cert_path: str, key_path: str
         raise errs[0]
     assert conn1_headers == [1, 3], f"conn1 must not open Idle stream 5 after GOAWAY; got HEADERS {conn1_headers}"
     assert conn1_data_s3[0] == 16384, f"expected 16384B DATA on in-bound stream 3 after GOAWAY, got {conn1_data_s3[0]}"
+    assert conn2_headers == [1], f"conn2 expected HEADERS [1], got {conn2_headers}"
+
+
+def run_h2_client_goaway_throwing_level_logger(binary: str, cert_path: str, key_path: str) -> None:
+    ctx = make_h2_server_ctx(cert_path, key_path)
+    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    srv.bind(("127.0.0.1", 0))
+    port = srv.getsockname()[1]
+    srv.listen(4)
+    srv.settimeout(8.0)
+
+    errs: list[Exception] = []
+    conn1_headers: list[int] = []
+    conn2_headers: list[int] = []
+    stop_accept = threading.Event()
+
+    def handle_conn1(raw_conn):
+        conn = ctx.wrap_socket(raw_conn, server_side=True)
+        conn.settimeout(6.0)
+        try:
+            assert recv_exact(conn, len(H2_PREFACE)) == H2_PREFACE
+            conn.sendall(h2_frame(FRAME_SETTINGS, 0, 0))
+            sent_goaway = False
+            while True:
+                try:
+                    ftype, flags, sid, payload = recv_h2_frame(conn)
+                except (EOFError, OSError, ssl.SSLError, socket.timeout):
+                    break
+                if ftype == FRAME_SETTINGS and not (flags & FLAG_ACK):
+                    conn.sendall(h2_frame(FRAME_SETTINGS, FLAG_ACK, 0))
+                elif ftype == FRAME_PING and not (flags & FLAG_ACK):
+                    conn.sendall(h2_frame(FRAME_PING, FLAG_ACK, 0, payload))
+                elif ftype == FRAME_HEADERS:
+                    conn1_headers.append(sid)
+                    if sid == 3 and not sent_goaway:
+                        sent_goaway = True
+                        # Refuse out-of-bound Stream 3 while keeping in-bound Stream 1 alive.
+                        conn.sendall(h2_frame(FRAME_GOAWAY, 0, 0, struct.pack("!II", 1, 0)))
+                        time.sleep(0.10)
+                        conn.sendall(h2_frame(FRAME_HEADERS, FLAG_END_HEADERS, 1, hpack_encode([(":status", "200")])))
+                        conn.sendall(h2_frame(FRAME_DATA, FLAG_END_STREAM, 1, b"inbound-1-level-ok"))
+        except Exception as e:
+            errs.append(e)
+        finally:
+            conn.close()
+
+    def handle_conn2(raw_conn):
+        conn = ctx.wrap_socket(raw_conn, server_side=True)
+        conn.settimeout(6.0)
+        try:
+            assert recv_exact(conn, len(H2_PREFACE)) == H2_PREFACE
+            conn.sendall(h2_frame(FRAME_SETTINGS, 0, 0))
+            while True:
+                try:
+                    ftype, flags, sid, payload = recv_h2_frame(conn)
+                except (EOFError, OSError, ssl.SSLError, socket.timeout):
+                    break
+                if ftype == FRAME_SETTINGS and not (flags & FLAG_ACK):
+                    conn.sendall(h2_frame(FRAME_SETTINGS, FLAG_ACK, 0))
+                elif ftype == FRAME_PING and not (flags & FLAG_ACK):
+                    conn.sendall(h2_frame(FRAME_PING, FLAG_ACK, 0, payload))
+                elif ftype == FRAME_HEADERS:
+                    conn2_headers.append(sid)
+                    conn.sendall(h2_frame(FRAME_HEADERS, FLAG_END_HEADERS, sid, hpack_encode([(":status", "200")])))
+                    conn.sendall(h2_frame(FRAME_DATA, FLAG_END_STREAM, sid, b"conn2-level-ok"))
+                    return
+        except Exception as e:
+            errs.append(e)
+        finally:
+            conn.close()
+
+    def accept_worker():
+        threads: list[threading.Thread] = []
+        try:
+            r1, _ = srv.accept()
+            t1 = threading.Thread(target=handle_conn1, args=(r1,), daemon=True)
+            t1.start()
+            threads.append(t1)
+            srv.settimeout(0.5)
+            deadline = time.monotonic() + 8.0
+            while not stop_accept.is_set() and time.monotonic() < deadline:
+                try:
+                    r2, _ = srv.accept()
+                except socket.timeout:
+                    continue
+                t2 = threading.Thread(target=handle_conn2, args=(r2,), daemon=True)
+                t2.start()
+                threads.append(t2)
+                break
+            for th in threads:
+                th.join(timeout=6)
+        except Exception as e:
+            errs.append(e)
+        finally:
+            srv.close()
+
+    ta = threading.Thread(target=accept_worker, daemon=True)
+    ta.start()
+    try:
+        run_consumer(
+            binary,
+            ["h2-client-goaway-throwing-level-logger", f"https://127.0.0.1:{port}", cert_path],
+            timeout=15.0,
+        )
+    finally:
+        stop_accept.set()
+        ta.join(timeout=5)
+    if errs:
+        raise errs[0]
+    assert conn1_headers == [1, 3], f"conn1 expected HEADERS [1, 3], got {conn1_headers}"
     assert conn2_headers == [1], f"conn2 expected HEADERS [1], got {conn2_headers}"
 
 
@@ -2431,11 +2770,14 @@ def main() -> int:
                 ("h2-peer-rst-cursor", lambda: run_h2_peer_rst_cursor(args.bin, cert_path, key_path)),
                 ("h2-client-local-cancel-zero-window", lambda: run_h2_client_local_cancel_zero_window(args.bin, cert_path, key_path)),
                 ("h2-client-response-close-zero-window", lambda: run_h2_client_response_close_zero_window(args.bin, cert_path, key_path)),
+                ("h2-client-early-empty-response-close-zero-window", lambda: run_h2_client_early_empty_response_close_zero_window(args.bin, cert_path, key_path)),
+                ("h2-ws-close-frame-before-rst", lambda: run_h2_ws_close_frame_before_rst(args.bin, cert_path, key_path)),
                 ("h2-client-half-close-concurrent", lambda: run_h2_client_half_close_concurrent(args.bin, cert_path, key_path)),
                 ("h2-client-logger-throw-no-hole", lambda: run_h2_client_logger_throw_no_hole(args.bin, cert_path, key_path)),
                 ("h2-client-logger-double-throw", lambda: run_h2_client_logger_double_throw(args.bin, cert_path, key_path)),
                 ("h2-client-goaway-boundary", lambda: run_h2_client_goaway_boundary(args.bin, cert_path, key_path)),
                 ("h2-client-goaway-idle-no-open", lambda: run_h2_client_goaway_idle_no_open(args.bin, cert_path, key_path)),
+                ("h2-client-goaway-throwing-level-logger", lambda: run_h2_client_goaway_throwing_level_logger(args.bin, cert_path, key_path)),
                 ("h2-client-reconnect", lambda: run_h2_reconnect(args.bin, cert_path, key_path)),
                 ("h2-client-reuse-control", lambda: run_h2_reuse_control(args.bin, cert_path, key_path)),
 
