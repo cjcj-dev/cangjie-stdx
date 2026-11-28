@@ -25,6 +25,7 @@ class ClientStream {
     private let statusLock = Mutex()
     private let cancelled: AtomicBool = AtomicBool(false)
     private let refusedByGoaway: AtomicBool = AtomicBool(false)
+    private let openedOnWire: AtomicBool = AtomicBool(false)
     // queues
     // outputQueue for request, inputQueue for response
     let inputQueue: ClosableBlockingQueue<Frame> = ClosableBlockingQueue<Frame>(Int64.Max)
@@ -84,6 +85,14 @@ class ClientStream {
         refusedByGoaway.load()
     }
 
+    func hasOpenedOnWire(): Bool {
+        openedOnWire.load()
+    }
+
+    func markOpenedOnWire(): Unit {
+        openedOnWire.store(true)
+    }
+
     func isClosed(): Bool {
         cancelled.load() || getStatus() == Closed
     }
@@ -103,18 +112,6 @@ class ClientStream {
         cancelled.store(true)
         synchronized(statusLock) {
             status = Closed
-        }
-    }
-
-    func tryRefuseIdleByGoaway(): Bool {
-        synchronized(statusLock) {
-            if (status != Idle) {
-                return false
-            }
-            status = Closed
-            cancelled.store(true)
-            refusedByGoaway.store(true)
-            return true
         }
     }
 
@@ -401,6 +398,7 @@ class ClientStream {
             case isConnect && !isWebsocket() => engineConn.getOrThrow()
             case req.method != "HEAD" && hasBody && !continuation => Http2ClientBodyProvider(engineConn.getOrThrow(),
                 isConnect)
+            case !isConnect && !continuation && getStatus() != Closed => Http2ClientEmptyResponseBody(this)
             case _ => HttpEmptyBody.INSTANCE
         }
 
@@ -746,7 +744,10 @@ class ClientStream {
     }
 
     private func onRstRead(frame: RstStreamFrame): Unit {
-        httpLogDebug(logger, "[ClientStream#onRstRead] stream received reset: ${frame}")
+        try {
+            httpLogDebug(logger, "[ClientStream#onRstRead] stream received reset: ${frame}")
+        } catch (_: Exception) {
+        }
         synchronized(statusLock) {
             match (status) {
                 case Idle => throw HttpConnectionException(ProtocolError, "Received rstStream frame on idle stream.")
@@ -922,6 +923,11 @@ class Http2ClientEngineConn <: StreamingSocket {
         writeBody(bytes, false)
     }
 
+    /* Enqueue RST_STREAM at MESSAGE_PRIORITY so upgraded/WebSocket closes remain FIFO after queued Close DATA. */
+    func writeWebSocketReset(): Unit {
+        outputQueue.send(RstStreamFrame(streamId, Cancel.code), MESSAGE_PRIORITY)
+    }
+
     /* receive field blocks (from encoder), send frames */
     func writeHeaders(fieldBlock: FieldsList, streamEnd!: Bool = false): Unit {
         if (quit.load() || stream.isClosed()) {
@@ -1027,7 +1033,14 @@ class Http2ClientEngineConn <: StreamingSocket {
     }
 
     public func close(): Unit {
-        stream.close(Cancel)
+        if (quit.compareAndSwap(false, true)) {
+            if (!inputQueue.isClosed()) {
+                inputQueue.close()
+            }
+            if (!stream.isClosed()) {
+                writeWebSocketReset()
+            }
+        }
     }
 
     public func isClosed(): Bool {
@@ -1036,6 +1049,39 @@ class Http2ClientEngineConn <: StreamingSocket {
 
     public func toString(): String {
         "Client Stream"
+    }
+}
+
+class Http2ClientEmptyResponseBody <: SeekableInputStream & Resource {
+    private let stream: ClientStream
+    private let closed = AtomicBool(false)
+
+    init(stream: ClientStream) {
+        this.stream = stream
+    }
+
+    public func read(_: Array<Byte>): Int64 {
+        return 0
+    }
+
+    public func seek(_: SeekPosition): Int64 {
+        return 0
+    }
+
+    public prop length: Int64 {
+        get() {
+            return 0
+        }
+    }
+
+    public func isClosed(): Bool {
+        return closed.load() || stream.isClosed()
+    }
+
+    public func close(): Unit {
+        if (closed.compareAndSwap(false, true)) {
+            stream.close(Cancel)
+        }
     }
 }
 
@@ -1090,10 +1136,14 @@ class Http2ClientBodyProvider <: InputStream & WebSocketConn & Resource {
     }
 
     public func close(): Unit {
-        if (conn.isClosed()) {
-            return
+        if (isConnect) {
+            conn.close()
+        } else {
+            if (conn.isClosed()) {
+                return
+            }
+            conn.stream.close(Cancel)
         }
-        conn.close()
     }
 
     public func isClosed(): Bool {

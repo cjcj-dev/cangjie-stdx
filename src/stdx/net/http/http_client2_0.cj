@@ -249,6 +249,9 @@ class HttpClientEngine2 {
     // streams.size is num of normal stream + push stream
     let streams: Map<UInt32, ClientStream> = HashMap<UInt32, ClientStream>()
     let streamsLock = Mutex()
+    // Linearizes GOAWAY closing/maxStreamId updates with initial HEADERS wire submission.
+    // Must never nest streamsLock or statusLock inside goawayOpenLock.
+    private let goawayOpenLock = Mutex()
 
     let encoder: Encoder
     let decoder: Decoder
@@ -534,21 +537,56 @@ class HttpClientEngine2 {
                     list.add(frame)
                     return false
                 }
-                if (!stream.prepareFieldsWrite(frame)) {
-                    purgeStream(stream.streamId)
-                    stream.writeTimer.cancel()
-                    stream.readTimer.cancel()
-                    stream.closeConn()
-                    return false
+                if (!stream.hasOpenedOnWire()) {
+                    if (!stream.prepareFieldsWrite(frame)) {
+                        purgeStream(stream.streamId)
+                        stream.writeTimer.cancel()
+                        stream.readTimer.cancel()
+                        stream.closeConn()
+                        return false
+                    }
+                    let (submitted, refused) = synchronized(goawayOpenLock) {
+                        if (closing.load() || isStreamRefused(stream.streamId)) {
+                            (false, true)
+                        } else if (quit.load() || stream.isCancelled()) {
+                            (false, false)
+                        } else {
+                            fieldsWriter.streamId = frame.streamId
+                            fieldsWriter.streamEnd = frame.streamEnd
+                            frame.writeTo(fieldsWriter, encoder)
+                            stream.markOpenedOnWire()
+                            (true, false)
+                        }
+                    }
+                    if (!submitted) {
+                        if (refused) {
+                            stream.markRefusedByGoaway()
+                        } else {
+                            _ = stream.markClosed()
+                        }
+                        purgeStream(stream.streamId)
+                        stream.writeTimer.cancel()
+                        stream.readTimer.cancel()
+                        stream.closeConn()
+                        return false
+                    }
+                } else {
+                    if (!stream.prepareFieldsWrite(frame)) {
+                        purgeStream(stream.streamId)
+                        stream.writeTimer.cancel()
+                        stream.readTimer.cancel()
+                        stream.closeConn()
+                        return false
+                    }
+                    fieldsWriter.streamId = frame.streamId
+                    fieldsWriter.streamEnd = frame.streamEnd
+                    frame.writeTo(fieldsWriter, encoder)
                 }
-                fieldsWriter.streamId = frame.streamId
-                fieldsWriter.streamEnd = frame.streamEnd
-                frame.writeTo(fieldsWriter, encoder)
             case frame: WindowUpdateFrame => frame.writeTo(conn.bufferedWriter)
             case frame: RstStreamFrame =>
                 cacheMap.remove(frame.streamId)
                 let prevStatus = stream.closeOnRstWrite()
-                if (prevStatus != Idle && prevStatus != Closed) {
+                if (prevStatus != Idle && prevStatus != Closed && stream.hasOpenedOnWire()) {
                     frame.writeTo(conn.bufferedWriter)
                 }
             case frame: DataFrame =>
@@ -869,8 +907,11 @@ class HttpClientEngine2 {
     }
 
     private func close(code!: H2Error = NoError, msg!: ?String = None) {
-        httpLogDebug(logger,
-            "[HttpClientEngine2#close] HTTP/2 Client closed, error code is ${code.code} , msg is ${msg ?? ""}")
+        try {
+            httpLogDebug(logger,
+                "[HttpClientEngine2#close] HTTP/2 Client closed, error code is ${code.code} , msg is ${msg ?? ""}")
+        } catch (_: Exception) {
+        }
         sendGoaway(this.lastStreamId.load(), code, debugMsg: msg)
         // wait 1s to make sure server can receive the goaway
         sleep(Duration.second)
@@ -878,7 +919,10 @@ class HttpClientEngine2 {
     }
 
     private func shutdown(): Unit {
-        httpLogTrace(logger, "[HttpClientEngine2#shutdown] Shutdown.")
+        try {
+            httpLogTrace(logger, "[HttpClientEngine2#shutdown] Shutdown.")
+        } catch (_: Exception) {
+        }
         quit.store(true)
         closing.store(true)
         // close queue in case queue block at receive
@@ -917,12 +961,12 @@ class HttpClientEngine2 {
             } else {
                 activeClientStreamNum.fetchSub(1)
             }
-            if (logger.enabled(LogLevel.DEBUG)) {
-                try {
+            try {
+                if (logger.enabled(LogLevel.DEBUG)) {
                     httpLogDebug(logger, "[HttpClientEngine2#purgeStream] purge stream ${id}.")
-                } catch (_: Exception) {
-                    // Best-effort cleanup logging must not abort stream teardown or skip-marker delivery.
                 }
+            } catch (_: Exception) {
+                // Best-effort cleanup logging must not abort stream teardown or skip-marker delivery.
             }
         }
     }
@@ -981,8 +1025,11 @@ class HttpClientEngine2 {
     /***************************** global frame ********************************/
 
     private func sendGoaway(lastStreamId: UInt32, errCode: H2Error, debugMsg!: ?String = None) {
-        if (logger.enabled(LogLevel.TRACE)) {
-            httpLogTrace(logger, "[HttpClientEngine2#sendGoaway] prepare to send goaway frame, lastStreamId=${lastStreamId}, errCode=${errCode.code}.")
+        try {
+            if (logger.enabled(LogLevel.TRACE)) {
+                httpLogTrace(logger, "[HttpClientEngine2#sendGoaway] prepare to send goaway frame, lastStreamId=${lastStreamId}, errCode=${errCode.code}.")
+            }
+        } catch (_: Exception) {
         }
         closing.store(true)
         let goaway: GoawayFrame
@@ -995,24 +1042,29 @@ class HttpClientEngine2 {
 
     private func onGoawayRead(frame: GoawayFrame): Unit {
         let code = frame.errorCode
-        httpLogDebug(logger,
-            "[HttpClientEngine2#onGoawayRead] HTTP/2 client received goaway, error code:${code}, debug msg:${sanitizeForLog(frame.debugData)}"
-        )
+        try {
+            httpLogDebug(logger,
+                "[HttpClientEngine2#onGoawayRead] HTTP/2 client received goaway, error code:${code}, debug msg:${sanitizeForLog(frame.debugData)}"
+            )
+        } catch (_: Exception) {
+        }
         if (code != NoError.code) {
             closing.store(true)
             shutdown()
             return
         }
-        let snapshot = ArrayList<ClientStream>()
         let effectiveMaxId: UInt32
-        synchronized(streamsLock) {
-            // RFC 9113 §6.8: once GOAWAY is received, stop admitting any new streams
-            // on this connection regardless of whether lastStreamId exceeds lastStreamId.load().
+        synchronized(goawayOpenLock) {
+            // RFC 9113 §6.8: linearize GOAWAY closing/maxStreamId update with initial HEADERS
+            // wire submission so no stream can first submit HEADERS after GOAWAY is processed.
             closing.store(true)
             if (frame.lastStreamId < maxStreamId.load()) {
                 maxStreamId.store(frame.lastStreamId)
             }
             effectiveMaxId = maxStreamId.load()
+        }
+        let snapshot = ArrayList<ClientStream>()
+        synchronized(streamsLock) {
             for ((_, stream) in streams) {
                 snapshot.add(stream)
             }
@@ -1022,11 +1074,8 @@ class HttpClientEngine2 {
             if (isPushStream(stream.streamId)) {
                 continue
             }
-            if (stream.streamId > effectiveMaxId) {
+            if (stream.streamId > effectiveMaxId || !stream.hasOpenedOnWire()) {
                 stream.markRefusedByGoaway()
-                purgeStream(stream.streamId)
-                refusedStreams.add(stream)
-            } else if (stream.tryRefuseIdleByGoaway() || stream.isRefusedByGoaway()) {
                 purgeStream(stream.streamId)
                 refusedStreams.add(stream)
             }
