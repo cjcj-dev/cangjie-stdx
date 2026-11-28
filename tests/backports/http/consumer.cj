@@ -1026,11 +1026,12 @@ func h2GoawayInitial(base: String, certPath: String, error: Bool, transport: Boo
     let builder = ClientBuilder().noProxy().tlsConfig(cfg)
         .readTimeout(5 * Duration.second).writeTimeout(5 * Duration.second)
     if (transport) {
+        let connectorConfig = cfg
         let first = AtomicBool(true)
         builder.connector({ addr: SocketAddress =>
             let tcp = TcpSocket(addr)
             tcp.connect()
-            let tls = TlsSocket.client(tcp, clientConfig: cfg)
+            let tls = TlsSocket.client(tcp, clientConfig: connectorConfig)
             tls.handshake()
             if (first.compareAndSwap(true, false)) {
                 return PauseWriteTls(tls, logger.releaseWriter)
