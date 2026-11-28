@@ -361,19 +361,60 @@ class HttpClientEngine2 {
         return lastSendId + 2
     }
 
+    private static func discardStreamCache(id: UInt32, readyFrames: ArrayList<Frame>,
+        cacheMap: HashMap<UInt32, ArrayList<Frame>>): Unit {
+        cacheMap.remove(id)
+        var idx = 0
+        while (idx < readyFrames.size) {
+            if (readyFrames[idx].streamId == id) {
+                readyFrames.remove(at: idx)
+                continue
+            }
+            idx++
+        }
+    }
+
+    private static func markStreamOpenedOrSkipped(id: UInt32, lastSendId: UInt32,
+        skippedIds: HashSet<UInt32>, cacheMap: HashMap<UInt32, ArrayList<Frame>>): UInt32 {
+        if (id == 0 || isPushStream(id)) {
+            return lastSendId
+        }
+        let expectedNext = nextClientStreamId(lastSendId)
+        if (id < expectedNext) {
+            return lastSendId
+        }
+        if (id > expectedNext) {
+            skippedIds.add(id)
+            return lastSendId
+        }
+        var current = expectedNext
+        var candidate = nextClientStreamId(current)
+        while (skippedIds.contains(candidate)) {
+            skippedIds.remove(candidate)
+            cacheMap.remove(candidate)
+            current = candidate
+            candidate = nextClientStreamId(current)
+        }
+        return current
+    }
+
     private func sendRequestFrames() {
-        // record last sent max client streamid along the contiguous processed prefix
+        // record last sent max client streamid along the contiguous opened/skipped prefix
         var lastSendId: UInt32 = 0
-        // cache frames which should not send yet
+        // cache frames for not-yet-opened higher client stream ids
         let cacheMap = HashMap<UInt32, ArrayList<Frame>>()
-        // client stream ids cancelled/closed locally before their turn to send;
-        // lastSendId only advances across them once all lower odd ids are done
+        // cached follow-up frames (DATA/trailers) moved out of cacheMap once their
+        // stream's initial HEADERS has been written, drained in FIFO order before
+        // reading newer frames from outputQueue
+        let readyFrames = ArrayList<Frame>()
+        // client stream ids cancelled/closed/purged before their turn to open;
+        // lastSendId advances across them only once all lower odd ids are opened or skipped
         let skippedIds = HashSet<UInt32>()
         httpLogDebug(logger, "[HttpClientEngine2#sendRequestFrames] write thread start")
         var stream: ?ClientStream = None
         while (!quit.load()) {
             let nextSendId = nextClientStreamId(lastSendId)
-            let frame = takeFrame(cacheMap, nextSendId) ?? continue
+            let frame = takeFrame(readyFrames, cacheMap, nextSendId) ?? continue
             httpLogTrace(logger, "[HttpClientEngine2#sendRequestFrames] send frame ${frame}")
             try {
                 // global frames
@@ -384,33 +425,55 @@ class HttpClientEngine2 {
                 }
                 // if stream is None, then it`s already purged
                 try {
-                    stream = getStream(frame) ?? continue
+                    stream = getStream(frame)
                 } catch (e: HttpConnectionException) {
                     continue
                 }
-                let parseResult = parseFrame(stream.getOrThrow(), frame, cacheMap, nextSendId)
-                if (!parseResult || isPushStream(frame.streamId)) {
-                    continue
+                let activeStream = match (stream) {
+                    case Some(v) => v
+                    case None =>
+                        if (!isPushStream(frame.streamId)) {
+                            discardStreamCache(frame.streamId, readyFrames, cacheMap)
+                            lastSendId = markStreamOpenedOrSkipped(frame.streamId, lastSendId, skippedIds, cacheMap)
+                        }
+                        continue
                 }
-                // High-priority RST for a higher-numbered client stream must not jump
-                // lastSendId over unsent or cached lower-numbered streams.
-                if (frame is RstStreamFrame && frame.streamId > nextSendId) {
-                    skippedIds.add(frame.streamId)
-                    continue
-                }
-                // Update lastSendId strictly along the contiguous processed prefix,
-                // then fold in any immediately following locally cancelled stream ids.
-                if (frame.streamId == nextSendId && !cacheMap.contains(nextSendId)) {
-                    lastSendId = nextSendId
-                    var candidate = nextClientStreamId(lastSendId)
-                    while (skippedIds.contains(candidate)) {
-                        skippedIds.remove(candidate)
-                        lastSendId = candidate
-                        candidate = nextClientStreamId(lastSendId)
+                if (activeStream.status == Closed) {
+                    if (!isPushStream(frame.streamId)) {
+                        discardStreamCache(frame.streamId, readyFrames, cacheMap)
+                        lastSendId = markStreamOpenedOrSkipped(frame.streamId, lastSendId, skippedIds, cacheMap)
                     }
+                    continue
+                }
+                let parseResult = parseFrame(activeStream, frame, cacheMap, nextSendId)
+                if (!parseResult) {
+                    if (activeStream.status == Closed && !isPushStream(frame.streamId)) {
+                        discardStreamCache(frame.streamId, readyFrames, cacheMap)
+                        lastSendId = markStreamOpenedOrSkipped(frame.streamId, lastSendId, skippedIds, cacheMap)
+                    }
+                    continue
+                }
+                if (isPushStream(frame.streamId)) {
+                    continue
+                }
+                // RFC 7540 §5.1.1 monotonic stream-id ordering constrains only opening a
+                // new stream (initial HEADERS). Advance lastSendId immediately once
+                // initial HEADERS is written and release any cached follow-up frames
+                // into readyFrames so a peer RST cannot wedge higher-numbered streams.
+                if (frame is FieldsFrame) {
+                    lastSendId = markStreamOpenedOrSkipped(frame.streamId, lastSendId, skippedIds, cacheMap)
+                    if (let Some(remaining) <- cacheMap.remove(frame.streamId)) {
+                        readyFrames.add(all: remaining)
+                    }
+                } else if (frame is RstStreamFrame) {
+                    discardStreamCache(frame.streamId, readyFrames, cacheMap)
+                    lastSendId = markStreamOpenedOrSkipped(frame.streamId, lastSendId, skippedIds, cacheMap)
                 }
             } catch (e: HttpStreamException) {
                 httpLogWarn(logger, "[HttpClientEngine2#sendRequestFrames] stream exception occurred: ${e.message}")
+                if (!isPushStream(frame.streamId)) {
+                    discardStreamCache(frame.streamId, readyFrames, cacheMap)
+                }
                 stream?.close(e.h2Error)
             } catch (e: HttpConnectionException) {
                 httpLogWarn(logger, "[HttpClientEngine2#sendRequestFrames] connection exception occurred: ${e.message}")
@@ -433,14 +496,18 @@ class HttpClientEngine2 {
         }
     }
 
-    private func takeFrame(cacheMap: HashMap<UInt32, ArrayList<Frame>>, lastSendId: UInt32): ?Frame {
+    private func takeFrame(readyFrames: ArrayList<Frame>, cacheMap: HashMap<UInt32, ArrayList<Frame>>,
+        nextSendId: UInt32): ?Frame {
+        if (!readyFrames.isEmpty()) {
+            return readyFrames.remove(at: 0)
+        }
         // find frame from cacheMap first, if None receive from queue
-        if (let Some(list) <- cacheMap.get(lastSendId)) {
-            httpLogDebug(logger, "[HttpClientEngine2#sendRequestFrames] send cached fieldsFrame: ${lastSendId}")
+        if (let Some(list) <- cacheMap.get(nextSendId)) {
+            httpLogDebug(logger, "[HttpClientEngine2#sendRequestFrames] send cached fieldsFrame: ${nextSendId}")
             // already checked, must have value
             let first = list.remove(at: 0)
             if (list.isEmpty()) {
-                cacheMap.remove(lastSendId)
+                cacheMap.remove(nextSendId)
             }
             first
         } else {
@@ -459,7 +526,14 @@ class HttpClientEngine2 {
                     list.add(frame)
                     return false
                 }
-                stream.preProcess(frame)
+                try {
+                    stream.preProcess(frame)
+                } catch (e: HttpConnectionException) {
+                    if (stream.status == Closed) {
+                        return false
+                    }
+                    throw e
+                }
                 fieldsWriter.streamId = frame.streamId
                 fieldsWriter.streamEnd = frame.streamEnd
                 frame.writeTo(fieldsWriter, encoder)
@@ -479,7 +553,7 @@ class HttpClientEngine2 {
                     return false
                 }
                 // flow control
-                waitWindow(frame.payloadLen)
+                waitWindow(frame.payloadLen, stream)
                 try {
                     stream.preProcess(frame)
                 } catch (e: HttpConnectionException) {
@@ -492,8 +566,8 @@ class HttpClientEngine2 {
         return true
     }
 
-    private func waitWindow(size: UInt32): Unit {
-        while (size > remoteWindow.load() && !quit.load()) {
+    private func waitWindow(size: UInt32, stream: ClientStream): Unit {
+        while (size > remoteWindow.load() && !quit.load() && stream.status != Closed) {
             remoteWindowMonitor.lock()
             httpLogDebug(logger,
                 "[HttpClientEngine2#waitWindow] connection wait for window update, current window:${remoteWindow.load()}, toWrite payloadLen:${size}"
