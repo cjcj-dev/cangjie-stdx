@@ -196,6 +196,26 @@ func writeHead(conn: BufferedWriter, frameType: FrameTypes, streamId: UInt32, fl
     conn.writeUInt32(streamId)
 }
 
+@OverflowWrapping
+func serializeInitialHeaders(streamId: UInt32, flags: UInt8, payload: Array<Byte>): Array<Byte> {
+    if (payload.size > Int64(MAX_FRAME_SIZE)) {
+        throw HttpConnectionException(ProtocolError, "Frame payload length '${payload.size}' exceeds maximum '${MAX_FRAME_SIZE}'.")
+    }
+    let size = UInt32(payload.size)
+    let bytes = Array<Byte>(9 + payload.size, repeat: 0)
+    bytes[0] = UInt8(size >> 16)
+    bytes[1] = UInt8(size >> 8)
+    bytes[2] = UInt8(size)
+    bytes[3] = FrameTypes.Headers.value()
+    bytes[4] = flags
+    bytes[5] = UInt8(streamId >> 24)
+    bytes[6] = UInt8(streamId >> 16)
+    bytes[7] = UInt8(streamId >> 8)
+    bytes[8] = UInt8(streamId)
+    payload.copyTo(bytes, 0, 9, payload.size)
+    bytes
+}
+
 class DataFrame <: Frame {
     var padded: Bool = false
     var padLen: UInt8 = 0
@@ -495,6 +515,7 @@ class RstStreamFrame <: Frame {
 
 class SettingsFrame <: Frame {
     var ack: Bool = false
+    let tableSizeAfterAck: ?UInt32
     var settings: Map<UInt16, UInt32> = HashMap<UInt16, UInt32>()
 
     // for read
@@ -505,6 +526,7 @@ class SettingsFrame <: Frame {
         if (payloadLen64 % 6 != 0) {
             throw HttpConnectionException(ProtocolError, "Settings frame payload length '${payloadLen64}' is not a multiple of 6.")
         }
+        this.tableSizeAfterAck = None
         this.flags = flag
         parseFlag()
         this.payloadLen = UInt32(payloadLen64)
@@ -520,6 +542,7 @@ class SettingsFrame <: Frame {
 
     // for write
     init(settings: Map<UInt16, UInt32>) {
+        this.tableSizeAfterAck = None
         this.payloadLen = UInt32(settings.size * 6)
         this.frameType = Settings
         this.streamId = 0
@@ -528,8 +551,10 @@ class SettingsFrame <: Frame {
         this.settings = settings
     }
 
-    // for ack
-    init() {
+    // for ack; the HTTP/2 client writer applies this setting after writing
+    // the ACK. It is metadata only and is never serialized.
+    init(tableSizeAfterAck!: ?UInt32 = None) {
+        this.tableSizeAfterAck = tableSizeAfterAck
         this.payloadLen = 0
         this.frameType = Settings
         this.streamId = 0

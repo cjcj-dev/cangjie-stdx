@@ -232,6 +232,41 @@ class HttpClient2 <: HttpClient {
     }
 }
 
+// Admission and transport submission share one lock. No encoding or blocking
+// socket write takes place in the critical section.
+class ClientInitialWriteGate {
+    private let lock = Mutex()
+
+    func submit(writer: BufferedWriter, frame: Array<Byte>, admit: () -> Bool, submitted: () -> Unit): Unit {
+        let pending = synchronized(lock) {
+            if (!admit()) {
+                throw UncommittedClientHeaders()
+            }
+            let write = writer.submitUnbuffered(frame)
+            submitted()
+            write
+        }
+        pending.get()
+    }
+
+    func closeAdmissions(close: () -> UInt32): UInt32 {
+        synchronized(lock) {
+            close()
+        }
+    }
+}
+
+// Only the connection writer calls this. A picked or cached field block can
+// overtake a queued ACK, but then it still uses the acknowledged table size.
+func writeClientGlobalFrame(frame: Frame, writer: BufferedWriter, encoder: Encoder): Unit {
+    frame.writeTo(writer)
+    if (let Some(settings) <- (frame as SettingsFrame)) {
+        if (let Some(size) <- settings.tableSizeAfterAck) {
+            encoder.receiveSettingsHeaderTableSize(Int64(size))
+        }
+    }
+}
+
 /*
  * for every single connection
  */
@@ -249,11 +284,8 @@ class HttpClientEngine2 {
     // streams.size is num of normal stream + push stream
     let streams: Map<UInt32, ClientStream> = HashMap<UInt32, ClientStream>()
     let streamsLock = Mutex()
-    // Protect only the admission decision. Encoding and transport I/O must
-    // stay outside this lock so GOAWAY cannot interrupt receive progress.
-    private let goawayOpenLock = Mutex()
+    private let initialWriteGate = ClientInitialWriteGate()
     private let headerSettingsLock = Mutex()
-    private var pendingTableSize: ?(Int64, Int64) = None
     private var sendHeaderLimit: Int64 = -1
     private var sendFrameSize: Int64 = Int64(MIN_FRAME_SIZE)
 
@@ -427,7 +459,7 @@ class HttpClientEngine2 {
                 // global frames
                 if (frame.streamId == 0) {
                     preProcessGlobalFrame(frame)
-                    frame.writeTo(conn.bufferedWriter)
+                    writeClientGlobalFrame(frame, conn.bufferedWriter, encoder)
                     continue
                 }
                 // if stream is None, then it`s already purged
@@ -551,10 +583,11 @@ class HttpClientEngine2 {
                 if (stream.hasOpenedOnWire()) {
                     frame.writeTo(fieldsWriter, encoder)
                 } else {
-                    // Encoding can call the logger and can span multiple frames.
-                    // Reserve the opening exactly once, at the first HEADERS
-                    // flush boundary, after encoding the first fragment.
-                    fieldsWriter.beforeFirstFlush = Some({ => commitInitialHeaders(stream) })
+                    fieldsWriter.submitInitial = Some({ bytes =>
+                        initialWriteGate.submit(conn.bufferedWriter, bytes,
+                            { => !closing.load() && !quit.load() && !stream.isCancelled() },
+                            { => stream.markOpenedOnWire() })
+                    })
                     try {
                         encoder.encodeInitialTo(frame.fields, fieldsWriter)
                     } catch (_: UncommittedClientHeaders) {
@@ -566,7 +599,7 @@ class HttpClientEngine2 {
                         discardUnsentHeaders(stream)
                         return false
                     } finally {
-                        fieldsWriter.beforeFirstFlush = None
+                        fieldsWriter.submitInitial = None
                     }
                 }
             case frame: WindowUpdateFrame => frame.writeTo(conn.bufferedWriter)
@@ -609,17 +642,8 @@ class HttpClientEngine2 {
         stream.closeConn()
     }
 
-    private func commitInitialHeaders(stream: ClientStream): Unit {
-        synchronized(goawayOpenLock) {
-            if (closing.load() || quit.load() || stream.isCancelled()) {
-                throw UncommittedClientHeaders()
-            }
-            stream.markOpenedOnWire()
-        }
-    }
-
     private func closeStreamAdmissions(lastId!: UInt32 = MAX_STREAM_ID, stop!: Bool = false): UInt32 {
-        synchronized(goawayOpenLock) {
+        initialWriteGate.closeAdmissions({ =>
             closing.store(true)
             if (stop) {
                 quit.store(true)
@@ -627,23 +651,14 @@ class HttpClientEngine2 {
             let effectiveMaxId = min(lastId, maxStreamId.load())
             maxStreamId.store(effectiveMaxId)
             effectiveMaxId
-        }
+        })
     }
 
-    // The read loop publishes settings; only the writer mutates its HPACK
-    // table and FieldsWriter. A tentative block can then roll back without
-    // overwriting a table update received while it was being encoded.
+    // The reader publishes these limits but does not touch the writer's
+    // encoder. Its HPACK table updates travel with their respective ACKs.
     private func applySendHeaderSettings(): Unit {
-        let (tableSize, headerLimit, frameSize) = synchronized(headerSettingsLock) {
-            let snapshot = (pendingTableSize, sendHeaderLimit, sendFrameSize)
-            pendingTableSize = None
-            snapshot
-        }
-        if (let Some((minimum, latest)) <- tableSize) {
-            encoder.receiveSettingsHeaderTableSize(minimum)
-            if (latest != minimum) {
-                encoder.receiveSettingsHeaderTableSize(latest)
-            }
+        let (headerLimit, frameSize) = synchronized(headerSettingsLock) {
+            (sendHeaderLimit, sendFrameSize)
         }
         encoder.maxHeaderListSize = headerLimit
         if (fieldsWriter.blockSize != frameSize) {
@@ -1209,32 +1224,13 @@ class HttpClientEngine2 {
         }
 
         synchronized(headerSettingsLock) {
-            if (let Some(size) <- frame.settings.get(SettingsHeaderTableSize.code)) {
-                let latest = Int64(size)
-                let minimum = match (pendingTableSize) {
-                    case Some((previous, _)) => min(previous, latest)
-                    case None => latest
-                }
-                pendingTableSize = Some((minimum, latest))
-            }
             if (let Some(limit) <- frame.settings.get(SettingsMaxHeaderListSize.code)) {
                 sendHeaderLimit = Int64(limit)
             }
             sendFrameSize = Int64(remoteSettings[SettingsMaxFrameSize.code])
         }
-        sendSettings(true)
-    }
-
-    private func sendSettings(ack: Bool, settings!: ?Map<UInt16, UInt32> = None): Unit {
-        let frame = if (ack) {
-            SettingsFrame()
-        } else {
-            // check
-            SettingsFrame(settings.getOrThrow({
-                => HttpException("Setting is none.")
-            }))
-        }
-        outputQueue.send(frame, CONTROL_PRIORITY)
+        outputQueue.send(SettingsFrame(tableSizeAfterAck: frame.settings.get(SettingsHeaderTableSize.code)),
+            CONTROL_PRIORITY)
     }
 
     private func setActiveStreamWindow(initialWindow: UInt32): Unit {

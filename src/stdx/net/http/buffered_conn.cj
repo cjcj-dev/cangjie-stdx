@@ -191,6 +191,16 @@ class BufferedWriter {
         write(UInt8(num))
     }
 
+    // The sender has already serialized a complete frame. A successful
+    // submission transfers its array to a transport task. The caller waits
+    // for the result before writing any more bytes on this connection.
+    func submitUnbuffered(data: Array<Byte>): Future<Unit> {
+        if (curWrite != 0) {
+            throw HttpException("Unbuffered write requires an empty send buffer.")
+        }
+        spawn { socket.write(data) }
+    }
+
     func flush(): Unit {
         socket.write(buf[..curWrite])
         curWrite = 0
