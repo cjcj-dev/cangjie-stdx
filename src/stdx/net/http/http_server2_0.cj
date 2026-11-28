@@ -473,35 +473,38 @@ class HttpServer2 <: ProtocolService {
         }
         var stream = Box<Stream>(Stream())
         var toWriteFrames = ArrayList<Frame>()
-        while (!quit.load()) {
-            try {
-                if (!writeFrame(stream, toWriteFrames)) {
+        try {
+            while (!quit.load()) {
+                try {
+                    if (!writeFrame(stream, toWriteFrames)) {
+                        break
+                    }
+                } catch (e: HttpStreamException) {
+                    // stream must have been assigned, if HttpStreamException is thrown
+                    stream.value.close(e.h2Error, e.message)
+                } catch (e: SocketException | ConnectionException | TlsException) {
+                    httpLogWarn(logger, "[HttpServer2#writeFrames] ${e}")
+                    shutdown(shouldSleep: false)
+                    break
+                } catch (e: HpackException) {
+                    close(H2Error.CompressionError, e.message)
+                    break
+                } catch (e: Exception) {
+                    close(H2Error.InternalError, e.toString())
                     break
                 }
-            } catch (e: HttpStreamException) {
-                // stream must have been assigned, if HttpStreamException is thrown
-                stream.value.close(e.h2Error, e.message)
-            } catch (e: SocketException | ConnectionException | TlsException) {
-                httpLogWarn(logger, "[HttpServer2#writeFrames] ${e}")
-                shutdown(shouldSleep: false)
-                break
-            } catch (e: HpackException) {
-                close(H2Error.CompressionError, e.message)
-                break
-            } catch (e: Exception) {
-                close(H2Error.InternalError, e.toString())
-                break
             }
+        } finally {
+            for (waitingFrame in toWriteFrames) {
+                if (let Some(df) <- (waitingFrame as DataFrame)) {
+                    df.recyclePayload(arrayPool)
+                }
+            }
+            toWriteFrames.clear()
         }
         if (logger.enabled(LogLevel.DEBUG)) {
             httpLogDebug(logger, "[HttpServer2#writeFrames] connection closed, write thread returned")
         }
-        for (waitingFrame in toWriteFrames) {
-            if (let Some(df) <- (waitingFrame as DataFrame)) {
-                df.recyclePayload(arrayPool)
-            }
-        }
-        toWriteFrames.clear()
     }
 
     func notifyStreamCancelled(streamId: UInt32): Unit {
@@ -619,7 +622,22 @@ class HttpServer2 <: ProtocolService {
                 index++
                 continue
             }
+            // Remove the frame from toWriteFrames before recycling its payload and
+            // invoking debug logging so any logger callback exception cannot leave a
+            // written DataFrame in toWriteFrames for exit cleanup to revisit.
             toWriteFrames.remove(at: index)
+            if (let Some(df) <- (waitingFrame as DataFrame)) {
+                df.recyclePayload(arrayPool)
+                if (logger.enabled(LogLevel.DEBUG)) {
+                    httpLogDebug(logger, "[HttpServer2#writeFrames] write frame: ${df}")
+                    if (df.streamEnd) {
+                        httpLogDebug(
+                            logger,
+                            "[HttpServer2#writeFrames] cancel write timer after write body on stream ${stream.value.streamId}"
+                        )
+                    }
+                }
+            }
         }
         return true
     }
@@ -636,18 +654,8 @@ class HttpServer2 <: ProtocolService {
                 stream.postProcess(frame) //may throw stream exception and should not write
                 remoteWindow.fetchSub(frame.payloadLen)
                 f.writeTo(conn.bufferedWriter)
-                f.recyclePayload(arrayPool)
-                if (logger.enabled(LogLevel.DEBUG)) {
-                    httpLogDebug(logger, "[HttpServer2#writeFrames] write frame: ${f}")
-                }
                 if (f.streamEnd) {
                     stream.writeTimer.cancel()
-                    if (logger.enabled(LogLevel.DEBUG)) {
-                        httpLogDebug(
-                            logger,
-                            "[HttpServer2#writeFrames] cancel write timer after write body on stream ${stream.streamId}"
-                        )
-                    }
                 }
             case f: FieldsFrame =>
                 stream.postProcess(frame)

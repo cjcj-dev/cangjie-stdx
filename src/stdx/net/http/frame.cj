@@ -90,6 +90,7 @@ open class Frame <: ToString {
     var flags: UInt8 = 0
     var streamId: UInt32 = 0
     var payloadWrapper = ArrayWrapper.empty
+    private var payloadRecycled: Bool = false
 
     static func read(conn: BufferedConn, maxFrameSize!: UInt32 = MIN_FRAME_SIZE, headerBuf!: ?Array<Byte> = None,
         arrayPool!: ?ArrayPool = None): ?Frame {
@@ -117,7 +118,13 @@ open class Frame <: ToString {
     // recycle other frames after parse a frame
     // when write: recycle after write the frame to conn
     func recyclePayload(arrayPool: ?ArrayPool) {
-        arrayPool?.put(payloadWrapper)
+        if (payloadRecycled) {
+            return
+        }
+        payloadRecycled = true
+        let wrapper = payloadWrapper
+        payloadWrapper = ArrayWrapper.empty
+        arrayPool?.put(wrapper)
     }
 
     // @throws HttpStreamException in decode window_update
