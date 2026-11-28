@@ -354,15 +354,26 @@ class HttpClientEngine2 {
         }
     }
 
+    private static func nextClientStreamId(lastSendId: UInt32): UInt32 {
+        if (lastSendId == 0) {
+            return 1
+        }
+        return lastSendId + 2
+    }
+
     private func sendRequestFrames() {
-        // record last sent max streamid
+        // record last sent max client streamid along the contiguous processed prefix
         var lastSendId: UInt32 = 0
-        // cache frames which should not send
+        // cache frames which should not send yet
         let cacheMap = HashMap<UInt32, ArrayList<Frame>>()
+        // client stream ids cancelled/closed locally before their turn to send;
+        // lastSendId only advances across them once all lower odd ids are done
+        let skippedIds = HashSet<UInt32>()
         httpLogDebug(logger, "[HttpClientEngine2#sendRequestFrames] write thread start")
         var stream: ?ClientStream = None
         while (!quit.load()) {
-            let frame = takeFrame(cacheMap, lastSendId + 2) ?? continue
+            let nextSendId = nextClientStreamId(lastSendId)
+            let frame = takeFrame(cacheMap, nextSendId) ?? continue
             httpLogTrace(logger, "[HttpClientEngine2#sendRequestFrames] send frame ${frame}")
             try {
                 // global frames
@@ -377,10 +388,26 @@ class HttpClientEngine2 {
                 } catch (e: HttpConnectionException) {
                     continue
                 }
-                let parseResult = parseFrame(stream.getOrThrow(), frame, cacheMap, lastSendId)
-                // update value of lastSendId, if has remaining cached frame, no update
-                if (parseResult && !cacheMap.contains(lastSendId + 2)) {
-                    lastSendId = max(lastSendId, frame.streamId)
+                let parseResult = parseFrame(stream.getOrThrow(), frame, cacheMap, nextSendId)
+                if (!parseResult || isPushStream(frame.streamId)) {
+                    continue
+                }
+                // High-priority RST for a higher-numbered client stream must not jump
+                // lastSendId over unsent or cached lower-numbered streams.
+                if (frame is RstStreamFrame && frame.streamId > nextSendId) {
+                    skippedIds.add(frame.streamId)
+                    continue
+                }
+                // Update lastSendId strictly along the contiguous processed prefix,
+                // then fold in any immediately following locally cancelled stream ids.
+                if (frame.streamId == nextSendId && !cacheMap.contains(nextSendId)) {
+                    lastSendId = nextSendId
+                    var candidate = nextClientStreamId(lastSendId)
+                    while (skippedIds.contains(candidate)) {
+                        skippedIds.remove(candidate)
+                        lastSendId = candidate
+                        candidate = nextClientStreamId(lastSendId)
+                    }
                 }
             } catch (e: HttpStreamException) {
                 httpLogWarn(logger, "[HttpClientEngine2#sendRequestFrames] stream exception occurred: ${e.message}")
@@ -422,12 +449,12 @@ class HttpClientEngine2 {
     }
 
     private func parseFrame(stream: ClientStream, frame: Frame, cacheMap: HashMap<UInt32, ArrayList<Frame>>,
-        lastSendId: UInt32): Bool {
+        nextSendId: UInt32): Bool {
         match (frame) {
             case frame: FieldsFrame =>
                 // only headers can hit this if , mustn`t happen in trailers
                 // cache headers, resend when previous header is sent
-                if (frame.streamId > lastSendId + 2) {
+                if (!isPushStream(frame.streamId) && frame.streamId > nextSendId) {
                     let list = cacheMap.getIfAbsent(frame.streamId, ArrayList<Frame>())
                     list.add(frame)
                     return false
@@ -439,14 +466,15 @@ class HttpClientEngine2 {
             case frame: WindowUpdateFrame => frame.writeTo(conn.bufferedWriter)
             case frame: RstStreamFrame =>
                 let isIdle = stream.status == Idle
+                cacheMap.remove(frame.streamId)
                 stream.preProcess(frame)
                 if (!isIdle) {
                     frame.writeTo(conn.bufferedWriter)
                 }
             case frame: DataFrame =>
-                // cache data frame, if id bigger than last sent,put it in cache map
-                if (frame.streamId > lastSendId + 2) {
-                    let list = cacheMap[frame.streamId]
+                // cache data frame, if id bigger than next expected send id, put it in cache map
+                if (!isPushStream(frame.streamId) && frame.streamId > nextSendId) {
+                    let list = cacheMap.getIfAbsent(frame.streamId, ArrayList<Frame>())
                     list.add(frame)
                     return false
                 }
@@ -655,7 +683,7 @@ class HttpClientEngine2 {
 
         let streamId: UInt32
         if (lastStreamId.compareAndSwap(0, 1)) {
-            streamId = lastStreamId.load()
+            streamId = 1
         } else {
             streamId = lastStreamId.fetchAdd(2) + 2
         }
