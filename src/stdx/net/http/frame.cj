@@ -909,3 +909,14 @@ class UnblockFrame <: Frame {
         return "unblock frame"
     }
 }
+
+// for server: wake write thread to discard queued frames of a cancelled/closed stream
+class StreamCleanupFrame <: Frame {
+    init(id: UInt32) {
+        this.streamId = id
+    }
+
+    public func toString(): String {
+        return "stream cleanup frame [Stream id: ${streamId}]"
+    }
+}

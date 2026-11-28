@@ -294,12 +294,13 @@ class Stream {
         if (status == Idle) {
             throw HttpConnectionException(ProtocolError, "Received rst frame on idle stream.")
         }
-        purgeStream(rstCount: false)
         status = Closed
+        purgeStream(rstCount: false)
         cancelAllTimers()
         server.addRstStreamCnt(frame)
         this.isRst.store(true)
         dataBBQ.close()
+        server.notifyStreamCancelled(streamId)
     }
 
     /*
@@ -530,6 +531,9 @@ class Stream {
         dataBBQ.close()
 
         let id = streamId
+        if (slow) {
+            server.notifyStreamCancelled(id)
+        }
         spawn {
             if (slow) {
                 sleep(Duration.second * 5)

@@ -496,11 +496,42 @@ class HttpServer2 <: ProtocolService {
         if (logger.enabled(LogLevel.DEBUG)) {
             httpLogDebug(logger, "[HttpServer2#writeFrames] connection closed, write thread returned")
         }
+        for (waitingFrame in toWriteFrames) {
+            if (let Some(df) <- (waitingFrame as DataFrame)) {
+                df.recyclePayload(arrayPool)
+            }
+        }
+        toWriteFrames.clear()
+    }
+
+    func notifyStreamCancelled(streamId: UInt32): Unit {
+        if (!responseQueue.send(StreamCleanupFrame(streamId), CONTROL_PRIORITY) && logger.enabled(LogLevel.DEBUG)) {
+            httpLogDebug(logger, "[HttpServer2#notifyStreamCancelled] connection closed, send cleanup frame failed.")
+        }
+    }
+
+    private func discardStreamFrames(toWriteFrames: ArrayList<Frame>, streamId: UInt32): Unit {
+        var index = 0
+        while (index < toWriteFrames.size) {
+            let waitingFrame = toWriteFrames[index]
+            if (waitingFrame.streamId == streamId) {
+                if (let Some(df) <- (waitingFrame as DataFrame)) {
+                    df.recyclePayload(arrayPool)
+                }
+                toWriteFrames.remove(at: index)
+                continue
+            }
+            index++
+        }
     }
 
     private func writeFrame(stream: Box<Stream>, toWriteFrames: ArrayList<Frame>): Bool {
         let frame = responseQueue.receive() ?? return false
 
+        if (frame is StreamCleanupFrame) {
+            discardStreamFrames(toWriteFrames, frame.streamId)
+            return true
+        }
         if (frame.streamId == 0 && !(frame is UnblockFrame)) {
             postProcessGlobalFrame(frame)
             if (logger.enabled(LogLevel.DEBUG)) {
@@ -509,7 +540,18 @@ class HttpServer2 <: ProtocolService {
             frame.writeTo(conn.bufferedWriter)
             return true
         }
-        if (frame is WindowUpdateFrame || frame is RstStreamFrame) {
+        if (frame is WindowUpdateFrame) {
+            stream.value = streams.get(frame.streamId) ?? return true
+            stream.value.postProcess(frame)
+            if (logger.enabled(LogLevel.DEBUG)) {
+                httpLogDebug(logger, "[HttpServer2#writeFrames] write frame: ${frame}")
+            }
+            frame.writeTo(conn.bufferedWriter)
+            return true
+        }
+        if (frame is RstStreamFrame) {
+            // Release any flow-control-blocked frames held for this stream before returning.
+            discardStreamFrames(toWriteFrames, frame.streamId)
             stream.value = streams.get(frame.streamId) ?? return true
             stream.value.postProcess(frame)
             if (logger.enabled(LogLevel.DEBUG)) {
@@ -540,12 +582,18 @@ class HttpServer2 <: ProtocolService {
             stream.value = match (streams.get(waitingFrame.streamId)) {
                 case Some(v) => v
                 case None =>
+                    if (let Some(df) <- (waitingFrame as DataFrame)) {
+                        df.recyclePayload(arrayPool)
+                    }
                     toWriteFrames.remove(at: index)
                     continue
             }
             // when stream is closed, but hasn't been purged yet, for example, write timeout,
             // queued data and fields frames should be discarded, in order to avoid blocking due to connection flow control
             if (stream.value.isClosed()) {
+                if (let Some(df) <- (waitingFrame as DataFrame)) {
+                    df.recyclePayload(arrayPool)
+                }
                 toWriteFrames.remove(at: index)
                 continue
             }
