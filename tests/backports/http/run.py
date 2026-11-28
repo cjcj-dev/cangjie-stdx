@@ -23,6 +23,7 @@ FRAME_DATA = 0x0
 FRAME_HEADERS = 0x1
 FRAME_RST_STREAM = 0x3
 FRAME_SETTINGS = 0x4
+FRAME_PUSH_PROMISE = 0x5
 FRAME_PING = 0x6
 FRAME_GOAWAY = 0x7
 FRAME_WINDOW_UPDATE = 0x8
@@ -1104,6 +1105,152 @@ def run_h2_client_early_empty_response_close_zero_window(binary: str, cert_path:
     assert seen_headers == [1, 3, 5], f"expected HEADERS [1, 3, 5], got {seen_headers}"
     assert 3 in seen_rst, f"expected RST_STREAM for early-empty response-closed stream 3, got {seen_rst}"
     assert not seen_data_s3, f"expected zero DATA frames on early-empty response-closed stream 3, got {seen_data_s3}"
+
+
+def fixture_h2_start(conn: ssl.SSLSocket, settings: bytes = b"") -> None:
+    conn.settimeout(7)
+    assert recv_exact(conn, len(H2_PREFACE)) == H2_PREFACE
+    conn.sendall(h2_frame(FRAME_SETTINGS, 0, 0, settings))
+    kind, flags, sid, _ = recv_h2_frame(conn)
+    assert (kind, flags, sid) == (FRAME_SETTINGS, 0, 0)
+    conn.sendall(h2_frame(FRAME_SETTINGS, FLAG_ACK, 0))
+
+
+def fixture_h2_status(conn: ssl.SSLSocket, sid: int, body: bytes | None = None) -> None:
+    conn.sendall(h2_frame(FRAME_HEADERS, FLAG_END_HEADERS, sid, hpack_encode([(":status", "200")])))
+    if body is not None:
+        conn.sendall(h2_frame(FRAME_DATA, FLAG_END_STREAM, sid, body))
+
+
+def run_h2_application_close(binary: str, cert_path: str, key_path: str, push: bool) -> None:
+    ctx = make_h2_server_ctx(cert_path, key_path)
+    mode = "h2-client-push-cancel" if push else "h2-client-connect-close"
+    resets = []
+    errors = []
+    completed = []
+    with socket.create_server(("127.0.0.1", 0)) as server:
+        server.settimeout(7)
+        address = f"https://127.0.0.1:{server.getsockname()[1]}"
+
+        def worker() -> None:
+            try:
+                raw, _ = server.accept()
+                with ctx.wrap_socket(raw, server_side=True) as conn:
+                    fixture_h2_start(conn, struct.pack("!HIHI", 4, 131072, 8, 1) if not push else b"")
+                    sent = 0
+                    while True:
+                        kind, flags, sid, data = recv_h2_frame(conn)
+                        if kind == FRAME_HEADERS and sid == 1 and push:
+                            fields = hpack_encode([(":method", "GET"), (":scheme", "https"),
+                                                   (":authority", address.removeprefix("https://")),
+                                                   (":path", "/promised")])
+                            conn.sendall(h2_frame(FRAME_PUSH_PROMISE, FLAG_END_HEADERS, 1,
+                                                  struct.pack("!I", 2) + fields))
+                            fixture_h2_status(conn, 2)
+                            fixture_h2_status(conn, 1, b"parent")
+                        elif kind == FRAME_DATA and sid == 1 and not push:
+                            sent += len(data)
+                            if flags & FLAG_END_STREAM:
+                                assert sent == 65529, f"CONNECT drain: {sent}"
+                                fixture_h2_status(conn, 1, b"drained")
+                        elif kind == FRAME_HEADERS and sid == 3 and not push:
+                            fixture_h2_status(conn, 3)
+                        elif kind == FRAME_DATA and sid == 3 and not push:
+                            assert data == b"before", f"unexpected tunnel DATA: {data!r}"
+                            conn.sendall(h2_frame(FRAME_DATA, 0, 3, b"y"))
+                        elif kind == FRAME_RST_STREAM:
+                            resets.append((sid, struct.unpack("!I", data)[0]))
+                        elif kind == FRAME_HEADERS and sid == (3 if push else 5):
+                            fixture_h2_status(conn, sid, b"next")
+                            completed.append(sid)
+                        elif kind == FRAME_GOAWAY:
+                            break
+            except EOFError:
+                pass
+            except Exception as e:
+                errors.append(e)
+
+        thread = threading.Thread(target=worker, daemon=True)
+        thread.start()
+        try:
+            run_consumer(binary, [mode, address, cert_path], timeout=12)
+        finally:
+            thread.join(timeout=8)
+        if errors:
+            raise errors[0]
+        other = 3 if push else 5
+        stream = 2 if push else 3
+        assert completed == [other], f"same-connection following stream: {completed}"
+        assert resets == [(stream, 8)], f"expected exactly one CANCEL({stream}), got {resets}"
+        print(f"CONTROL {mode} resets={resets} following={completed}", flush=True)
+
+
+def run_h2_goaway_initial(binary: str, cert_path: str, key_path: str, error: int) -> None:
+    ctx = make_h2_server_ctx(cert_path, key_path)
+    mode = "h2-client-goaway-initial-" + ("error" if error else "no-error")
+    with socket.create_server(("127.0.0.1", 0)) as server:
+        server.settimeout(8)
+        address = f"https://127.0.0.1:{server.getsockname()[1]}"
+        with subprocess.Popen([binary, mode, address, cert_path], stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as proc:
+            encoded = threading.Event()
+            output = []
+
+            def read_output() -> None:
+                for line in proc.stdout:
+                    output.append(line)
+                    if line.strip() == "INITIAL_ENCODING_PAUSED":
+                        encoded.set()
+
+            reader = threading.Thread(target=read_output, daemon=True)
+            reader.start()
+            try:
+                raw, _ = server.accept()
+                with ctx.wrap_socket(raw, server_side=True) as conn:
+                    fixture_h2_start(conn)
+                    while True:
+                        kind, _, sid, _ = recv_h2_frame(conn)
+                        if kind == FRAME_HEADERS:
+                            assert sid == 1, f"unexpected first stream: {sid}"
+                            break
+                    fixture_h2_status(conn, 1)
+                    assert encoded.wait(6), "first HEADERS did not reach the encoding barrier"
+                    conn.sendall(h2_frame(FRAME_PING, 0, 0, b"barrier!"))
+                    conn.sendall(h2_frame(FRAME_GOAWAY, 0, 0, struct.pack("!II", 99, error)))
+                    if not error:
+                        conn.sendall(h2_frame(FRAME_DATA, 0, 1, b"k"))
+                    # The write loop sees the PING ACK after the suspended
+                    # header block. No newly opened stream may precede it.
+                    while True:
+                        kind, flags, sid, _ = recv_h2_frame(conn)
+                        assert not (kind == FRAME_HEADERS and sid == 3), "initial HEADERS appeared after GOAWAY"
+                        if kind == FRAME_PING and flags & FLAG_ACK:
+                            break
+                    if not error:
+                        conn.sendall(h2_frame(FRAME_DATA, FLAG_END_STREAM, 1, b"ept"))
+                    proc.stdin.write("finish\n")
+                    proc.stdin.flush()
+                    raw2, _ = server.accept()
+                    with ctx.wrap_socket(raw2, server_side=True) as conn2:
+                        fixture_h2_start(conn2)
+                        while True:
+                            kind, _, sid, _ = recv_h2_frame(conn2)
+                            if kind == FRAME_HEADERS:
+                                assert sid == 1, f"first stream on fresh connection: {sid}"
+                                fixture_h2_status(conn2, 1, b"next")
+                                break
+                        proc.wait(timeout=8)
+                reader.join(timeout=3)
+                assert proc.returncode == 0 and f"PASS {mode}\n" in output, (
+                    f"consumer rc={proc.returncode}; stdout={output}; stderr={proc.stderr.read()}"
+                )
+                print(f"CONTROL {mode} error={error} PING_ACK=seen new_connection=1", flush=True)
+            except Exception as e:
+                if proc.poll() is None:
+                    proc.kill()
+                proc.wait(timeout=3)
+                reader.join(timeout=3)
+                raise AssertionError(f"{e}; rc={proc.returncode}; stdout={output}; stderr={proc.stderr.read()}") from e
 
 
 def run_h2_ws_close_frame_before_rst(binary: str, cert_path: str, key_path: str) -> None:
@@ -2771,6 +2918,10 @@ def main() -> int:
                 ("h2-client-local-cancel-zero-window", lambda: run_h2_client_local_cancel_zero_window(args.bin, cert_path, key_path)),
                 ("h2-client-response-close-zero-window", lambda: run_h2_client_response_close_zero_window(args.bin, cert_path, key_path)),
                 ("h2-client-early-empty-response-close-zero-window", lambda: run_h2_client_early_empty_response_close_zero_window(args.bin, cert_path, key_path)),
+                ("h2-client-push-cancel", lambda: run_h2_application_close(args.bin, cert_path, key_path, True)),
+                ("h2-client-connect-close", lambda: run_h2_application_close(args.bin, cert_path, key_path, False)),
+                ("h2-client-goaway-initial-no-error", lambda: run_h2_goaway_initial(args.bin, cert_path, key_path, 0)),
+                ("h2-client-goaway-initial-error", lambda: run_h2_goaway_initial(args.bin, cert_path, key_path, 2)),
                 ("h2-ws-close-frame-before-rst", lambda: run_h2_ws_close_frame_before_rst(args.bin, cert_path, key_path)),
                 ("h2-client-half-close-concurrent", lambda: run_h2_client_half_close_concurrent(args.bin, cert_path, key_path)),
                 ("h2-client-logger-throw-no-hole", lambda: run_h2_client_logger_throw_no_hole(args.bin, cert_path, key_path)),

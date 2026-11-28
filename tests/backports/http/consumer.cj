@@ -902,6 +902,118 @@ func h2WsCloseFrameBeforeRst(client: Client, base: String): Unit {
     check(readln() == "done", "h2-ws-close-barrier")
 }
 
+func h2PushCancel(client: Client, base: String): Unit {
+    let parent = client.send(h2Request(base + "/parent").build())
+    check(body(parent) == "parent", "h2-push-parent-body")
+    let promised = parent.getPush().getOrThrow()
+    check(promised.size == 1 && promised[0].status == 200, "h2-push-promise-delivered")
+    promised[0].close()
+    promised[0].close()
+    check(body(client.send(h2Request(base + "/after-push").build())) == "next", "h2-push-next-stream")
+}
+
+func h2ConnectClose(client: Client, base: String): Unit {
+    let drain = Array<UInt8>(65529, repeat: b'd')
+    check(body(client.send(h2Request(base + "/connect-drain").post().body(drain).build())) == "drained",
+        "h2-connect-drain")
+    let (resp, socket) = client.connect(base, version: HTTP2_0)
+    check(resp.status == 200 && socket.isSome(), "h2-connect-socket-transferred")
+    let tunnel = socket.getOrThrow()
+    resp.close()
+    check(!tunnel.isClosed(), "h2-connect-response-close-keeps-tunnel")
+    tunnel.write("before".toArray())
+    let echoed = Array<UInt8>(1, repeat: 0)
+    check(tunnel.read(echoed) == 1 && echoed[0] == b'y', "h2-connect-wire-control")
+
+    // The preceding write used the last available connection credit. Closing
+    // the ordinary CONNECT socket must cancel this queued DATA immediately.
+    tunnel.write("blocked".toArray())
+    tunnel.close()
+    tunnel.close()
+    check(body(client.send(h2Request(base + "/after-connect").build())) == "next", "h2-connect-next-stream")
+}
+
+class PauseInitialFieldsLogger <: Logger {
+    let releaseWriter = SyncCounter(1)
+    let shutdownReached = SyncCounter(1)
+    let releaseShutdown = SyncCounter(1)
+    private let blockShutdown: Bool
+    private let once = AtomicBool(true)
+    private let shutdownOnce = AtomicBool(true)
+    private var current = LogLevel.TRACE
+
+    init(blockShutdown: Bool) {
+        this.blockShutdown = blockShutdown
+    }
+
+    public mut prop level: LogLevel {
+        get() { current }
+        set(v) { current = v }
+    }
+
+    public func withAttrs(_: Array<Attr>): Logger { this }
+    public func isClosed(): Bool { false }
+    public func close(): Unit {}
+
+    public func log(record: LogRecord): Unit {
+        if (record.message.contains("Encoder#encode] header:(x-r7-hold: held)") &&
+            once.compareAndSwap(true, false)) {
+            say("INITIAL_ENCODING_PAUSED")
+            releaseWriter.waitUntilZero(timeout: 8 * Duration.second)
+        } else if (blockShutdown && record.message.contains("[HttpClientEngine2#shutdown]") &&
+            shutdownOnce.compareAndSwap(true, false)) {
+            shutdownReached.dec()
+            releaseShutdown.waitUntilZero(timeout: 8 * Duration.second)
+        }
+    }
+}
+
+func h2GoawayInitial(base: String, certPath: String, error: Bool): Unit {
+    let logger = PauseInitialFieldsLogger(error)
+    var cfg = TlsClientConfig()
+    cfg.supportedAlpnProtocols = ["h2"]
+    cfg.verifyMode = CustomCA(X509Certificate.decodeFromPem(readFile(certPath)).map({ c => c }))
+    let client = ClientBuilder().noProxy().tlsConfig(cfg).logger(logger)
+        .readTimeout(5 * Duration.second).writeTimeout(5 * Duration.second).build()
+    try {
+        let kept = client.send(h2Request(base + "/kept").build())
+        check(kept.status == 200, "h2-goaway-initial-kept-headers")
+        let queued = spawn {
+            try {
+                client.send(h2Request(base + "/uncommitted").header("x-r7-hold", "held").build())
+                false
+            } catch (_: HttpTimeoutException) {
+                false
+            } catch (_: HttpException) {
+                true
+            }
+        }
+        try {
+            if (error) {
+                logger.shutdownReached.waitUntilZero(timeout: 4 * Duration.second)
+            } else {
+                let buf = Array<UInt8>(1, repeat: 0)
+                check(kept.body.read(buf) == 1 && buf[0] == b'k', "h2-goaway-open-stream-read-progress")
+            }
+        } finally {
+            logger.releaseWriter.dec()
+        }
+        try {
+            check(readln() == "finish", "h2-goaway-writer-barrier")
+        } finally {
+            logger.releaseShutdown.dec()
+        }
+        check(queued.get(5 * Duration.second), "h2-goaway-first-headers-refused")
+        if (!error) {
+            check(body(kept) == "ept", "h2-goaway-kept-stream-completed")
+        }
+        check(body(client.send(h2Request(base + "/after-goaway").build())) == "next",
+            "h2-goaway-new-connection-control")
+    } finally {
+        client.close()
+    }
+}
+
 func h2ClientGoawayThrowingLevelLogger(base: String, certPath: String): Unit {
     let levelThrowFired = AtomicInt64(0)
     var cfg = TlsClientConfig()
@@ -1244,6 +1356,8 @@ main(args: Array<String>): Int64 {
         h2ClientGoawayBoundary(args[1], args[2], args[3])
     } else if (mode == "h2-client-goaway-idle-no-open") {
         h2ClientGoawayIdleNoOpen(args[1], args[2])
+    } else if (mode == "h2-client-goaway-initial-no-error" || mode == "h2-client-goaway-initial-error") {
+        h2GoawayInitial(args[1], args[2], mode == "h2-client-goaway-initial-error")
     } else if (mode == "h2-client-goaway-throwing-level-logger") {
         h2ClientGoawayThrowingLevelLogger(args[1], args[2])
     } else {
@@ -1383,6 +1497,8 @@ main(args: Array<String>): Int64 {
                     case "h2-client-local-cancel-zero-window" => h2ClientLocalCancelZeroWindow(client, base)
                     case "h2-client-response-close-zero-window" => h2ClientResponseCloseZeroWindow(client, base)
                     case "h2-client-early-empty-response-close-zero-window" => h2ClientEarlyEmptyResponseCloseZeroWindow(client, base)
+                    case "h2-client-push-cancel" => h2PushCancel(client, base)
+                    case "h2-client-connect-close" => h2ConnectClose(client, base)
                     case "h2-ws-close-frame-before-rst" => h2WsCloseFrameBeforeRst(client, base)
                     case "h2-client-half-close-concurrent" => h2ClientHalfCloseConcurrent(client, base)
                     case "h2-client-reconnect" =>
