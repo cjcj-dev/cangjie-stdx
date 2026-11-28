@@ -1565,7 +1565,7 @@ Function: Adds key-value pairs from the [HttpHeaders](http_package_classes.md#cl
 > - A request with trailers set: on HTTP/1.1 it is automatically sent with chunked transfer-coding (no manual Transfer-Encoding or Trailer header is required); on HTTP/2 it is sent as trailers HEADERS frames.
 > - In HTTP/1.1, explicitly setting Content-Length together with trailers throws HttpException. TRACE and CONNECT requests reject trailers in both HTTP/1.1 and HTTP/2.
 > - Trailer field names must not use fields forbidden by HTTP semantics (categories: message framing, routing, authentication, conditional requests, hop-by-hop, response control, payload encoding/type; the full list is TRAILER_EXCLUDE_LIST), otherwise HttpException is thrown.
-> - Redirect trailer forwarding rules: forwarded when same-origin (scheme/host/port unchanged) and the method is preserved (e.g. 307/308 body replay); not forwarded when the target is cross-origin (including an https->http downgrade) or the method is switched to GET (301/302/303, body dropped). Trailers may carry integrity metadata that belongs to the original request.
+> - Redirect trailer forwarding rules: forwarded when same-origin (scheme/host/port unchanged) and the method is preserved (e.g. 307/308: non-GET requests replay the body, while GET requests drop any request body yet still forward valid trailers); not forwarded when the target is cross-origin (including an https->http downgrade) or the method changes (e.g. 301/302/303 switching a non-GET request to GET, dropping the body). Trailers may carry integrity metadata that belongs to the original request.
 
 Parameters:
 

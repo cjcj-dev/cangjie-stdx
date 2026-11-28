@@ -4074,7 +4074,7 @@ public func addTrailers(trailers: HttpHeaders): HttpRequestBuilder
 > - 设置了 trailers 的请求：HTTP/1.1 下将自动以 chunked 方式发送（无需手工声明 Transfer-Encoding 或 Trailer 头），HTTP/2 下以 trailers HEADERS 帧发送。
 > - 对于 HTTP/1.1，请求同时显式设置 Content-Length 与 trailers 时会抛出 HttpException。HTTP/1.1 和 HTTP/2 的 TRACE/CONNECT 方法均不允许携带 trailers。
 > - trailer 字段名不允许使用 HTTP 语义禁止的字段（类别涵盖消息分帧、路由、认证、条件请求、逐跳、响应控制、载荷编码/类型等，完整清单见 TRAILER_EXCLUDE_LIST），否则抛出 HttpException。
-> - 重定向时 trailers 的转发规则：同源（scheme/host/port 一致）且方法不变（如 307/308 重放 body）时正常转发；跨源（含 https 降级到 http）或方法改为 GET（301/302/303，body 被丢弃）时不转发（trailers 可能包含完整性元数据，属于原请求的私有信息）。
+> - 重定向时 trailers 的转发规则：同源（scheme/host/port 一致）且方法不变（如 307/308：非 GET 请求会重放请求体，GET 请求不重放请求体但仍保留合法 trailers）时正常转发；跨源（含 https 降级到 http）或方法发生变化（如 301/302/303 将非 GET 改为 GET，请求体被丢弃）时不转发（trailers 可能包含完整性元数据，属于原请求的私有信息）。
 
 参数：
 

@@ -622,9 +622,10 @@ public class Client { // cjlint-ignore !G.ENU.01
 
     // trailers redirection policy: forward trailers (and their "Trailer"
     // declaration) only to a same-origin target (scheme/host/port normalized)
-    // when the request method is preserved; cross-origin targets and redirects
-    // that change the request method (e.g. POST -> GET on 301/302/303) must
-    // not receive them
+    // when the request method is preserved (non-GET 307/308 replay the body,
+    // while GET 307/308 drop any request body below yet still forward valid
+    // trailers); cross-origin targets and redirects that change the request
+    // method (e.g. POST -> GET on 301/302/303) must not receive them
     private func applyTrailersOnRedirect(redirectReq: HttpRequest, requestMethod: String, newUrl: URL, lastReq: HttpRequest): Unit {
         if (redirectOrigin(newUrl) != redirectOrigin(lastReq.url) || requestMethod != lastReq.method) {
             redirectReq._trailers = None
@@ -656,8 +657,9 @@ public class Client { // cjlint-ignore !G.ENU.01
         httpLogDebug(logger, "[Client#doRequest] redirect url is ${newUrl}")
         let referer = getReferer(lastReq.url, newUrl)
         let redirectReq = if (requestMethod == "GET") {
-            // If the request method is changed to GET, the body, "Transfer-Encoding: chunked",
-            // "Content-Type" and "Content-Length" must be removed.
+            // Whenever the redirected request method is GET (whether changed from
+            // a non-GET method or preserved on 307/308), clear the request body and
+            // framing headers ("Transfer-Encoding", "Content-Type", "Content-Length").
             let req = HttpRequestBuilder(lastReq).method(requestMethod).url(newUrl).body([]).build()
             req.headers.del("transfer-encoding")
             req.headers.del("content-type")
