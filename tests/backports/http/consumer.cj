@@ -9,6 +9,7 @@ import std.collection.ArrayList
 import std.env.getStdOut
 import std.fs.*
 import std.io.*
+import std.net.{SocketAddress, TcpSocket}
 import std.runtime.*
 import std.sync.{AtomicBool, AtomicInt64, SyncCounter}
 import std.time.MonoTime
@@ -934,6 +935,7 @@ func h2ConnectClose(client: Client, base: String): Unit {
 }
 
 class PauseInitialFieldsLogger <: Logger {
+    let encodingReached = SyncCounter(1)
     let releaseWriter = SyncCounter(1)
     let shutdownReached = SyncCounter(1)
     let releaseShutdown = SyncCounter(1)
@@ -959,6 +961,7 @@ class PauseInitialFieldsLogger <: Logger {
         if (record.message.contains("Encoder#encode] header:(x-r7-hold: held)") &&
             once.compareAndSwap(true, false)) {
             say("INITIAL_ENCODING_PAUSED")
+            encodingReached.dec()
             releaseWriter.waitUntilZero(timeout: 8 * Duration.second)
         } else if (blockShutdown && record.message.contains("[HttpClientEngine2#shutdown]") &&
             shutdownOnce.compareAndSwap(true, false)) {
@@ -968,26 +971,111 @@ class PauseInitialFieldsLogger <: Logger {
     }
 }
 
-func h2GoawayInitial(base: String, certPath: String, error: Bool): Unit {
+// The connector hands the HTTP client an already negotiated TLS connection.
+// Pause its synchronous write entry after admission, before its real write.
+class PauseWriteTls <: TlsConnection {
+    private let armed = AtomicBool(true)
+    PauseWriteTls(let delegate: TlsConnection, let release: SyncCounter) {}
+
+    public prop localAddress: SocketAddress { get() { delegate.localAddress } }
+    public prop remoteAddress: SocketAddress { get() { delegate.remoteAddress } }
+    public mut prop readTimeout: ?Duration {
+        get() { delegate.readTimeout }
+        set(v) { delegate.readTimeout = v }
+    }
+    public mut prop writeTimeout: ?Duration {
+        get() { delegate.writeTimeout }
+        set(v) { delegate.writeTimeout = v }
+    }
+    public prop handshakeResult: ?TlsHandshakeResult { get() { delegate.handshakeResult } }
+    public func handshake(timeout!: ?Duration): TlsHandshakeResult {
+        delegate.handshake(timeout: timeout)
+    }
+    public func read(data: Array<Byte>): Int64 { delegate.read(data) }
+    public func write(data: Array<Byte>): Unit {
+        if (data.size >= 9 && data[3] == 1 && data[5..9] == [0, 0, 0, 3] &&
+            armed.compareAndSwap(true, false)) {
+            say("INITIAL_TRANSPORT_PAUSED")
+            release.waitUntilZero(timeout: 8 * Duration.second)
+        }
+        delegate.write(data)
+    }
+    public func isClosed(): Bool { delegate.isClosed() }
+    public func close(): Unit { delegate.close() }
+    public func toString(): String { delegate.toString() }
+}
+
+// Hold the already-open request's trailer until the competing HEADERS is
+// encoding. The peer must see the trailer as a literal if that block is refused.
+class GatedTrailerBody <: InputStream {
+    let entered = SyncCounter(1)
+    let release = SyncCounter(1)
+
+    public func read(_: Array<Byte>): Int64 {
+        entered.dec()
+        release.waitUntilZero(timeout: 7 * Duration.second)
+        0
+    }
+}
+
+func h2GoawayInitial(base: String, certPath: String, error: Bool, transport: Bool): Unit {
     let logger = PauseInitialFieldsLogger(error)
     var cfg = TlsClientConfig()
     cfg.supportedAlpnProtocols = ["h2"]
     cfg.verifyMode = CustomCA(X509Certificate.decodeFromPem(readFile(certPath)).map({ c => c }))
-    let client = ClientBuilder().noProxy().tlsConfig(cfg).logger(logger)
-        .readTimeout(5 * Duration.second).writeTimeout(5 * Duration.second).build()
+    let builder = ClientBuilder().noProxy().tlsConfig(cfg)
+        .readTimeout(5 * Duration.second).writeTimeout(5 * Duration.second)
+    if (transport) {
+        let first = AtomicBool(true)
+        builder.connector({ addr: SocketAddress =>
+            let tcp = TcpSocket(addr)
+            tcp.connect()
+            let tls = TlsSocket.client(tcp, clientConfig: cfg)
+            tls.handshake()
+            if (first.compareAndSwap(true, false)) {
+                return PauseWriteTls(tls, logger.releaseWriter)
+            }
+            return tls
+        })
+    } else {
+        builder.logger(logger)
+    }
+    let client = builder.build()
     try {
-        let kept = client.send(h2Request(base + "/kept").build())
-        check(kept.status == 200, "h2-goaway-initial-kept-headers")
+        let needsTrailer = !error && !transport
+        let input = GatedTrailerBody()
+        let response = spawn {
+            if (needsTrailer) {
+                client.send(h2Request(base + "/kept").post().body(input).trailer("x-r7-hold", "held").build())
+            } else {
+                client.send(h2Request(base + "/kept").build())
+            }
+        }
+        let alreadyOpened = if (needsTrailer) {
+            input.entered.waitUntilZero(timeout: 5 * Duration.second)
+            None<HttpResponse>
+        } else {
+            Some(response.get(6 * Duration.second))
+        }
         let queued = spawn {
             try {
-                client.send(h2Request(base + "/uncommitted").header("x-r7-hold", "held").build())
-                false
+                let response = client.send(h2Request(base + "/opening").header("x-r7-hold", "held").build())
+                transport && body(response) == "admitted"
             } catch (_: HttpTimeoutException) {
                 false
             } catch (_: HttpException) {
-                true
+                !transport
             }
         }
+        if (needsTrailer) {
+            try {
+                logger.encodingReached.waitUntilZero(timeout: 5 * Duration.second)
+            } finally {
+                input.release.dec()
+            }
+        }
+        let kept = alreadyOpened ?? response.get(6 * Duration.second)
+        check(kept.status == 200, "h2-goaway-initial-kept-headers")
         try {
             if (error) {
                 logger.shutdownReached.waitUntilZero(timeout: 4 * Duration.second)
@@ -1003,7 +1091,7 @@ func h2GoawayInitial(base: String, certPath: String, error: Bool): Unit {
         } finally {
             logger.releaseShutdown.dec()
         }
-        check(queued.get(5 * Duration.second), "h2-goaway-first-headers-refused")
+        check(queued.get(5 * Duration.second), "h2-goaway-first-headers-disposition")
         if (!error) {
             check(body(kept) == "ept", "h2-goaway-kept-stream-completed")
         }
@@ -1356,8 +1444,9 @@ main(args: Array<String>): Int64 {
         h2ClientGoawayBoundary(args[1], args[2], args[3])
     } else if (mode == "h2-client-goaway-idle-no-open") {
         h2ClientGoawayIdleNoOpen(args[1], args[2])
-    } else if (mode == "h2-client-goaway-initial-no-error" || mode == "h2-client-goaway-initial-error") {
-        h2GoawayInitial(args[1], args[2], mode == "h2-client-goaway-initial-error")
+    } else if (mode.startsWith("h2-client-goaway-initial-")) {
+        h2GoawayInitial(args[1], args[2], mode == "h2-client-goaway-initial-error",
+            mode == "h2-client-goaway-initial-transport")
     } else if (mode == "h2-client-goaway-throwing-level-logger") {
         h2ClientGoawayThrowingLevelLogger(args[1], args[2])
     } else {

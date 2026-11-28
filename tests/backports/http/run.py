@@ -1185,9 +1185,10 @@ def run_h2_application_close(binary: str, cert_path: str, key_path: str, push: b
         print(f"CONTROL {mode} resets={resets} following={completed}", flush=True)
 
 
-def run_h2_goaway_initial(binary: str, cert_path: str, key_path: str, error: int) -> None:
+def run_h2_goaway_initial(binary: str, cert_path: str, key_path: str, error: int, transport: bool = False) -> None:
     ctx = make_h2_server_ctx(cert_path, key_path)
-    mode = "h2-client-goaway-initial-" + ("error" if error else "no-error")
+    mode = "h2-client-goaway-initial-" + ("transport" if transport else "error" if error else "no-error")
+    barrier = "INITIAL_TRANSPORT_PAUSED" if transport else "INITIAL_ENCODING_PAUSED"
     with socket.create_server(("127.0.0.1", 0)) as server:
         server.settimeout(8)
         address = f"https://127.0.0.1:{server.getsockname()[1]}"
@@ -1199,7 +1200,7 @@ def run_h2_goaway_initial(binary: str, cert_path: str, key_path: str, error: int
             def read_output() -> None:
                 for line in proc.stdout:
                     output.append(line)
-                    if line.strip() == "INITIAL_ENCODING_PAUSED":
+                    if line.strip() == barrier:
                         encoded.set()
 
             reader = threading.Thread(target=read_output, daemon=True)
@@ -1221,11 +1222,26 @@ def run_h2_goaway_initial(binary: str, cert_path: str, key_path: str, error: int
                         conn.sendall(h2_frame(FRAME_DATA, 0, 1, b"k"))
                     # The write loop sees the PING ACK after the suspended
                     # header block. No newly opened stream may precede it.
-                    while True:
-                        kind, flags, sid, _ = recv_h2_frame(conn)
-                        assert not (kind == FRAME_HEADERS and sid == 3), "initial HEADERS appeared after GOAWAY"
+                    was_admitted = False
+                    saw_ack = False
+                    needs_trailer = not error and not transport
+                    saw_trailer = False
+                    while not saw_ack or (needs_trailer and not saw_trailer):
+                        kind, flags, sid, data = recv_h2_frame(conn)
+                        if kind == FRAME_HEADERS and sid == 3:
+                            assert transport, "uncommitted HEADERS appeared after GOAWAY"
+                            assert not was_admitted, "already admitted HEADERS sent twice"
+                            was_admitted = True
+                            fixture_h2_status(conn, 3, b"admitted")
                         if kind == FRAME_PING and flags & FLAG_ACK:
-                            break
+                            saw_ack = True
+                        if kind == FRAME_HEADERS and sid == 1:
+                            assert flags == (FLAG_END_HEADERS | FLAG_END_STREAM), f"trailer flags: {flags}"
+                            # The field was not in any committed block. Its name
+                            # must be a literal, not an entry in the dynamic table.
+                            assert data[0] == 0x40, f"HPACK trailer used uncommitted context: {data.hex()}"
+                            saw_trailer = True
+                    assert was_admitted == transport, "HEADERS submission before GOAWAY was lost"
                     if not error:
                         conn.sendall(h2_frame(FRAME_DATA, FLAG_END_STREAM, 1, b"ept"))
                     proc.stdin.write("finish\n")
@@ -1244,7 +1260,7 @@ def run_h2_goaway_initial(binary: str, cert_path: str, key_path: str, error: int
                 assert proc.returncode == 0 and f"PASS {mode}\n" in output, (
                     f"consumer rc={proc.returncode}; stdout={output}; stderr={proc.stderr.read()}"
                 )
-                print(f"CONTROL {mode} error={error} PING_ACK=seen new_connection=1", flush=True)
+                print(f"CONTROL {mode} error={error} PING_ACK=seen trailer={saw_trailer} new_connection=1", flush=True)
             except Exception as e:
                 if proc.poll() is None:
                     proc.kill()
@@ -2922,6 +2938,7 @@ def main() -> int:
                 ("h2-client-connect-close", lambda: run_h2_application_close(args.bin, cert_path, key_path, False)),
                 ("h2-client-goaway-initial-no-error", lambda: run_h2_goaway_initial(args.bin, cert_path, key_path, 0)),
                 ("h2-client-goaway-initial-error", lambda: run_h2_goaway_initial(args.bin, cert_path, key_path, 2)),
+                ("h2-client-goaway-initial-transport", lambda: run_h2_goaway_initial(args.bin, cert_path, key_path, 0, True)),
                 ("h2-ws-close-frame-before-rst", lambda: run_h2_ws_close_frame_before_rst(args.bin, cert_path, key_path)),
                 ("h2-client-half-close-concurrent", lambda: run_h2_client_half_close_concurrent(args.bin, cert_path, key_path)),
                 ("h2-client-logger-throw-no-hole", lambda: run_h2_client_logger_throw_no_hole(args.bin, cert_path, key_path)),
