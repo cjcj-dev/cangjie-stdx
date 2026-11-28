@@ -9,7 +9,8 @@ import std.collection.ArrayList
 import std.env.getStdOut
 import std.fs.*
 import std.io.*
-import std.sync.SyncCounter
+import std.runtime.*
+import std.sync.{AtomicBool, SyncCounter}
 import stdx.crypto.keys.GeneralPrivateKey
 import stdx.crypto.kit.*
 import stdx.crypto.x509.X509Certificate
@@ -58,18 +59,31 @@ func readFile(path: String): String {
 
 func serve(args: Array<String>): Unit {
     let builder = ServerBuilder().addr("127.0.0.1").port(0)
-    if (args[0] == "server-h2") {
+    if (args[0] == "server-h2" || args[0] == "server-h2-timeout") {
         let cert = X509Certificate.decodeFromPem(readFile(args[1]))
         let key = GeneralPrivateKey.decodeFromPem(readFile(args[2]))
         var cfg = TlsServerConfig(cert, key)
         cfg.supportedAlpnProtocols = ["h2"]
         builder.tlsConfig(cfg)
+        if (args[0] == "server-h2-timeout") {
+            builder.writeTimeout(1200 * Duration.millisecond)
+        }
     }
     let server = builder.build()
     server.afterBind({ => say("READY ${server.port}") })
     server.distributor.register("/plain", { ctx => ctx.responseBuilder.body("ok") })
     server.distributor.register("/bulk", { ctx =>
         ctx.responseBuilder.body(Array<UInt8>(65535, repeat: b'a'))
+    })
+    server.distributor.register("/bulk-16m", { ctx =>
+        ctx.responseBuilder.body(Array<UInt8>(16 * 1024 * 1024, repeat: b'b'))
+    })
+    server.distributor.register("/resp-trailers", { ctx =>
+        ctx.responseBuilder
+            .header("trailer", "x-declared")
+            .body("resp")
+            .trailer("x-declared", "kept")
+            .trailer("x-undeclared", "dropped")
     })
     server.distributor.register("/trailers", { ctx =>
         let payload = String.fromUtf8(readAll(ctx.request.body))
@@ -79,7 +93,18 @@ func serve(args: Array<String>): Unit {
     })
     let running = spawn { server.serve() }
     try {
-        check(readln() == "stop", "server-stop-command")
+        while (true) {
+            let cmd = readln()
+            if (cmd == "mem") {
+                gc(heavy: true)
+                gc(heavy: true)
+                say("MEM ${getAllocatedHeapSize()}")
+            } else if (cmd == "stop") {
+                break
+            } else {
+                throw Exception("ASSERT server-unknown-command: " + cmd)
+            }
+        }
     } finally {
         server.close()
         running.get(5 * Duration.second)
@@ -237,6 +262,35 @@ func wsCase(client: Client, mode: String, base: String): Unit {
                     rejected = e.message.contains("after Close")
                 }
                 check(rejected, mode)
+            case "ws-after-close-concurrent" =>
+                ws.write(TextWebFrame, "before".toArray())
+                let started = SyncCounter(1)
+                let rejectedAfterClose = AtomicBool(false)
+                let payload = Array<UInt8>(1024, repeat: b'z')
+                let writer = spawn {
+                    started.dec()
+                    for (_ in 0..200) {
+                        try {
+                            ws.write(BinaryWebFrame, payload, frameSize: 32)
+                        } catch (e: WebSocketException) {
+                            if (e.message.contains("after Close")) {
+                                rejectedAfterClose.store(true)
+                            }
+                            break
+                        }
+                    }
+                }
+                started.waitUntilZero(timeout: 3 * Duration.second)
+                sleep(2 * Duration.millisecond)
+                ws.writeCloseFrame()
+                writer.get(5 * Duration.second)
+                var rejectedSync = false
+                try {
+                    ws.write(BinaryWebFrame, [b'y'])
+                } catch (e: WebSocketException) {
+                    rejectedSync = e.message.contains("after Close")
+                }
+                check(rejectedAfterClose.load() || rejectedSync, mode)
             case _ => throw Exception("unknown WebSocket case " + mode)
         }
     } finally {
@@ -270,6 +324,64 @@ func h2Limit(client: Client, base: String): Unit {
     }
     check(body(client.send(h2Request(base + "/control").build())) == "ok", "h2-limit-next-stream")
     check(rejectedHead && rejectedTrailer, "h2-peer-header-limit")
+}
+
+func h2LimitConcurrent(client: Client, base: String): Unit {
+    // Warm up so peer SETTINGS_MAX_HEADER_LIST_SIZE=8388608 is applied before waves.
+    check(body(client.send(h2Request(base + "/warmup").build())) == "ok", "h2-conc-warmup")
+    // Build a valid ~3.4 MB request (< 8 MiB limit) whose url.query decode and header-map
+    // iteration in ClientStream.writeHeaders run strictly AFTER streamId allocation and BEFORE
+    // enqueueing FieldsFrame, keeping the low-ID stream busy for tens of milliseconds so the
+    // mid-ID normal stream deterministically enters cacheMap and the high-ID oversized stream
+    // processes high-priority RstStreamFrame(Cancel) while the mid-ID stream is still cached.
+    let qBuilder = StringBuilder()
+    for (_ in 0..1000000) {
+        qBuilder.append("%41")
+    }
+    let slowUrl = base + "/slow?q=" + qBuilder.toString()
+    let slowHeaders = HttpHeaders()
+    for (i in 0..15000) {
+        slowHeaders.add("x-pad-${i}", "v")
+    }
+    let large = String.fromUtf8(Array<UInt8>(8500000, repeat: b'a'))
+    let delays = [1, 2, 4, 8, 12, 18, 25, 35]
+    for (wave in 0..delays.size) {
+        let slowReq = h2Request(slowUrl).addHeaders(slowHeaders).build()
+        let midReq = h2Request(base + "/mid-${wave}").build()
+        let badReq = h2Request(base + "/bad-${wave}").header("x-fixture", large).build()
+        let afterReq = h2Request(base + "/after-${wave}").build()
+
+        let slowStarted = SyncCounter(1)
+        let fSlow = spawn {
+            slowStarted.dec()
+            body(client.send(slowReq))
+        }
+        slowStarted.waitUntilZero(timeout: 3 * Duration.second)
+        sleep(delays[wave] * Duration.millisecond)
+
+        let midStarted = SyncCounter(1)
+        let fMid = spawn {
+            midStarted.dec()
+            body(client.send(midReq))
+        }
+        midStarted.waitUntilZero(timeout: 3 * Duration.second)
+        sleep(2 * Duration.millisecond)
+
+        var rejected = false
+        try {
+            client.send(badReq)
+        } catch (e: HttpException) {
+            rejected = e.message.contains("SETTINGS_MAX_HEADER_LIST_SIZE")
+        }
+        check(rejected, "h2-conc-bad-rejected-${wave}")
+
+        let fAfter = spawn {
+            body(client.send(afterReq))
+        }
+        check(fSlow.get(6 * Duration.second) == "ok", "h2-conc-slow-${wave}")
+        check(fMid.get(6 * Duration.second) == "ok", "h2-conc-mid-${wave}")
+        check(fAfter.get(6 * Duration.second) == "ok", "h2-conc-after-${wave}")
+    }
 }
 
 func pool(client: Client, mode: String, base: String): Unit {
@@ -380,11 +492,41 @@ main(args: Array<String>): Int64 {
                         let req = HttpRequestBuilder().url(base + "/redir-302").post().body("x")
                             .trailer("X-Check", "dropped").build()
                         check(body(client.send(req)) == "|missing", mode)
+                    case "h1-trailers-redirect-get-307" =>
+                        let req = HttpRequestBuilder().url(base + "/redir-307").get()
+                            .trailer("X-Check", "kept").build()
+                        check(body(client.send(req)) == "|kept", mode)
+                    case "h1-trailers-redirect-get-308" =>
+                        let req = HttpRequestBuilder().url(base + "/redir-308").get()
+                            .trailer("X-Check", "kept").build()
+                        check(body(client.send(req)) == "|kept", mode)
+                    case "h1-trailers-redirect-cross-origin" =>
+                        let reqPost = HttpRequestBuilder().url(base + "/redir-cross-307").post().body("x")
+                            .trailer("X-Check", "dropped").build()
+                        check(body(client.send(reqPost)) == "x|missing|no-trailer-hdr", mode + "-post-307")
+                        let reqGet = HttpRequestBuilder().url(base + "/redir-cross-308").get()
+                            .trailer("X-Check", "dropped").build()
+                        check(body(client.send(reqGet)) == "|missing|no-trailer-hdr", mode + "-get-308")
+                    case "h1-trailers-redirect-post-303" =>
+                        let req = HttpRequestBuilder().url(base + "/redir-303").post().body("x")
+                            .trailer("X-Check", "dropped").build()
+                        check(body(client.send(req)) == "|missing", mode)
+                    case "h1-trailers-response-control" =>
+                        let resp = client.get(base + "/chunked-resp-trailers")
+                        check(body(resp) == "chunked-ok", mode + "-body")
+                        check((resp.trailers.getFirst("x-declared") ?? "") == "d1", mode + "-declared")
+                        check((resp.trailers.getFirst("x-undeclared") ?? "") == "u1", mode + "-undeclared")
+                        check(resp.trailers.getFirst("authorization").isNone(), mode + "-forbidden-filtered")
                     case "h1-pool-wait" | "h1-pool-close" => pool(client, mode, base)
                     case "h2-trailers-send" =>
                         let req = h2Request(base + "/trailers").post().body("x")
                             .trailer("X-Check", "yes").build()
                         check(body(client.send(req)) == "x|yes|filtered", mode)
+                    case "h2-trailers-response-filter" =>
+                        let resp = client.send(h2Request(base + "/resp-trailers").build())
+                        check(body(resp) == "resp", mode + "-body")
+                        check((resp.trailers.getFirst("x-declared") ?? "") == "kept", mode + "-declared")
+                        check(resp.trailers.getFirst("x-undeclared").isNone(), mode + "-undeclared-filtered")
                     case "h2-trailers-reject" =>
                         var authRejected = false
                         try {
@@ -402,6 +544,7 @@ main(args: Array<String>): Int64 {
                         }
                         check(traceRejected, mode + "-trace")
                     case "h2-peer-header-limit" => h2Limit(client, base)
+                    case "h2-peer-header-limit-concurrent" => h2LimitConcurrent(client, base)
                     case "h2-client-reconnect" =>
                         check(body(client.send(h2Request(base + "/first").build())) == "first", "h2-first-stream")
                         say("FIRST")
