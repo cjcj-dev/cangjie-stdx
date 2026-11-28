@@ -10,11 +10,12 @@ import std.env.getStdOut
 import std.fs.*
 import std.io.*
 import std.runtime.*
-import std.sync.{AtomicBool, SyncCounter}
+import std.sync.{AtomicBool, AtomicInt64, SyncCounter}
 import stdx.crypto.keys.GeneralPrivateKey
 import stdx.crypto.kit.*
 import stdx.crypto.x509.X509Certificate
 import stdx.encoding.url.URL
+import stdx.log.{Attr, Logger, LogLevel, LogRecord}
 import stdx.net.http.*
 import stdx.net.tls.*
 import stdx.net.tls.common.*
@@ -57,9 +58,47 @@ func readFile(path: String): String {
     }
 }
 
+class ThrowOnceDataLogger <: Logger {
+    private var _level: LogLevel = LogLevel.DEBUG
+    private let armed = AtomicBool(true)
+    private let firedCount: AtomicInt64
+    private var closed = false
+
+    init(firedCount: AtomicInt64) {
+        this.firedCount = firedCount
+    }
+
+    public mut prop level: LogLevel {
+        get() { _level }
+        set(v) { _level = v }
+    }
+
+    public func withAttrs(_: Array<Attr>): Logger {
+        this
+    }
+
+    public func log(record: LogRecord): Unit {
+        if (record.message.contains("[HttpServer2#writeFrames] write frame: Data Frame [Length: 4096 ")) {
+            if (armed.compareAndSwap(true, false)) {
+                firedCount.fetchAdd(1)
+                throw Exception("injected logger failure after pooled 4096B DATA write")
+            }
+        }
+    }
+
+    public func close(): Unit {
+        closed = true
+    }
+
+    public func isClosed(): Bool {
+        closed
+    }
+}
+
 func serve(args: Array<String>): Unit {
     let builder = ServerBuilder().addr("127.0.0.1").port(0)
-    if (args[0] == "server-h2" || args[0] == "server-h2-timeout") {
+    let loggerFired = AtomicInt64(0)
+    if (args[0] == "server-h2" || args[0] == "server-h2-timeout" || args[0] == "server-h2-throw-logger") {
         let cert = X509Certificate.decodeFromPem(readFile(args[1]))
         let key = GeneralPrivateKey.decodeFromPem(readFile(args[2]))
         var cfg = TlsServerConfig(cert, key)
@@ -67,6 +106,9 @@ func serve(args: Array<String>): Unit {
         builder.tlsConfig(cfg)
         if (args[0] == "server-h2-timeout") {
             builder.writeTimeout(1200 * Duration.millisecond)
+        }
+        if (args[0] == "server-h2-throw-logger") {
+            builder.logger(ThrowOnceDataLogger(loggerFired))
         }
     }
     let server = builder.build()
@@ -77,6 +119,15 @@ func serve(args: Array<String>): Unit {
     })
     server.distributor.register("/bulk-16m", { ctx =>
         ctx.responseBuilder.body(Array<UInt8>(16 * 1024 * 1024, repeat: b'b'))
+    })
+    server.distributor.register("/pool-4k-a", { ctx =>
+        ctx.responseBuilder.body(Array<UInt8>(4096, repeat: b'A'))
+    })
+    server.distributor.register("/pool-4k-x", { ctx =>
+        ctx.responseBuilder.body(Array<UInt8>(4096, repeat: b'X'))
+    })
+    server.distributor.register("/pool-4k-y", { ctx =>
+        ctx.responseBuilder.body(Array<UInt8>(4096, repeat: b'Y'))
     })
     server.distributor.register("/resp-trailers", { ctx =>
         ctx.responseBuilder
@@ -99,6 +150,8 @@ func serve(args: Array<String>): Unit {
                 gc(heavy: true)
                 gc(heavy: true)
                 say("MEM ${getAllocatedHeapSize()}")
+            } else if (cmd == "fired") {
+                say("FIRED ${loggerFired.load()}")
             } else if (cmd == "stop") {
                 break
             } else {
@@ -384,6 +437,69 @@ func h2LimitConcurrent(client: Client, base: String): Unit {
     }
 }
 
+func h2PeerRstCursor(client: Client, base: String): Unit {
+    // Drain the initial 65535-byte H2 connection send window so engine.remoteWindow == 0
+    // while per-stream remoteWindow == 131072.
+    let drainBody = Array<UInt8>(65535, repeat: b'd')
+    check(body(client.send(h2Request(base + "/drain").post().body(drainBody).build())) == "ok",
+        "h2-peer-rst-drain")
+
+    // Slow GET holds a lower streamId in writeHeaders while a multi-frame POST
+    // (HEADERS + 2x16KiB DATA) and follow-up GET streams enter cacheMap.
+    let qBuilder = StringBuilder()
+    for (_ in 0..1000000) {
+        qBuilder.append("%41")
+    }
+    let slowUrl = base + "/slow?q=" + qBuilder.toString()
+    let slowHeaders = HttpHeaders()
+    for (i in 0..15000) {
+        slowHeaders.add("x-pad-${i}", "v")
+    }
+    let postBody = Array<UInt8>(32768, repeat: b'p')
+    let delays = [5, 12, 22]
+    for (wave in 0..delays.size) {
+        if (wave > 0) {
+            check(body(client.send(h2Request(base + "/drain-wave-${wave}").post()
+                .body(Array<UInt8>(32768, repeat: b'd')).build())) == "ok",
+                "h2-peer-rst-redrain-${wave}")
+        }
+        let slowReq = h2Request(slowUrl).addHeaders(slowHeaders).build()
+        let rstReq = h2Request(base + "/reset-me-${wave}").post().body(postBody).build()
+        let after1Req = h2Request(base + "/after1-${wave}").build()
+        let after2Req = h2Request(base + "/after2-${wave}").build()
+
+        let slowStarted = SyncCounter(1)
+        let fSlow = spawn {
+            slowStarted.dec()
+            body(client.send(slowReq))
+        }
+        slowStarted.waitUntilZero(timeout: 3 * Duration.second)
+        sleep(delays[wave] * Duration.millisecond)
+
+        let rstStarted = SyncCounter(1)
+        let fRst = spawn {
+            rstStarted.dec()
+            var gotReset = false
+            try {
+                let _ = body(client.send(rstReq))
+            } catch (_: HttpException) {
+                gotReset = true
+            }
+            gotReset
+        }
+        rstStarted.waitUntilZero(timeout: 3 * Duration.second)
+        sleep(5 * Duration.millisecond)
+
+        let fAfter1 = spawn { body(client.send(after1Req)) }
+        let fAfter2 = spawn { body(client.send(after2Req)) }
+
+        check(fSlow.get(6 * Duration.second) == "ok", "h2-peer-rst-slow-${wave}")
+        check(fRst.get(6 * Duration.second), "h2-peer-rst-reset-${wave}")
+        check(fAfter1.get(6 * Duration.second) == "ok", "h2-peer-rst-after1-${wave}")
+        check(fAfter2.get(6 * Duration.second) == "ok", "h2-peer-rst-after2-${wave}")
+    }
+}
+
 func pool(client: Client, mode: String, base: String): Unit {
     let first = client.get(base + "/first")
     let started = SyncCounter(1)
@@ -500,6 +616,16 @@ main(args: Array<String>): Int64 {
                         let req = HttpRequestBuilder().url(base + "/redir-308").get()
                             .trailer("X-Check", "kept").build()
                         check(body(client.send(req)) == "|kept", mode)
+                    case "h1-trailers-redirect-get-body-307-308" =>
+                        let req307 = HttpRequestBuilder().url(base + "/redir-307").get().body("gbody")
+                            .trailer("X-Check", "kept").build()
+                        check(body(client.send(req307)) == "|kept", mode + "-307")
+                        let req308 = HttpRequestBuilder().url(base + "/redir-308").get().body("gbody")
+                            .trailer("X-Check", "kept").build()
+                        check(body(client.send(req308)) == "|kept", mode + "-308")
+                        let reqCross = HttpRequestBuilder().url(base + "/redir-cross-308").get().body("gbody")
+                            .trailer("X-Check", "dropped").build()
+                        check(body(client.send(reqCross)) == "|missing|no-trailer-hdr", mode + "-cross-308")
                     case "h1-trailers-redirect-cross-origin" =>
                         let reqPost = HttpRequestBuilder().url(base + "/redir-cross-307").post().body("x")
                             .trailer("X-Check", "dropped").build()
@@ -545,6 +671,7 @@ main(args: Array<String>): Int64 {
                         check(traceRejected, mode + "-trace")
                     case "h2-peer-header-limit" => h2Limit(client, base)
                     case "h2-peer-header-limit-concurrent" => h2LimitConcurrent(client, base)
+                    case "h2-peer-rst-cursor" => h2PeerRstCursor(client, base)
                     case "h2-client-reconnect" =>
                         check(body(client.send(h2Request(base + "/first").build())) == "first", "h2-first-stream")
                         say("FIRST")

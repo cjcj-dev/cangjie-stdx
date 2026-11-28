@@ -167,6 +167,21 @@ class StdxServer:
                     return int(line.split()[1])
         raise RuntimeError(f"stdx {self.mode} did not answer MEM query")
 
+    def query_fired(self, timeout: float = 5.0) -> int:
+        assert self.proc is not None and self.proc.stdin is not None and self.proc.stdout is not None
+        self.proc.stdin.write("fired\n")
+        self.proc.stdin.flush()
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            r, _, _ = select.select([self.proc.stdout], [], [], 0.2)
+            if r:
+                line = self.proc.stdout.readline()
+                if not line:
+                    break
+                if line.startswith("FIRED "):
+                    return int(line.split()[1])
+        raise RuntimeError(f"stdx {self.mode} did not answer FIRED query")
+
     def __exit__(self, exc_type, exc, tb):
         if self.proc and self.proc.poll() is None:
             try:
@@ -704,6 +719,131 @@ def run_h2_peer_limit_concurrent(binary: str, cert_path: str, key_path: str) -> 
     )
 
 
+def run_h2_peer_rst_cursor(binary: str, cert_path: str, key_path: str) -> None:
+    ctx = make_h2_server_ctx(cert_path, key_path)
+    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    srv.bind(("127.0.0.1", 0))
+    port = srv.getsockname()[1]
+    srv.listen(4)
+    srv.settimeout(15.0)
+    srv_err: list[Exception] = []
+    streams_opened: list[int] = []
+    streams_completed: list[int] = []
+    streams_reset: list[int] = []
+
+    def worker():
+        try:
+            raw_conn, _ = srv.accept()
+            conn = ctx.wrap_socket(raw_conn, server_side=True)
+            conn.settimeout(8.0)
+            try:
+                preface = recv_exact(conn, len(H2_PREFACE))
+                assert preface == H2_PREFACE, "bad h2 preface"
+                # SETTINGS_INITIAL_WINDOW_SIZE (0x4) = 131072, SETTINGS_MAX_HEADER_LIST_SIZE (0x6) = 8388608;
+                # keep default SETTINGS_MAX_FRAME_SIZE = 16384 so 32768B POST splits into 2 DATA frames.
+                conn.sendall(h2_frame(FRAME_SETTINGS, 0, 0, struct.pack("!HIHI", 0x4, 131072, 0x6, 8388608)))
+                got_client_ack = False
+                expect_drain = True
+                wave_gets = 0
+                end_stream_sids: set[int] = set()
+                end_headers_sids: set[int] = set()
+                responded: set[int] = set()
+                reset_sids: set[int] = set()
+                pending_reply: list[int] = []
+
+                def maybe_reply(sid: int):
+                    nonlocal expect_drain, wave_gets
+                    if (
+                        sid in end_stream_sids
+                        and sid in end_headers_sids
+                        and sid not in responded
+                        and sid not in reset_sids
+                    ):
+                        responded.add(sid)
+                        streams_completed.append(sid)
+                        if expect_drain:
+                            expect_drain = False
+                        else:
+                            wave_gets += 1
+                            if wave_gets == 3:
+                                wave_gets = 0
+                                expect_drain = True
+                        if got_client_ack:
+                            conn.sendall(h2_frame(FRAME_HEADERS, FLAG_END_HEADERS, sid, hpack_encode([(":status", "200")])))
+                            conn.sendall(h2_frame(FRAME_DATA, FLAG_END_STREAM, sid, b"ok"))
+                        else:
+                            pending_reply.append(sid)
+
+                while True:
+                    try:
+                        ftype, flags, sid, payload = recv_h2_frame(conn)
+                    except (EOFError, OSError, ssl.SSLError, socket.timeout):
+                        break
+                    if ftype == FRAME_SETTINGS:
+                        if flags & FLAG_ACK:
+                            got_client_ack = True
+                            for psid in pending_reply:
+                                conn.sendall(h2_frame(FRAME_HEADERS, FLAG_END_HEADERS, psid, hpack_encode([(":status", "200")])))
+                                conn.sendall(h2_frame(FRAME_DATA, FLAG_END_STREAM, psid, b"ok"))
+                            pending_reply.clear()
+                        else:
+                            conn.sendall(h2_frame(FRAME_SETTINGS, FLAG_ACK, 0))
+                    elif ftype == FRAME_PING and not (flags & FLAG_ACK):
+                        conn.sendall(h2_frame(FRAME_PING, FLAG_ACK, 0, payload))
+                    elif ftype == FRAME_HEADERS:
+                        if sid not in streams_opened:
+                            if streams_opened and sid <= streams_opened[-1]:
+                                raise AssertionError(
+                                    f"non-monotonic H2 stream id {sid} after {streams_opened[-1]}: {streams_opened}"
+                                )
+                            streams_opened.append(sid)
+                        if not expect_drain and not (flags & FLAG_END_STREAM) and sid not in reset_sids:
+                            # Opened multi-frame POST stream: legally reset it from the peer immediately,
+                            # pause briefly so the client read thread purges the stream, then open conn window.
+                            reset_sids.add(sid)
+                            streams_reset.append(sid)
+                            conn.sendall(h2_frame(FRAME_RST_STREAM, 0, sid, struct.pack("!I", 0x8)))
+                            time.sleep(0.05)
+                            conn.sendall(h2_frame(FRAME_WINDOW_UPDATE, 0, 0, struct.pack("!I", 32768)))
+                            continue
+                        if flags & FLAG_END_STREAM:
+                            end_stream_sids.add(sid)
+                        if flags & FLAG_END_HEADERS:
+                            end_headers_sids.add(sid)
+                        maybe_reply(sid)
+                    elif ftype == FRAME_CONTINUATION:
+                        if flags & FLAG_END_HEADERS:
+                            end_headers_sids.add(sid)
+                        maybe_reply(sid)
+                    elif ftype == FRAME_DATA:
+                        if sid in reset_sids:
+                            continue
+                        if flags & FLAG_END_STREAM:
+                            end_stream_sids.add(sid)
+                        maybe_reply(sid)
+            finally:
+                conn.close()
+        except Exception as e:
+            srv_err.append(e)
+        finally:
+            srv.close()
+
+    t = threading.Thread(target=worker, daemon=True)
+    t.start()
+    try:
+        run_consumer(binary, ["h2-peer-rst-cursor", f"https://127.0.0.1:{port}", cert_path], timeout=30.0)
+    finally:
+        t.join(timeout=5)
+    if srv_err:
+        raise srv_err[0]
+    assert len(streams_reset) == 3, f"expected 3 peer-reset streams, got {streams_reset}"
+    assert len(streams_completed) == 12, f"expected 12 completed streams, got {streams_completed}"
+    assert streams_opened == sorted(streams_opened) and len(set(streams_opened)) == 15, (
+        f"stream ids not strictly increasing: {streams_opened}"
+    )
+
+
 def run_h2_reconnect(binary: str, cert_path: str, key_path: str) -> None:
     ctx = make_h2_server_ctx(cert_path, key_path)
     srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -1191,6 +1331,121 @@ def test_h2_cancel_cleanup_outbound(binary: str, cert_path: str, key_path: str) 
             conn.close()
 
 
+def test_h2_pool_single_ownership(binary: str, cert_path: str, key_path: str) -> None:
+    # Server uses a custom DEBUG ServerBuilder.logger that throws once right after writing
+    # a pooled 4096-byte DATA frame (in the 4096B ArrayPool bucket <= 16384B).
+    with StdxServer(binary, "server-h2-throw-logger", [cert_path, key_path]) as srv:
+        def req_headers(path: str) -> bytes:
+            return hpack_encode([
+                (":method", "GET"),
+                (":scheme", "https"),
+                (":path", path),
+                (":authority", f"127.0.0.1:{srv.port}"),
+            ])
+
+        # Connection 1: write one pooled 4096B DATA frame -> custom logger throws once ->
+        # writeFrames exits and runs exit cleanup over toWriteFrames.
+        conn1 = h2_connect_stdx_server(srv.port, cert_path)
+        try:
+            conn1.sendall(h2_frame(FRAME_HEADERS, FLAG_END_HEADERS | FLAG_END_STREAM, 1, req_headers("/pool-4k-a")))
+            s1_body = bytearray()
+            s1_done = False
+            deadline = time.monotonic() + 5.0
+            while not s1_done and time.monotonic() < deadline:
+                ftype, flags, sid, payload = recv_h2_frame(conn1)
+                if ftype == FRAME_DATA and sid == 1:
+                    s1_body.extend(payload)
+                    if flags & FLAG_END_STREAM:
+                        s1_done = True
+                elif ftype == FRAME_SETTINGS and not (flags & FLAG_ACK):
+                    conn1.sendall(h2_frame(FRAME_SETTINGS, FLAG_ACK, 0))
+            assert s1_done and bytes(s1_body) == b"A" * 4096, f"conn1 /pool-4k-a failed: done={s1_done} len={len(s1_body)}"
+        finally:
+            conn1.close()
+
+        # Positive control: confirm the injected DEBUG logger actually threw once,
+        # and allow conn1's write thread exit cleanup to finish well before the 2s pool sweep.
+        time.sleep(0.1)
+        fired = srv.query_fired()
+        assert fired == 1, f"positive control failed: expected ThrowOnceDataLogger fired=1, got {fired}"
+
+        # Connection 2 (shares server.arrayPool): drain connection window to 0 with /bulk
+        # (uses 16384B bucket only, leaving array_4096 untouched), then queue two concurrent
+        # 4096B DATA frames (/pool-4k-x and /pool-4k-y) behind zero connection window.
+        # If conn1 double-returned its 4096B ArrayWrapper into array_4096, stream 3 and
+        # stream 5 alias the same buffer and stream 5 overwrites stream 3's 'X' payload with 'Y'.
+        init_settings = struct.pack("!HI", 0x4, 131072)
+        conn2 = h2_connect_stdx_server(srv.port, cert_path, init_settings)
+        try:
+            conn2.sendall(h2_frame(FRAME_HEADERS, FLAG_END_HEADERS | FLAG_END_STREAM, 1, req_headers("/bulk")))
+            b_len = 0
+            b_done = False
+            deadline = time.monotonic() + 5.0
+            while not b_done and time.monotonic() < deadline:
+                ftype, flags, sid, payload = recv_h2_frame(conn2)
+                if ftype == FRAME_DATA and sid == 1:
+                    b_len += len(payload)
+                    if flags & FLAG_END_STREAM:
+                        b_done = True
+                elif ftype == FRAME_SETTINGS and not (flags & FLAG_ACK):
+                    conn2.sendall(h2_frame(FRAME_SETTINGS, FLAG_ACK, 0))
+            assert b_done and b_len == 65535, f"conn2 /bulk drain failed: done={b_done} len={b_len}"
+
+            # Queue stream 3 (/pool-4k-x) and wait until HEADERS(3) is sent and DATA(3) is queued.
+            conn2.sendall(h2_frame(FRAME_HEADERS, FLAG_END_HEADERS | FLAG_END_STREAM, 3, req_headers("/pool-4k-x")))
+            got_h3 = False
+            deadline = time.monotonic() + 5.0
+            while not got_h3 and time.monotonic() < deadline:
+                ftype, flags, sid, payload = recv_h2_frame(conn2)
+                if ftype == FRAME_HEADERS and sid == 3:
+                    got_h3 = True
+                elif ftype == FRAME_SETTINGS and not (flags & FLAG_ACK):
+                    conn2.sendall(h2_frame(FRAME_SETTINGS, FLAG_ACK, 0))
+                elif ftype == FRAME_DATA:
+                    raise AssertionError(f"unexpected DATA on stream {sid} with zero conn window")
+            assert got_h3, "missing HEADERS for stream 3"
+            time.sleep(0.08)
+
+            # Queue stream 5 (/pool-4k-y) while stream 3's 4096B DataFrame is still held in toWriteFrames.
+            conn2.sendall(h2_frame(FRAME_HEADERS, FLAG_END_HEADERS | FLAG_END_STREAM, 5, req_headers("/pool-4k-y")))
+            got_h5 = False
+            deadline = time.monotonic() + 5.0
+            while not got_h5 and time.monotonic() < deadline:
+                ftype, flags, sid, payload = recv_h2_frame(conn2)
+                if ftype == FRAME_HEADERS and sid == 5:
+                    got_h5 = True
+                elif ftype == FRAME_SETTINGS and not (flags & FLAG_ACK):
+                    conn2.sendall(h2_frame(FRAME_SETTINGS, FLAG_ACK, 0))
+                elif ftype == FRAME_DATA:
+                    raise AssertionError(f"unexpected DATA on stream {sid} with zero conn window")
+            assert got_h5, "missing HEADERS for stream 5"
+            time.sleep(0.08)
+
+            # Release connection window so both streams flush their queued 4096B DATA frames.
+            conn2.sendall(h2_frame(FRAME_WINDOW_UPDATE, 0, 0, struct.pack("!I", 16384)))
+            bodies = {3: bytearray(), 5: bytearray()}
+            done: set[int] = set()
+            deadline = time.monotonic() + 5.0
+            while not {3, 5}.issubset(done) and time.monotonic() < deadline:
+                ftype, flags, sid, payload = recv_h2_frame(conn2)
+                if ftype == FRAME_DATA and sid in bodies:
+                    bodies[sid].extend(payload)
+                    if flags & FLAG_END_STREAM:
+                        done.add(sid)
+                elif ftype == FRAME_SETTINGS and not (flags & FLAG_ACK):
+                    conn2.sendall(h2_frame(FRAME_SETTINGS, FLAG_ACK, 0))
+            assert {3, 5}.issubset(done), f"did not receive both streams: done={done}"
+            assert bytes(bodies[3]) == b"X" * 4096, (
+                f"stream 3 pooled 4096B payload corrupted (double-returned ArrayWrapper): "
+                f"first16={bytes(bodies[3][:16])!r} len={len(bodies[3])}"
+            )
+            assert bytes(bodies[5]) == b"Y" * 4096, (
+                f"stream 5 pooled 4096B payload mismatch: first16={bytes(bodies[5][:16])!r} len={len(bodies[5])}"
+            )
+        finally:
+            conn2.close()
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--bin", required=True, help="Path to compiled consumer binary")
@@ -1263,6 +1518,7 @@ def main() -> int:
                 ("h1-trailers-redirect-get", lambda: run_consumer(args.bin, ["h1-trailers-redirect-get", h1_mock_base])),
                 ("h1-trailers-redirect-get-307", lambda: run_consumer(args.bin, ["h1-trailers-redirect-get-307", h1_mock_base])),
                 ("h1-trailers-redirect-get-308", lambda: run_consumer(args.bin, ["h1-trailers-redirect-get-308", h1_mock_base])),
+                ("h1-trailers-redirect-get-body-307-308", lambda: run_consumer(args.bin, ["h1-trailers-redirect-get-body-307-308", h1_mock_base])),
                 ("h1-trailers-redirect-cross-origin", lambda: run_consumer(args.bin, ["h1-trailers-redirect-cross-origin", h1_mock_base])),
                 ("h1-trailers-redirect-post-303", lambda: run_consumer(args.bin, ["h1-trailers-redirect-post-303", h1_mock_base])),
                 ("h1-trailers-response-control", lambda: run_consumer(args.bin, ["h1-trailers-response-control", h1_mock_base])),
@@ -1317,6 +1573,7 @@ def main() -> int:
                 # #09 & #11 H2 Client
                 ("h2-peer-header-limit", lambda: run_h2_peer_limit(args.bin, cert_path, key_path)),
                 ("h2-peer-header-limit-concurrent", lambda: run_h2_peer_limit_concurrent(args.bin, cert_path, key_path)),
+                ("h2-peer-rst-cursor", lambda: run_h2_peer_rst_cursor(args.bin, cert_path, key_path)),
                 ("h2-client-reconnect", lambda: run_h2_reconnect(args.bin, cert_path, key_path)),
                 ("h2-client-reuse-control", lambda: run_h2_reuse_control(args.bin, cert_path, key_path)),
 
@@ -1326,6 +1583,7 @@ def main() -> int:
                 ("h2-conn-window", lambda: test_h2_conn_window(stdx_h2.port, cert_path)),
                 ("h2-cancel-cleanup-inbound", lambda: test_h2_cancel_cleanup_inbound(stdx_h2, cert_path)),
                 ("h2-cancel-cleanup-outbound", lambda: test_h2_cancel_cleanup_outbound(args.bin, cert_path, key_path)),
+                ("h2-pool-single-ownership", lambda: test_h2_pool_single_ownership(args.bin, cert_path, key_path)),
             ]
 
             selected = [(name, fn) for name, fn in cases if (not only or name in only)]
