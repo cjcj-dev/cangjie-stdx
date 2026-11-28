@@ -6,6 +6,7 @@ Uses only Python 3 standard library + openssl CLI for ephemeral localhost certs.
 
 import argparse
 import base64
+from contextlib import ExitStack
 import hashlib
 import os
 import select
@@ -1183,6 +1184,54 @@ def run_h2_application_close(binary: str, cert_path: str, key_path: str, push: b
         assert completed == [other], f"same-connection following stream: {completed}"
         assert resets == [(stream, 8)], f"expected exactly one CANCEL({stream}), got {resets}"
         print(f"CONTROL {mode} resets={resets} following={completed}", flush=True)
+
+
+def run_h2_goaway_pool_rotation(binary: str, cert_path: str, key_path: str) -> None:
+    mode = "h2-client-goaway-pool-rotation"
+    ctx = make_h2_server_ctx(cert_path, key_path)
+    with socket.create_server(("127.0.0.1", 0)) as server, ExitStack() as peers:
+        server.settimeout(7)
+        address = f"https://127.0.0.1:{server.getsockname()[1]}"
+
+        def first_request() -> ssl.SSLSocket:
+            raw, _ = server.accept()
+            raw.settimeout(7)
+            conn = peers.enter_context(ctx.wrap_socket(raw, server_side=True))
+            fixture_h2_start(conn)
+            while True:
+                kind, _, sid, _ = recv_h2_frame(conn)
+                if kind == FRAME_HEADERS:
+                    assert sid == 1, f"first stream on fresh connection: {sid}"
+                    return conn
+
+        def retire(conn: ssl.SSLSocket, prefix: bytes) -> None:
+            fixture_h2_status(conn, 1)
+            # Reading this body byte proves that the preceding GOAWAY was received.
+            conn.sendall(h2_frame(FRAME_GOAWAY, 0, 0, struct.pack("!II", 1, 0))
+                         + h2_frame(FRAME_DATA, 0, 1, prefix))
+
+        with subprocess.Popen([binary, mode, address, cert_path], stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, text=True) as proc:
+            try:
+                first = first_request()
+                retire(first, b"k")
+                second = first_request()
+                retire(second, b"s")
+                fixture_h2_status(first_request(), 1, b"next")
+                # Finish the two old streams only after the third connection takes a request.
+                for conn, tail in ((first, b"ept"), (second, b"econd")):
+                    try:
+                        conn.sendall(h2_frame(FRAME_DATA, FLAG_END_STREAM, 1, tail))
+                    except OSError:
+                        pass  # Let the consumer's body assertion report a premature close.
+                print(f"CONTROL {mode} accepted_connections=3 retirement_markers=2", flush=True)
+                out, err = proc.communicate(timeout=12)
+                assert proc.returncode == 0 and f"PASS {mode}\n" in out, (
+                    f"consumer rc={proc.returncode}; stdout={out}; stderr={err}"
+                )
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
 
 
 def run_h2_goaway_initial(binary: str, cert_path: str, key_path: str, error: int, transport: bool = False) -> None:
@@ -2939,6 +2988,7 @@ def main() -> int:
                 ("h2-client-goaway-initial-no-error", lambda: run_h2_goaway_initial(args.bin, cert_path, key_path, 0)),
                 ("h2-client-goaway-initial-error", lambda: run_h2_goaway_initial(args.bin, cert_path, key_path, 2)),
                 ("h2-client-goaway-initial-transport", lambda: run_h2_goaway_initial(args.bin, cert_path, key_path, 0, True)),
+                ("h2-client-goaway-pool-rotation", lambda: run_h2_goaway_pool_rotation(args.bin, cert_path, key_path)),
                 ("h2-ws-close-frame-before-rst", lambda: run_h2_ws_close_frame_before_rst(args.bin, cert_path, key_path)),
                 ("h2-client-half-close-concurrent", lambda: run_h2_client_half_close_concurrent(args.bin, cert_path, key_path)),
                 ("h2-client-logger-throw-no-hole", lambda: run_h2_client_logger_throw_no_hole(args.bin, cert_path, key_path)),

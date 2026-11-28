@@ -20,7 +20,7 @@ class HttpClient2 <: HttpClient {
     // store all connections, key is domain or host:port
     let engines = HashMap<ConnectMapKey, HttpClientEngine2>()
     // store closing connections
-    let closingEngines = HashMap<ConnectMapKey, HttpClientEngine2>(0)
+    let closingEngines = HashMap<ConnectMapKey, ArrayList<HttpClientEngine2>>(0)
     let engineLock = Mutex()
     let connector: Connector
     let tlsConfig: TlsConfig
@@ -61,17 +61,15 @@ class HttpClient2 <: HttpClient {
     }
 
     func close(): Unit {
-        if (engines.isEmpty() && closingEngines.isEmpty()) {
-            httpLogWarn(logger, "[HttpClient2#close] engines are empty.")
-            return
-        }
         synchronized(engineLock) {
             for (engine in engines.values()) {
                 engine.close()
             }
             engines.clear()
-            for (engine in closingEngines.values()) {
-                engine.close()
+            for (retiring in closingEngines.values()) {
+                for (engine in retiring) {
+                    engine.close()
+                }
             }
             closingEngines.clear()
         }
@@ -91,43 +89,45 @@ class HttpClient2 <: HttpClient {
             case false => ConnectMapKey(targetAddrPort, None<AddrPort>)
             case true => ConnectMapKey(targetAddrPort, proxyAddrPort)
         }
-        var httpEngine: HttpClientEngine2
-        synchronized(engineLock) {
-            httpEngine = match (engines.get(connnectKey)) {
-                case Some(v) => v
-                case None =>
-                    httpLogDebug(logger, "[HttpClient2#request] start engine to ${connnectKey}")
-                    let engine = createEngine(connnectKey, isToProxy)
-                    engines.add(connnectKey, engine)
-                    engine
+        let drained = ArrayList<HttpClientEngine2>()
+        let httpEngine = synchronized(engineLock) {
+            if (client.isClosed.load()) {
+                throw HttpException("Client is already closed.")
             }
-            // clean closed connection
-            if (let Some(v) <- closingEngines.get(connnectKey)) {
-                if (v.activeStreamsSize() == 0) {
-                    v.close()
+            let current = engines.get(connnectKey)
+            let engine = if (let Some(v) <- current && !v.quit.load() && !v.isClosing() &&
+                v.lastStreamId.load() < v.maxStreamId.load()) {
+                v
+            } else {
+                httpLogDebug(logger, "[HttpClient2#request] start engine to ${connnectKey}")
+                // Keep the current engine in place until the replacement succeeds.
+                // Under engineLock each displaced engine can be retired only once.
+                let newHttpEngine = createEngine(connnectKey, isToProxy)
+                engines.add(connnectKey, newHttpEngine)
+                if (let Some(v) <- current && !v.quit.load()) {
+                    closingEngines.getIfAbsent(connnectKey, ArrayList<HttpClientEngine2>()).add(v)
+                }
+                newHttpEngine
+            }
+            if (let Some(retiring) <- closingEngines.get(connnectKey)) {
+                var i = retiring.size
+                while (i > 0) {
+                    i--
+                    let retired = retiring[i]
+                    if (retired.quit.load()) {
+                        retiring.remove(at: i)
+                    } else if (retired.activeStreamsSize() == 0) {
+                        drained.add(retiring.remove(at: i))
+                    }
+                }
+                if (retiring.isEmpty()) {
                     closingEngines.remove(connnectKey)
                 }
             }
-            // if engine is closing, start a new engine
-            if (httpEngine.quit.load()) {
-                httpLogDebug(logger, "[HttpClient2#request] restart engine to ${connnectKey}")
-                let newHttpEngine = createEngine(connnectKey, isToProxy)
-                engines.add(connnectKey, newHttpEngine)
-                // route the current request to the new engine instead of the
-                // dead one, which would fail with "Connection closed."
-                httpEngine = newHttpEngine
-            } else if (httpEngine.isClosing() || httpEngine.lastStreamId.load() >= httpEngine.maxStreamId.load()) {
-                httpLogDebug(logger, "[HttpClient2#request] restart engine to ${connnectKey}")
-                // keep most 2 connections to one server
-                if (closingEngines.contains(connnectKey)) {
-                    closingEngines[connnectKey].close()
-                }
-                closingEngines.add(connnectKey, httpEngine)
-                let newHttpEngine = createEngine(connnectKey, isToProxy)
-                engines.add(connnectKey, newHttpEngine)
-                // the closing engine can not take new streams any more
-                httpEngine = newHttpEngine
-            }
+            engine
+        }
+        for (engine in drained) {
+            engine.close()
         }
 
         return httpEngine.request(req)

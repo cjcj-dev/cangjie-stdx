@@ -1018,6 +1018,47 @@ class GatedTrailerBody <: InputStream {
     }
 }
 
+func h2GoawayPoolRotation(base: String, certPath: String): Unit {
+    var cfg = TlsClientConfig()
+    cfg.supportedAlpnProtocols = ["h2"]
+    cfg.verifyMode = CustomCA(X509Certificate.decodeFromPem(readFile(certPath)).map({ c => c }))
+    let attempts = AtomicInt64(0)
+    let failure = "fixture refused the first replacement connection"
+    let client = ClientBuilder().noProxy().tlsConfig(cfg)
+        .readTimeout(5 * Duration.second).writeTimeout(5 * Duration.second)
+        .connector({ addr: SocketAddress =>
+            if (attempts.fetchAdd(1) == 1) {
+                throw HttpException(failure)
+            }
+            let tcp = TcpSocket(addr)
+            tcp.connect()
+            tcp
+        }).build()
+    try {
+        let first = client.send(h2Request(base + "/first").build())
+        let marker = Array<Byte>(1, repeat: 0)
+        check(first.status == 200 && first.body.read(marker) == 1 && marker[0] == b'k',
+            "h2-goaway-pool-first-in-progress")
+        var refused = false
+        try {
+            client.send(h2Request(base + "/failed-replacement").build())
+        } catch (e: HttpException) {
+            refused = e.message == failure
+        }
+        check(refused && attempts.load() == 2, "h2-goaway-pool-first-replacement-refused")
+        let second = client.send(h2Request(base + "/retry").build())
+        check(attempts.load() == 3 && second.status == 200 && second.body.read(marker) == 1 && marker[0] == b's',
+            "h2-goaway-pool-retry-in-progress")
+        check(body(client.send(h2Request(base + "/next").build())) == "next" && attempts.load() == 4,
+            "h2-goaway-pool-third-connection")
+        let firstTail = try { body(first) } catch (_: Exception) { "" }
+        check(firstTail == "ept", "h2-goaway-pool-old-stream-completed")
+        check(body(second) == "econd", "h2-goaway-pool-second-stream-completed")
+    } finally {
+        client.close()
+    }
+}
+
 func h2GoawayInitial(base: String, certPath: String, error: Bool, transport: Bool): Unit {
     let logger = PauseInitialFieldsLogger(error)
     var cfg = TlsClientConfig()
@@ -1445,6 +1486,8 @@ main(args: Array<String>): Int64 {
         h2ClientGoawayBoundary(args[1], args[2], args[3])
     } else if (mode == "h2-client-goaway-idle-no-open") {
         h2ClientGoawayIdleNoOpen(args[1], args[2])
+    } else if (mode == "h2-client-goaway-pool-rotation") {
+        h2GoawayPoolRotation(args[1], args[2])
     } else if (mode.startsWith("h2-client-goaway-initial-")) {
         h2GoawayInitial(args[1], args[2], mode == "h2-client-goaway-initial-error",
             mode == "h2-client-goaway-initial-transport")
