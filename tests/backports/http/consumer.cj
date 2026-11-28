@@ -11,6 +11,7 @@ import std.fs.*
 import std.io.*
 import std.runtime.*
 import std.sync.{AtomicBool, AtomicInt64, SyncCounter}
+import std.time.MonoTime
 import stdx.crypto.keys.GeneralPrivateKey
 import stdx.crypto.kit.*
 import stdx.crypto.x509.X509Certificate
@@ -95,10 +96,146 @@ class ThrowOnceDataLogger <: Logger {
     }
 }
 
+class PauseOnPingWriteLogger <: Logger {
+    private var _level: LogLevel = LogLevel.DEBUG
+    private let armed = AtomicBool(true)
+    private let pausedCount: AtomicInt64
+    private let releaseGate: SyncCounter
+    private var closed = false
+
+    init(pausedCount: AtomicInt64, releaseGate: SyncCounter) {
+        this.pausedCount = pausedCount
+        this.releaseGate = releaseGate
+    }
+
+    public mut prop level: LogLevel {
+        get() { _level }
+        set(v) { _level = v }
+    }
+
+    public func withAttrs(_: Array<Attr>): Logger {
+        this
+    }
+
+    public func log(record: LogRecord): Unit {
+        if (record.message.contains("[HttpServer2#writeFrames] write frame: Ping Frame")) {
+            if (armed.compareAndSwap(true, false)) {
+                pausedCount.fetchAdd(1)
+                releaseGate.waitUntilZero(timeout: 5 * Duration.second)
+            }
+        }
+    }
+
+    public func close(): Unit {
+        closed = true
+    }
+
+    public func isClosed(): Bool {
+        closed
+    }
+}
+
+class ProbePoolInputStream <: InputStream {
+    private var done = false
+
+    public func read(buf: Array<Byte>): Int64 {
+        if (done) {
+            return 0
+        }
+        done = true
+        let firstByte = if (buf.size > 0) { Int64(buf[0]) } else { -1 }
+        let msg = "FIRST_BYTE=${firstByte}".toArray()
+        msg.copyTo(buf, 0, 0, msg.size)
+        return msg.size
+    }
+}
+
+class ThrowOnClientSendLogger <: Logger {
+    private var _level: LogLevel = LogLevel.DEBUG
+    private let firedCount: AtomicInt64
+    private let armed1 = AtomicBool(true)
+    private let armed5 = AtomicBool(true)
+    private var closed = false
+
+    init(firedCount: AtomicInt64) {
+        this.firedCount = firedCount
+    }
+
+    public mut prop level: LogLevel {
+        get() { _level }
+        set(v) { _level = v }
+    }
+
+    public func withAttrs(_: Array<Attr>): Logger {
+        this
+    }
+
+    public func log(record: LogRecord): Unit {
+        if (record.message.contains("[HttpClientEngine2#send] start new stream,id:1")) {
+            if (armed1.compareAndSwap(true, false)) {
+                firedCount.fetchAdd(1)
+                throw Exception("injected client logger throw on stream 1")
+            }
+        } else if (record.message.contains("[HttpClientEngine2#send] start new stream,id:5")) {
+            if (armed5.compareAndSwap(true, false)) {
+                firedCount.fetchAdd(1)
+                throw Exception("injected client logger throw on stream 5")
+            }
+        }
+    }
+
+    public func close(): Unit {
+        closed = true
+    }
+
+    public func isClosed(): Bool {
+        closed
+    }
+}
+
+class TwoStepBody <: InputStream {
+    private var step = 0
+
+    public func read(buf: Array<Byte>): Int64 {
+        if (step == 0) {
+            step = 1
+            buf[0] = b'r'
+            return 1
+        }
+        return 0
+    }
+}
+
+class RepeatByteInputStream <: InputStream {
+    private let byteVal: Byte
+    private var remaining: Int64
+
+    init(byteVal: Byte, totalBytes: Int64) {
+        this.byteVal = byteVal
+        this.remaining = totalBytes
+    }
+
+    public func read(buf: Array<Byte>): Int64 {
+        if (remaining <= 0 || buf.size == 0) {
+            return 0
+        }
+        let n = min(remaining, buf.size)
+        for (i in 0..n) {
+            buf[i] = byteVal
+        }
+        remaining -= n
+        return n
+    }
+}
+
 func serve(args: Array<String>): Unit {
     let builder = ServerBuilder().addr("127.0.0.1").port(0)
     let loggerFired = AtomicInt64(0)
-    if (args[0] == "server-h2" || args[0] == "server-h2-timeout" || args[0] == "server-h2-throw-logger") {
+    let loggerPaused = AtomicInt64(0)
+    let releaseGate = SyncCounter(1)
+    let released = AtomicBool(false)
+    if (args[0] == "server-h2" || args[0] == "server-h2-timeout" || args[0] == "server-h2-throw-logger" ||
+        args[0] == "server-h2-pause-pool") {
         let cert = X509Certificate.decodeFromPem(readFile(args[1]))
         let key = GeneralPrivateKey.decodeFromPem(readFile(args[2]))
         var cfg = TlsServerConfig(cert, key)
@@ -110,6 +247,9 @@ func serve(args: Array<String>): Unit {
         if (args[0] == "server-h2-throw-logger") {
             builder.logger(ThrowOnceDataLogger(loggerFired))
         }
+        if (args[0] == "server-h2-pause-pool") {
+            builder.logger(PauseOnPingWriteLogger(loggerPaused, releaseGate))
+        }
     }
     let server = builder.build()
     server.afterBind({ => say("READY ${server.port}") })
@@ -118,7 +258,7 @@ func serve(args: Array<String>): Unit {
         ctx.responseBuilder.body(Array<UInt8>(65535, repeat: b'a'))
     })
     server.distributor.register("/bulk-16m", { ctx =>
-        ctx.responseBuilder.body(Array<UInt8>(16 * 1024 * 1024, repeat: b'b'))
+        ctx.responseBuilder.body(RepeatByteInputStream(b'b', 16 * 1024 * 1024))
     })
     server.distributor.register("/pool-4k-a", { ctx =>
         ctx.responseBuilder.body(Array<UInt8>(4096, repeat: b'A'))
@@ -128,6 +268,18 @@ func serve(args: Array<String>): Unit {
     })
     server.distributor.register("/pool-4k-y", { ctx =>
         ctx.responseBuilder.body(Array<UInt8>(4096, repeat: b'Y'))
+    })
+    server.distributor.register("/pool-16k-q", { ctx =>
+        ctx.responseBuilder.body(Array<UInt8>(16384, repeat: b'Q'))
+    })
+    server.distributor.register("/pool-16k-x", { ctx =>
+        ctx.responseBuilder.body(Array<UInt8>(16384, repeat: b'X'))
+    })
+    server.distributor.register("/pool-16k-y", { ctx =>
+        ctx.responseBuilder.body(Array<UInt8>(16384, repeat: b'Y'))
+    })
+    server.distributor.register("/probe-16k-pool", { ctx =>
+        ctx.responseBuilder.body(ProbePoolInputStream())
     })
     server.distributor.register("/resp-trailers", { ctx =>
         ctx.responseBuilder
@@ -152,13 +304,26 @@ func serve(args: Array<String>): Unit {
                 say("MEM ${getAllocatedHeapSize()}")
             } else if (cmd == "fired") {
                 say("FIRED ${loggerFired.load()}")
+            } else if (cmd == "paused") {
+                say("PAUSED ${loggerPaused.load()}")
+            } else if (cmd == "release") {
+                if (released.compareAndSwap(false, true)) {
+                    releaseGate.dec()
+                }
+                say("RELEASED")
             } else if (cmd == "stop") {
+                if (released.compareAndSwap(false, true)) {
+                    releaseGate.dec()
+                }
                 break
             } else {
                 throw Exception("ASSERT server-unknown-command: " + cmd)
             }
         }
     } finally {
+        if (released.compareAndSwap(false, true)) {
+            releaseGate.dec()
+        }
         server.close()
         running.get(5 * Duration.second)
     }
@@ -500,6 +665,187 @@ func h2PeerRstCursor(client: Client, base: String): Unit {
     }
 }
 
+func h2ClientLocalCancelZeroWindow(client: Client, base: String): Unit {
+    // Drain connection remoteWindow to 0 (server never sends any connection WINDOW_UPDATE).
+    let drainBody = Array<UInt8>(65535, repeat: b'd')
+    check(body(client.send(h2Request(base + "/drain").post().body(drainBody).build())) == "drained",
+        "h2-local-cancel-drain")
+
+    // Stream A: POST with 16384B body (fits in per-stream window 131072, blocks in waitWindow
+    // because connection remoteWindow == 0) and short local readTimeout=250ms.
+    let blockedBody = Array<UInt8>(16384, repeat: b'b')
+    let reqA = h2Request(base + "/blocked-cancel").post().body(blockedBody)
+        .readTimeout(250 * Duration.millisecond).build()
+    let fA = spawn {
+        var timedOut = false
+        try {
+            let _ = body(client.send(reqA))
+        } catch (_: HttpTimeoutException) {
+            timedOut = true
+        }
+        timedOut
+    }
+    // Allow write thread to send HEADERS(3) and park in waitWindow on DATA(3).
+    sleep(80 * Duration.millisecond)
+
+    // Stream B: HEADERS-only GET queued behind Stream A while connection window stays 0.
+    let fB = spawn {
+        body(client.send(h2Request(base + "/after-cancel").build()))
+    }
+
+    check(fA.get(3 * Duration.second), "h2-local-cancel-stream-a-timeout")
+    check(fB.get(3 * Duration.second) == "after-cancel-ok", "h2-local-cancel-stream-b-unblocked")
+}
+
+func h2ClientHalfCloseConcurrent(client: Client, base: String): Unit {
+    // Run 60 waves x 3 concurrent streams = 180 streams where server replies immediately with
+    // END_STREAM upon seeing HEADERS while client concurrently sends DATA(END_STREAM).
+    for (wave in 0..60) {
+        let f1 = spawn {
+            body(client.send(h2Request(base + "/race-${wave}-1").post().body(TwoStepBody()).build()))
+        }
+        let f2 = spawn {
+            body(client.send(h2Request(base + "/race-${wave}-2").post().body(Array<UInt8>(128, repeat: b'x')).build()))
+        }
+        let f3 = spawn {
+            body(client.send(h2Request(base + "/race-${wave}-3").post().body(TwoStepBody()).build()))
+        }
+        check(f1.get(5 * Duration.second) == "early", "h2-hc-race-${wave}-1")
+        check(f2.get(5 * Duration.second) == "early", "h2-hc-race-${wave}-2")
+        check(f3.get(5 * Duration.second) == "early", "h2-hc-race-${wave}-3")
+    }
+    // Give write thread a brief moment to finish writing any trailing client DATA(END_STREAM)
+    // frames whose early server responses already arrived.
+    sleep(100 * Duration.millisecond)
+
+    // Open MAX_CONCURRENT_STREAMS (4) simultaneous streams; server holds all 4 until all 4 arrive.
+    // Any leaked activeClientStreamNum from the 180 concurrent half-close streams triggers
+    // HttpException("Active streams count '4' reaches limit.").
+    let holds = ArrayList<Future<String>>()
+    for (i in 0..4) {
+        let idx = i
+        holds.add(spawn {
+            body(client.send(h2Request(base + "/hold-${idx}").build()))
+        })
+    }
+    for (i in 0..4) {
+        check(holds[i].get(5 * Duration.second) == "held", "h2-hc-hold-${i}")
+    }
+}
+
+func h2ClientLoggerThrowNoHole(base: String, certPath: String): Unit {
+    let firedCount = AtomicInt64(0)
+    var cfg = TlsClientConfig()
+    cfg.supportedAlpnProtocols = ["h2"]
+    cfg.verifyMode = CustomCA(X509Certificate.decodeFromPem(readFile(certPath)).map({ c => c }))
+    let client = ClientBuilder()
+        .noProxy()
+        .poolSize(1)
+        .readTimeout(3 * Duration.second)
+        .writeTimeout(3 * Duration.second)
+        .tlsConfig(cfg)
+        .logger(ThrowOnClientSendLogger(firedCount))
+        .build()
+    try {
+        // Stream 1: logger throws inside HttpClientEngine2.send() right after streamId=1 reservation.
+        var threw1 = false
+        try {
+            let _ = body(client.send(h2Request(base + "/s1-throw").build()))
+        } catch (e: Exception) {
+            threw1 = e.message.contains("injected client logger throw on stream 1")
+        }
+        check(threw1, "h2-logger-throw-s1")
+        check(firedCount.load() == 1, "h2-logger-throw-fired-1")
+
+        // Stream 3: must succeed on the SAME connection (MAX_CONCURRENT_STREAMS=1, no hole, no leak).
+        check(body(client.send(h2Request(base + "/s3-ok").build())) == "ok-3", "h2-logger-throw-s3-ok")
+
+        // Stream 5: logger throws again after streamId=5 reservation.
+        var threw5 = false
+        try {
+            let _ = body(client.send(h2Request(base + "/s5-throw").build()))
+        } catch (e: Exception) {
+            threw5 = e.message.contains("injected client logger throw on stream 5")
+        }
+        check(threw5, "h2-logger-throw-s5")
+        check(firedCount.load() == 2, "h2-logger-throw-fired-2")
+
+        // Stream 7: must succeed on the SAME connection.
+        check(body(client.send(h2Request(base + "/s7-ok").build())) == "ok-7", "h2-logger-throw-s7-ok")
+    } finally {
+        client.close()
+    }
+}
+
+func h2ClientGoawayBoundary(baseHigh: String, baseLow: String, certPath: String): Unit {
+    func makeClient(): Client {
+        var cfg = TlsClientConfig()
+        cfg.supportedAlpnProtocols = ["h2"]
+        cfg.verifyMode = CustomCA(X509Certificate.decodeFromPem(readFile(certPath)).map({ c => c }))
+        ClientBuilder()
+            .noProxy()
+            .poolSize(1)
+            .readTimeout(3 * Duration.second)
+            .writeTimeout(3 * Duration.second)
+            .tlsConfig(cfg)
+            .build()
+    }
+
+    // Part 1: GOAWAY(NO_ERROR, lastStreamId=99 > current lastStreamId=1) must close admission on conn 1.
+    let c1 = makeClient()
+    try {
+        let fSlow1 = spawn {
+            body(c1.send(h2Request(baseHigh + "/slow-high").build()))
+        }
+        // Wait for server to receive HEADERS(1) and send GOAWAY(lastStreamId=99, NO_ERROR).
+        sleep(150 * Duration.millisecond)
+        // New request must open a fresh Connection 2 instead of sending Stream 3 on closing Connection 1.
+        check(body(c1.send(h2Request(baseHigh + "/new-after-high").build())) == "conn2-high-ok",
+            "h2-goaway-high-new-conn")
+        check(fSlow1.get(5 * Duration.second) == "conn1-high-ok", "h2-goaway-high-inbound-done")
+    } finally {
+        c1.close()
+    }
+
+    // Part 2: GOAWAY(NO_ERROR, lastStreamId=3) with in-bound Stream 3 and out-of-bound Stream 5
+    // (Stream 5 blocked on zero connection window without any WINDOW_UPDATE).
+    let c2 = makeClient()
+    try {
+        let drainBody = Array<UInt8>(65535, repeat: b'd')
+        check(body(c2.send(h2Request(baseLow + "/drain").post().body(drainBody).build())) == "drained",
+            "h2-goaway-low-drain")
+
+        let fIn3 = spawn {
+            body(c2.send(h2Request(baseLow + "/inbound-3").build()))
+        }
+        sleep(60 * Duration.millisecond)
+
+        let outStart = MonoTime.now()
+        let fOut5 = spawn {
+            var failed = false
+            var isTimeout = false
+            try {
+                let _ = body(c2.send(h2Request(baseLow + "/outbound-5").post()
+                    .body(Array<UInt8>(16384, repeat: b'o')).build()))
+            } catch (_: HttpTimeoutException) {
+                isTimeout = true
+            } catch (_: HttpException) {
+                failed = true
+            }
+            (failed && !isTimeout, MonoTime.now() - outStart)
+        }
+
+        let (outFailedFast, outElapsed) = fOut5.get(4 * Duration.second)
+        check(outFailedFast, "h2-goaway-low-out-of-bound-refused")
+        check(outElapsed < 2 * Duration.second, "h2-goaway-low-out-of-bound-fast")
+        check(fIn3.get(5 * Duration.second) == "inbound-3-ok", "h2-goaway-low-inbound-3-ok")
+        check(body(c2.send(h2Request(baseLow + "/after-low").build())) == "conn2-low-ok",
+            "h2-goaway-low-new-conn")
+    } finally {
+        c2.close()
+    }
+}
+
 func pool(client: Client, mode: String, base: String): Unit {
     let first = client.get(base + "/first")
     let started = SyncCounter(1)
@@ -538,6 +884,10 @@ main(args: Array<String>): Int64 {
         serve(args)
     } else if (mode.startsWith("cookie-")) {
         cookieCase(mode)
+    } else if (mode == "h2-client-logger-throw-no-hole") {
+        h2ClientLoggerThrowNoHole(args[1], args[2])
+    } else if (mode == "h2-client-goaway-boundary") {
+        h2ClientGoawayBoundary(args[1], args[2], args[3])
     } else {
         let base = args[1]
         let builder = ClientBuilder().noProxy().poolSize(1).readTimeout(3 * Duration.second)
@@ -672,6 +1022,8 @@ main(args: Array<String>): Int64 {
                     case "h2-peer-header-limit" => h2Limit(client, base)
                     case "h2-peer-header-limit-concurrent" => h2LimitConcurrent(client, base)
                     case "h2-peer-rst-cursor" => h2PeerRstCursor(client, base)
+                    case "h2-client-local-cancel-zero-window" => h2ClientLocalCancelZeroWindow(client, base)
+                    case "h2-client-half-close-concurrent" => h2ClientHalfCloseConcurrent(client, base)
                     case "h2-client-reconnect" =>
                         check(body(client.send(h2Request(base + "/first").build())) == "first", "h2-first-stream")
                         say("FIRST")
