@@ -193,6 +193,100 @@ class ThrowOnClientSendLogger <: Logger {
     }
 }
 
+class ThrowOnStartAndPurgeLogger <: Logger {
+    private var _level: LogLevel = LogLevel.DEBUG
+    private let startFired: AtomicInt64
+    private let purgeFired: AtomicInt64
+    private let armedStart1 = AtomicBool(true)
+    private let armedPurge1 = AtomicBool(true)
+    private let armedStart5 = AtomicBool(true)
+    private let armedPurge5 = AtomicBool(true)
+    private var closed = false
+
+    init(startFired: AtomicInt64, purgeFired: AtomicInt64) {
+        this.startFired = startFired
+        this.purgeFired = purgeFired
+    }
+
+    public mut prop level: LogLevel {
+        get() { _level }
+        set(v) { _level = v }
+    }
+
+    public func withAttrs(_: Array<Attr>): Logger {
+        this
+    }
+
+    public func log(record: LogRecord): Unit {
+        if (record.message.contains("[HttpClientEngine2#send] start new stream,id:1")) {
+            if (armedStart1.compareAndSwap(true, false)) {
+                startFired.fetchAdd(1)
+                throw Exception("injected start throw on stream 1")
+            }
+        } else if (record.message.contains("[HttpClientEngine2#purgeStream] purge stream 1.")) {
+            if (armedPurge1.compareAndSwap(true, false)) {
+                purgeFired.fetchAdd(1)
+                throw Exception("injected purge throw on stream 1")
+            }
+        } else if (record.message.contains("[HttpClientEngine2#send] start new stream,id:5")) {
+            if (armedStart5.compareAndSwap(true, false)) {
+                startFired.fetchAdd(1)
+                throw Exception("injected start throw on stream 5")
+            }
+        } else if (record.message.contains("[HttpClientEngine2#purgeStream] purge stream 5.")) {
+            if (armedPurge5.compareAndSwap(true, false)) {
+                purgeFired.fetchAdd(1)
+                throw Exception("injected purge throw on stream 5")
+            }
+        }
+    }
+
+    public func close(): Unit {
+        closed = true
+    }
+
+    public func isClosed(): Bool {
+        closed
+    }
+}
+
+class SignalOnStream5QueuedLogger <: Logger {
+    private var _level: LogLevel = LogLevel.DEBUG
+    private let queuedFired: AtomicInt64
+    private let armed = AtomicBool(true)
+    private var closed = false
+
+    init(queuedFired: AtomicInt64) {
+        this.queuedFired = queuedFired
+    }
+
+    public mut prop level: LogLevel {
+        get() { _level }
+        set(v) { _level = v }
+    }
+
+    public func withAttrs(_: Array<Attr>): Logger {
+        this
+    }
+
+    public func log(record: LogRecord): Unit {
+        if (record.message.contains("[ClientStream#writeHeaders] finish write header of stream: 5")) {
+            if (armed.compareAndSwap(true, false)) {
+                queuedFired.fetchAdd(1)
+                say("IDLE5_QUEUED")
+            }
+        }
+    }
+
+    public func close(): Unit {
+        closed = true
+    }
+
+    public func isClosed(): Bool {
+        closed
+    }
+}
+
 class TwoStepBody <: InputStream {
     private var step = 0
 
@@ -697,6 +791,136 @@ func h2ClientLocalCancelZeroWindow(client: Client, base: String): Unit {
     check(fB.get(3 * Duration.second) == "after-cancel-ok", "h2-local-cancel-stream-b-unblocked")
 }
 
+func h2ClientResponseCloseZeroWindow(client: Client, base: String): Unit {
+    // Drain connection remoteWindow to 0 (server never sends any connection WINDOW_UPDATE).
+    let drainBody = Array<UInt8>(65535, repeat: b'd')
+    check(body(client.send(h2Request(base + "/drain").post().body(drainBody).build())) == "drained",
+        "h2-resp-close-drain")
+
+    // Stream 3: POST 16384B body (fits in per-stream window 131072, parks in waitWindow on
+    // connection window == 0) with long readTimeout=10s so readTimer cannot rescue Stream 5.
+    // Server replies immediately with response HEADERS (no END_STREAM), returning resp3 while
+    // DATA(3) is still parked in waitWindow.
+    let req3 = h2Request(base + "/early-resp-close").post().body(Array<UInt8>(16384, repeat: b'r'))
+        .readTimeout(10 * Duration.second).build()
+    let resp3 = client.send(req3)
+    check(resp3.status == 200, "h2-resp-close-s3-status")
+
+    // Stream 5: HEADERS-only GET queued behind Stream 3's parked DATA(3) while window stays 0.
+    let req5 = h2Request(base + "/after-resp-close").readTimeout(1500 * Duration.millisecond).build()
+    let f5 = spawn {
+        body(client.send(req5))
+    }
+    sleep(60 * Duration.millisecond)
+
+    // Public HttpResponse.close() must cancel Stream 3, wake waitWindow, emit RST_STREAM(3),
+    // abandon DATA(3), and immediately unblock Stream 5 on the same connection.
+    resp3.close()
+    check(f5.get(3 * Duration.second) == "after-resp-close-ok", "h2-resp-close-s5-unblocked")
+}
+
+func h2ClientLoggerDoubleThrow(base: String, certPath: String): Unit {
+    let startFired = AtomicInt64(0)
+    let purgeFired = AtomicInt64(0)
+    var cfg = TlsClientConfig()
+    cfg.supportedAlpnProtocols = ["h2"]
+    cfg.verifyMode = CustomCA(X509Certificate.decodeFromPem(readFile(certPath)).map({ c => c }))
+    let client = ClientBuilder()
+        .noProxy()
+        .poolSize(1)
+        .readTimeout(3 * Duration.second)
+        .writeTimeout(3 * Duration.second)
+        .tlsConfig(cfg)
+        .logger(ThrowOnStartAndPurgeLogger(startFired, purgeFired))
+        .build()
+    try {
+        // Stream 1: logger throws on BOTH start AND purgeStream; skip marker must still be delivered.
+        var threw1 = false
+        try {
+            let _ = body(client.send(h2Request(base + "/s1-double-throw").build()))
+        } catch (_: Exception) {
+            threw1 = true
+        }
+        check(threw1, "h2-double-throw-s1")
+        check(startFired.load() == 1 && purgeFired.load() == 1, "h2-double-throw-fired-1")
+
+        // Stream 3: must succeed on the SAME connection without cursor stall or count leak.
+        check(body(client.send(h2Request(base + "/s3-ok").build())) == "ok-3", "h2-double-throw-s3-ok")
+
+        // Stream 5: logger throws on BOTH start AND purgeStream again.
+        var threw5 = false
+        try {
+            let _ = body(client.send(h2Request(base + "/s5-double-throw").build()))
+        } catch (_: Exception) {
+            threw5 = true
+        }
+        check(threw5, "h2-double-throw-s5")
+        check(startFired.load() == 2 && purgeFired.load() == 2, "h2-double-throw-fired-2")
+
+        // Stream 7: must succeed on the SAME connection.
+        check(body(client.send(h2Request(base + "/s7-ok").build())) == "ok-7", "h2-double-throw-s7-ok")
+    } finally {
+        client.close()
+    }
+}
+
+func h2ClientGoawayIdleNoOpen(base: String, certPath: String): Unit {
+    let queuedFired = AtomicInt64(0)
+    var cfg = TlsClientConfig()
+    cfg.supportedAlpnProtocols = ["h2"]
+    cfg.verifyMode = CustomCA(X509Certificate.decodeFromPem(readFile(certPath)).map({ c => c }))
+    let client = ClientBuilder()
+        .noProxy()
+        .poolSize(1)
+        .readTimeout(3 * Duration.second)
+        .writeTimeout(3 * Duration.second)
+        .tlsConfig(cfg)
+        .logger(SignalOnStream5QueuedLogger(queuedFired))
+        .build()
+    try {
+        // Stream 1: drain connection window to 0.
+        let drainBody = Array<UInt8>(65535, repeat: b'd')
+        check(body(client.send(h2Request(base + "/drain").post().body(drainBody).build())) == "drained",
+            "h2-goaway-idle-drain")
+
+        // Stream 3: opened on wire (HEADERS(3)), DATA(3) parked in waitWindow on connection window == 0.
+        // Server returns early response HEADERS(3) without END_STREAM so client.send() returns resp3
+        // while Stream 3 remains Open and DATA(3) holds the write thread in waitWindow.
+        let resp3 = client.send(h2Request(base + "/inbound-3-body").post()
+            .body(Array<UInt8>(16384, repeat: b'i')).build())
+        check(resp3.status == 200, "h2-goaway-idle-s3-status")
+        sleep(30 * Duration.millisecond)
+
+        // Stream 5: registered in streams (status=Idle) and FieldsFrame(5) queued behind DATA(3).
+        // Logger emits IDLE5_QUEUED -> server sends GOAWAY(lastStreamId=99, NO_ERROR) then WINDOW_UPDATE.
+        let s5Start = MonoTime.now()
+        let f5 = spawn {
+            var refused = false
+            var isTimeout = false
+            try {
+                let _ = body(client.send(h2Request(base + "/idle-5").build()))
+            } catch (_: HttpTimeoutException) {
+                isTimeout = true
+            } catch (e: HttpException) {
+                refused = e.message.contains("Connection closed")
+            }
+            (refused && !isTimeout, MonoTime.now() - s5Start)
+        }
+
+        let (s5Refused, s5Elapsed) = f5.get(4 * Duration.second)
+        check(queuedFired.load() == 1, "h2-goaway-idle-s5-queued-control")
+        check(s5Refused, "h2-goaway-idle-s5-refused")
+        check(s5Elapsed < 2 * Duration.second, "h2-goaway-idle-s5-fast")
+        // Already-opened in-bound Stream 3 must finish writing DATA(3) and reading its response body.
+        check(body(resp3) == "inbound-3-body-ok", "h2-goaway-idle-s3-body-ok")
+        // Follow-up request must open Connection 2 cleanly.
+        check(body(client.send(h2Request(base + "/after-idle-goaway").build())) == "conn2-idle-ok",
+            "h2-goaway-idle-conn2-ok")
+    } finally {
+        client.close()
+    }
+}
+
 func h2ClientHalfCloseConcurrent(client: Client, base: String): Unit {
     // Run 60 waves x 3 concurrent streams = 180 streams where server replies immediately with
     // END_STREAM upon seeing HEADERS while client concurrently sends DATA(END_STREAM).
@@ -886,8 +1110,12 @@ main(args: Array<String>): Int64 {
         cookieCase(mode)
     } else if (mode == "h2-client-logger-throw-no-hole") {
         h2ClientLoggerThrowNoHole(args[1], args[2])
+    } else if (mode == "h2-client-logger-double-throw") {
+        h2ClientLoggerDoubleThrow(args[1], args[2])
     } else if (mode == "h2-client-goaway-boundary") {
         h2ClientGoawayBoundary(args[1], args[2], args[3])
+    } else if (mode == "h2-client-goaway-idle-no-open") {
+        h2ClientGoawayIdleNoOpen(args[1], args[2])
     } else {
         let base = args[1]
         let builder = ClientBuilder().noProxy().poolSize(1).readTimeout(3 * Duration.second)
@@ -1023,6 +1251,7 @@ main(args: Array<String>): Int64 {
                     case "h2-peer-header-limit-concurrent" => h2LimitConcurrent(client, base)
                     case "h2-peer-rst-cursor" => h2PeerRstCursor(client, base)
                     case "h2-client-local-cancel-zero-window" => h2ClientLocalCancelZeroWindow(client, base)
+                    case "h2-client-response-close-zero-window" => h2ClientResponseCloseZeroWindow(client, base)
                     case "h2-client-half-close-concurrent" => h2ClientHalfCloseConcurrent(client, base)
                     case "h2-client-reconnect" =>
                         check(body(client.send(h2Request(base + "/first").build())) == "first", "h2-first-stream")
