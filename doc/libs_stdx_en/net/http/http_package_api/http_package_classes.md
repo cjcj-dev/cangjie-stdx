@@ -130,7 +130,7 @@ public prop maxHeaderListSize: UInt32
 
 Functionality: Gets the maximum HTTP/2 header size supported by the client. This size refers to the maximum allowed total length of all header fields in the response headers, including the length of field names (name), field values (value), and the pseudo-header overhead automatically added for each field (typically 32 bytes per field, which includes the pseudo-header information added by the HTTP/2 protocol itself). By default, this maximum length is set to UInt32.Max.
 
-This configuration only applies to the receiving direction (i.e., the response headers received by the client). The total size limit of the header list in the sending direction (i.e., the request headers and trailers sent by the client) is advertised by the server through the HTTP/2 SETTINGS_MAX_HEADER_LIST_SIZE setting, and an HttpException is thrown when the limit is exceeded.
+This configuration only applies to the receiving direction (i.e., the response headers received by the client). The server advertises the sending limit through the HTTP/2 SETTINGS_MAX_HEADER_LIST_SIZE setting. The client checks the request header block and the trailer block separately and throws an HttpException if either block exceeds the limit.
 
 Type: UInt32
 
@@ -142,7 +142,7 @@ public prop poolSize: Int64
 
 Functionality: Configures the size of the connection pool used by the HTTP/1.1 client, which also represents the maximum number of simultaneously active (in-use) connections to the same host (host:port). Pooled idle connections do not consume this limit.
 
-When concurrent requests to the same host exceed this limit, the excess requests queue up and wait for a free connection instead of throwing an exception directly. The waiting phase is not bounded by readTimeout/writeTimeout; waiting requests receive the corresponding exception when the client is closed or the connection establishment fails. The limit is accounted per host (host:port) and shared by plain and TLS connections. When the number of pooled idle connections for the host reaches poolSize, a newly returned connection is closed instead of being kept as idle.
+When concurrent requests to the same host exceed this limit, the excess requests queue up and wait for a free connection instead of throwing an exception directly. The waiting phase is not bounded by readTimeout/writeTimeout; closing the client wakes waiting requests, which fail with a client-closed error. If a connection attempt fails, that error goes to the request making the attempt. Other waiters wake and try to acquire a connection slot again. The limit is accounted per host (host:port) and shared by plain and TLS connections. When the number of pooled idle connections for the host reaches poolSize, a newly returned connection is closed instead of being kept as idle.
 
 Type: Int64
 
@@ -733,7 +733,7 @@ public func maxHeaderListSize(size: UInt32): ClientBuilder
 
 Function: Get the maximum header size supported by the client's HTTP/2. This size refers to the maximum allowed total length of all header fields in the response headers, including the length of all field names (name), field values (value), and the pseudo-header overhead automatically added for each field (typically 32 bytes per field, which includes the pseudo-header information added by the HTTP/2 protocol itself). By default, this maximum length is set to UInt32.Max.
 
-This configuration only applies to the receiving direction (i.e., the response headers received by the client). The total size limit of the header list in the sending direction (i.e., the request headers and trailers sent by the client) is advertised by the server through the HTTP/2 SETTINGS_MAX_HEADER_LIST_SIZE setting, and an HttpException is thrown when the limit is exceeded.
+This configuration only applies to the receiving direction (i.e., the response headers received by the client). The server advertises the sending limit through the HTTP/2 SETTINGS_MAX_HEADER_LIST_SIZE setting. The client checks the request header block and the trailer block separately and throws an HttpException if either block exceeds the limit.
 
 Parameters:
 
@@ -763,7 +763,7 @@ public func poolSize(size: Int64): ClientBuilder
 
 Function: Configure the size of the connection pool used by the HTTP/1.1 client, which also represents the maximum number of simultaneously active (in-use) connections to the same host (host:port). Pooled idle connections do not consume this limit.
 
-When concurrent requests to the same host exceed this limit, the excess requests queue up and wait for a free connection instead of throwing an exception directly. The waiting phase is not bounded by readTimeout/writeTimeout; waiting requests receive the corresponding exception when the client is closed or the connection establishment fails. The limit is accounted per host (host:port) and shared by plain and TLS connections. When the number of pooled idle connections for the host reaches poolSize, a newly returned connection is closed instead of being kept as idle.
+When concurrent requests to the same host exceed this limit, the excess requests queue up and wait for a free connection instead of throwing an exception directly. The waiting phase is not bounded by readTimeout/writeTimeout; closing the client wakes waiting requests, which fail with a client-closed error. If a connection attempt fails, that error goes to the request making the attempt. Other waiters wake and try to acquire a connection slot again. The limit is accounted per host (host:port) and shared by plain and TLS connections. When the number of pooled idle connections for the host reaches poolSize, a newly returned connection is closed instead of being kept as idle.
 
 Parameters:
 
@@ -1563,7 +1563,7 @@ Function: Adds key-value pairs from the [HttpHeaders](http_package_classes.md#cl
 > **Note:**
 >
 > - A request with trailers set: on HTTP/1.1 it is automatically sent with chunked transfer-coding (no manual Transfer-Encoding or Trailer header is required); on HTTP/2 it is sent as trailers HEADERS frames.
-> - Setting Content-Length explicitly together with trailers throws HttpException; the TRACE/CONNECT methods also reject trailers.
+> - In HTTP/1.1, explicitly setting Content-Length together with trailers throws HttpException. TRACE and CONNECT requests reject trailers in both HTTP/1.1 and HTTP/2.
 > - Trailer field names must not use fields forbidden by HTTP semantics (categories: message framing, routing, authentication, conditional requests, hop-by-hop, response control, payload encoding/type; the full list is TRAILER_EXCLUDE_LIST), otherwise HttpException is thrown.
 > - Redirect trailer forwarding rules: forwarded when same-origin (scheme/host/port unchanged) and the method is preserved (e.g. 307/308 body replay); not forwarded when the target is cross-origin (including an https->http downgrade) or the method is switched to GET (301/302/303, body dropped). Trailers may carry integrity metadata that belongs to the original request.
 
@@ -2751,7 +2751,7 @@ public prop maxHeaderListSize: UInt32
 
 Functionality: Gets the maximum HTTP/2 header size supported by the server. This size refers to the maximum allowed total length of all header fields in the request headers, including the length of field names, values, and the pseudo-header overhead automatically added for each field (typically 32 bytes per field, including pseudo-header information added by the HTTP/2 protocol itself). By default, this maximum length is set to 8192.
 
-The server advertises this value to clients through the HTTP/2 SETTINGS_MAX_HEADER_LIST_SIZE setting. When the total size of the request headers and trailers sent by the client exceeds this value, the client will throw an HttpException.
+The server advertises this value to clients through the HTTP/2 SETTINGS_MAX_HEADER_LIST_SIZE setting. The client checks the request header block and the trailer block separately and throws an HttpException if either block exceeds this value.
 
 Type: UInt32
 
@@ -3291,7 +3291,7 @@ public func maxHeaderListSize(size: UInt32): ServerBuilder
 
 Function: Sets the maximum HTTP/2 header size supported by the server. This size refers to the maximum allowed total length of all header fields in the request headers, including field names, values, and pseudo-header overhead (typically 32 bytes per field). Default is 8192.
 
-The server advertises this value to clients through the HTTP/2 SETTINGS_MAX_HEADER_LIST_SIZE setting. When the total size of the request headers and trailers sent by the client exceeds this value, the client will throw an HttpException.
+The server advertises this value to clients through the HTTP/2 SETTINGS_MAX_HEADER_LIST_SIZE setting. The client checks the request header block and the trailer block separately and throws an HttpException if either block exceeds this value.
 
 Parameters:
 

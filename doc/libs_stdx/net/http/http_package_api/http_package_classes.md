@@ -473,7 +473,7 @@ public prop maxHeaderListSize: UInt32
 
 功能：获取客户端支持的 HTTP/2 最大头部（Header）大小。这个大小指的是响应头部中所有头部字段（Header Field）的最大允许长度之和，其中包括所有字段名称（name）的长度、字段值（value）的长度以及每个字段自动添加的伪头开销（通常每个字段会有 32 字节的开销，这包括了 HTTP/2 协议本身为头部字段添加的伪头部信息）。默认情况下，这个最大长度被设置为 UInt32.Max。
 
-该配置仅作用于接收方向（即客户端接收的响应头部）。发送方向（即客户端发送的请求头与 trailer）的头部列表总大小上限由服务端通过 HTTP/2 设置帧 SETTINGS_MAX_HEADER_LIST_SIZE 宣告，发送超限时将抛出 HttpException。
+该配置仅作用于接收方向（即客户端接收的响应头部）。发送方向的限制由服务端通过 HTTP/2 设置帧 SETTINGS_MAX_HEADER_LIST_SIZE 宣告。发送时分别检查请求头部块与 trailer 块，任一块超限都会抛出 HttpException。
 
 类型：UInt32
 
@@ -514,7 +514,7 @@ public prop poolSize: Int64
 
 功能：配置 HTTP/1.1 客户端使用的连接池的大小，亦可表示对同一个主机（host:port）同时在用的活跃连接数的最大值，空闲连接不计入该额度。
 
-当对同一主机的并发请求超过该上限时，超出的请求将排队等待空闲连接，而不会直接抛出异常。排队等待不受 readTimeout/writeTimeout 约束；当客户端关闭，或连接建立失败时，等待中的请求会收到相应异常。该上限按主机（host:port）统计，明文与 TLS 连接共享同一额度。当该主机下已保留的空闲连接数达到 poolSize 时，新归还的连接将被直接关闭，不再保留为空闲连接。
+当对同一主机的并发请求超过该上限时，超出的请求将排队等待空闲连接，而不会直接抛出异常。排队等待不受 readTimeout/writeTimeout 约束；关闭客户端会唤醒等待中的请求，并报告客户端已关闭。建立连接失败时，发起建连的请求收到该错误，其他等待者获通知后重新争取连接额度。该上限按主机（host:port）统计，明文与 TLS 连接共享同一额度。当该主机下已保留的空闲连接数达到 poolSize 时，新归还的连接将被直接关闭，不再保留为空闲连接。
 
 类型：Int64
 
@@ -1951,7 +1951,7 @@ public func maxHeaderListSize(size: UInt32): ClientBuilder
 
 功能：获取客户端支持的 HTTP/2 最大头部（Header）大小。这个大小指的是响应头部中所有头部字段（Header Field）的最大允许长度之和，其中包括所有字段名称（name）的长度、字段值（value）的长度以及每个字段自动添加的伪头开销（通常每个字段会有 32 字节的开销，这包括了 HTTP/2 协议本身为头部字段添加的伪头部信息）。默认情况下，这个最大长度被设置为 UInt32.Max。
 
-该配置仅作用于接收方向（即客户端接收的响应头部）。发送方向（即客户端发送的请求头与 trailer）的头部列表总大小上限由服务端通过 HTTP/2 设置帧 SETTINGS_MAX_HEADER_LIST_SIZE 宣告，发送超限时将抛出 HttpException。
+该配置仅作用于接收方向（即客户端接收的响应头部）。发送方向的限制由服务端通过 HTTP/2 设置帧 SETTINGS_MAX_HEADER_LIST_SIZE 宣告。发送时分别检查请求头部块与 trailer 块，任一块超限都会抛出 HttpException。
 
 参数：
 
@@ -2012,7 +2012,7 @@ public func poolSize(size: Int64): ClientBuilder
 
 功能：配置 HTTP/1.1 客户端使用的连接池的大小，亦可表示对同一个主机（host:port）同时在用的活跃连接数的最大值，空闲连接不计入该额度。
 
-当对同一主机的并发请求超过该上限时，超出的请求将排队等待空闲连接，而不会直接抛出异常。排队等待不受 readTimeout/writeTimeout 约束；当客户端关闭，或连接建立失败时，等待中的请求会收到相应异常。该上限按主机（host:port）统计，明文与 TLS 连接共享同一额度。当该主机下已保留的空闲连接数达到 poolSize 时，新归还的连接将被直接关闭，不再保留为空闲连接。
+当对同一主机的并发请求超过该上限时，超出的请求将排队等待空闲连接，而不会直接抛出异常。排队等待不受 readTimeout/writeTimeout 约束；关闭客户端会唤醒等待中的请求，并报告客户端已关闭。建立连接失败时，发起建连的请求收到该错误，其他等待者获通知后重新争取连接额度。该上限按主机（host:port）统计，明文与 TLS 连接共享同一额度。当该主机下已保留的空闲连接数达到 poolSize 时，新归还的连接将被直接关闭，不再保留为空闲连接。
 
 参数：
 
@@ -4072,7 +4072,7 @@ public func addTrailers(trailers: HttpHeaders): HttpRequestBuilder
 > **说明：**
 >
 > - 设置了 trailers 的请求：HTTP/1.1 下将自动以 chunked 方式发送（无需手工声明 Transfer-Encoding 或 Trailer 头），HTTP/2 下以 trailers HEADERS 帧发送。
-> - 请求同时显式设置 Content-Length 与 trailers 时会抛出 HttpException；TRACE/CONNECT 方法不允许携带 trailers。
+> - 对于 HTTP/1.1，请求同时显式设置 Content-Length 与 trailers 时会抛出 HttpException。HTTP/1.1 和 HTTP/2 的 TRACE/CONNECT 方法均不允许携带 trailers。
 > - trailer 字段名不允许使用 HTTP 语义禁止的字段（类别涵盖消息分帧、路由、认证、条件请求、逐跳、响应控制、载荷编码/类型等，完整清单见 TRAILER_EXCLUDE_LIST），否则抛出 HttpException。
 > - 重定向时 trailers 的转发规则：同源（scheme/host/port 一致）且方法不变（如 307/308 重放 body）时正常转发；跨源（含 https 降级到 http）或方法改为 GET（301/302/303，body 被丢弃）时不转发（trailers 可能包含完整性元数据，属于原请求的私有信息）。
 
@@ -7304,7 +7304,7 @@ public prop maxHeaderListSize: UInt32
 
 功能：获取服务端支持的 HTTP/2 最大头部（Header）大小。这个大小指的是请求头部中所有头部字段（Header Field）的最大允许长度之和，其中包括所有字段名称（name）的长度、字段值（value）的长度以及每个字段自动添加的伪头开销（通常每个字段会有 32 字节的开销，这包括了 HTTP/2 协议本身为头部字段添加的伪头部信息）。默认情况下，这个最大长度被设置为 8192。
 
-服务端会将该值通过 HTTP/2 设置帧 SETTINGS_MAX_HEADER_LIST_SIZE 宣告给客户端，客户端发送的请求头与 trailer 的头部列表总大小超过该值时，客户端将抛出 HttpException。
+服务端会将该值通过 HTTP/2 设置帧 SETTINGS_MAX_HEADER_LIST_SIZE 宣告给客户端，客户端分别检查发送的请求头部块与 trailer 块，任一块超过该值都会抛出 HttpException。
 
 类型：UInt32
 
@@ -8844,7 +8844,7 @@ public func maxHeaderListSize(size: UInt32): ServerBuilder
 
 功能：设定服务端支持的 HTTP/2 最大头部（Header）大小。这个大小指的是请求头部中所有头部字段（Header Field）的最大允许长度之和，其中包括所有字段名称（name）的长度、字段值（value）的长度以及每个字段自动添加的伪头开销（通常每个字段会有 32 字节的开销，这包括了 HTTP/2 协议本身为头部字段添加的伪头部信息）。默认情况下，这个最大长度被设置为 8192。
 
-服务端会将该值通过 HTTP/2 设置帧 SETTINGS_MAX_HEADER_LIST_SIZE 宣告给客户端，客户端发送的请求头与 trailer 的头部列表总大小超过该值时，客户端将抛出 HttpException。
+服务端会将该值通过 HTTP/2 设置帧 SETTINGS_MAX_HEADER_LIST_SIZE 宣告给客户端，客户端分别检查发送的请求头部块与 trailer 块，任一块超过该值都会抛出 HttpException。
 
 参数：
 
