@@ -1,0 +1,422 @@
+/*
+ * Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
+ * This source file is part of the Cangjie project, licensed under Apache-2.0
+ * with Runtime Library Exception.
+ * See https://cangjie-lang.cn/pages/LICENSE for license information.
+ */
+
+import std.collection.ArrayList
+import std.env.getStdOut
+import std.fs.*
+import std.io.*
+import std.sync.SyncCounter
+import stdx.crypto.keys.GeneralPrivateKey
+import stdx.crypto.kit.*
+import stdx.crypto.x509.X509Certificate
+import stdx.encoding.url.URL
+import stdx.net.http.*
+import stdx.net.tls.*
+import stdx.net.tls.common.*
+
+func say(line: String): Unit {
+    let out = getStdOut()
+    out.write((line + "\n").toArray())
+    out.flush()
+}
+
+func check(ok: Bool, name: String): Unit {
+    if (!ok) {
+        throw Exception("ASSERT " + name)
+    }
+}
+
+func readAll(stream: InputStream): Array<UInt8> {
+    let out = ByteBuffer()
+    let buf = Array<UInt8>(4096, repeat: 0)
+    while (true) {
+        let n = stream.read(buf)
+        if (n <= 0) {
+            break
+        }
+        out.write(buf[..n])
+    }
+    return readToEnd(out)
+}
+
+func body(response: HttpResponse): String {
+    String.fromUtf8(readAll(response.body))
+}
+
+func readFile(path: String): String {
+    let f = File(path, Read)
+    try {
+        return String.fromUtf8(readToEnd(f))
+    } finally {
+        f.close()
+    }
+}
+
+func serve(args: Array<String>): Unit {
+    let builder = ServerBuilder().addr("127.0.0.1").port(0)
+    if (args[0] == "server-h2") {
+        let cert = X509Certificate.decodeFromPem(readFile(args[1]))
+        let key = GeneralPrivateKey.decodeFromPem(readFile(args[2]))
+        var cfg = TlsServerConfig(cert, key)
+        cfg.supportedAlpnProtocols = ["h2"]
+        builder.tlsConfig(cfg)
+    }
+    let server = builder.build()
+    server.afterBind({ => say("READY ${server.port}") })
+    server.distributor.register("/plain", { ctx => ctx.responseBuilder.body("ok") })
+    server.distributor.register("/bulk", { ctx =>
+        ctx.responseBuilder.body(Array<UInt8>(65535, repeat: b'a'))
+    })
+    server.distributor.register("/trailers", { ctx =>
+        let payload = String.fromUtf8(readAll(ctx.request.body))
+        let mark = ctx.request.trailers.getFirst("x-check") ?? "missing"
+        let filtered = ctx.request.trailers.getFirst("authorization") ?? "filtered"
+        ctx.responseBuilder.body(payload + "|" + mark + "|" + filtered)
+    })
+    let running = spawn { server.serve() }
+    try {
+        check(readln() == "stop", "server-stop-command")
+    } finally {
+        server.close()
+        running.get(5 * Duration.second)
+    }
+}
+
+func cookieCase(mode: String): Unit {
+    let jar = CookieJar.createDefaultCookieJar(ArrayList<String>(), true)
+    let v4 = URL.parse("http://127.0.0.1/")
+    let v6 = URL.parse("http://[::1]/")
+    let dns = URL.parse("http://sub.example.test/")
+    match (mode) {
+        case "cookie-ip-domain" =>
+            jar.storeCookies(v4, ArrayList<Cookie>([Cookie("scoped4", "fixture", domain: "127.0.0.1")]))
+            let resp4 = HttpResponseBuilder().header("set-cookie", "scoped4_hdr=fixture; Domain=127.0.0.1").build()
+            jar.storeCookies(v4, CookieJar.parseSetCookieHeader(resp4))
+            jar.storeCookies(v6, ArrayList<Cookie>([Cookie("scoped6", "fixture", domain: "example.test")]))
+            check(jar.getCookies(v4).isEmpty(), mode + "-v4")
+            check(jar.getCookies(v6).isEmpty(), mode + "-v6")
+        case "cookie-domain-control" =>
+            jar.storeCookies(v4, ArrayList<Cookie>([Cookie("host", "v4")]))
+            jar.storeCookies(v6, ArrayList<Cookie>([Cookie("host", "v6")]))
+            jar.storeCookies(dns, ArrayList<Cookie>([Cookie("dns", "scoped", domain: "example.test")]))
+            check(CookieJar.toCookieString(jar.getCookies(v4)) == "host=v4", "cookie-host-ipv4")
+            check(CookieJar.toCookieString(jar.getCookies(v6)) == "host=v6", "cookie-host-ipv6")
+            check(CookieJar.toCookieString(jar.getCookies(dns)) == "dns=scoped", "cookie-dns-domain")
+        case "cookie-max-age" =>
+            for (age in [0, -7]) {
+                jar.storeCookies(dns, ArrayList<Cookie>([Cookie("age", "old", maxAge: 600)]))
+                check(CookieJar.toCookieString(jar.getCookies(dns)) == "age=old", "cookie-positive-age")
+                let expired: Cookie
+                try {
+                    expired = Cookie("age", "new", maxAge: age)
+                } catch (e: IllegalArgumentException) {
+                    throw Exception("ASSERT cookie-max-age constructor: ${e.message}")
+                }
+                check(expired.maxAge == Some(age), "cookie-max-age-roundtrip")
+                jar.storeCookies(dns, ArrayList<Cookie>([expired]))
+                check(jar.getCookies(dns).isEmpty(), "cookie-max-age-expiry")
+            }
+            var invalidNameRejected = false
+            try {
+                let _ = Cookie("bad name", "v", maxAge: 0)
+            } catch (_: IllegalArgumentException) {
+                invalidNameRejected = true
+            }
+            check(invalidNameRejected, "cookie-invalid-name-control")
+        case "cookie-expires-control" =>
+            let resp = HttpResponseBuilder().header("set-cookie", "keep=yes; Expires=Wed, 01 Jan 2098 00:00:00 GMT")
+                .header("set-cookie", "past=no; Expires=Wed, 01 Jan 1998 00:00:00 GMT")
+                .header("set-cookie", "session=yes; Expires=not-a-date").build()
+            jar.storeCookies(dns, CookieJar.parseSetCookieHeader(resp))
+            let cookies = CookieJar.toCookieString(jar.getCookies(dns))
+            check(cookies.contains("keep=yes") && cookies.contains("session=yes") && !cookies.contains("past=no"),
+                "cookie-expires-control")
+            let remove = HttpResponseBuilder().header("set-cookie", "keep=gone; Max-Age=0").build()
+            jar.storeCookies(dns, CookieJar.parseSetCookieHeader(remove))
+            check(CookieJar.toCookieString(jar.getCookies(dns)) == "session=yes", "cookie-parsed-zero")
+        case _ => throw Exception("unknown cookie case " + mode)
+    }
+}
+
+func wsCase(client: Client, mode: String, base: String): Unit {
+    let (ws, _) = WebSocket.upgradeFromClient(client, URL.parse(base))
+    try {
+        match (mode) {
+            case "ws-read-utf8" =>
+                var rejected = false
+                try {
+                    ws.read()
+                } catch (e: WebSocketException) {
+                    rejected = e.message.contains("invalid UTF-8 in Text")
+                }
+                check(rejected, mode)
+            case "ws-read-utf8-truncated" =>
+                let first = ws.read()
+                check(first.frameType == TextWebFrame && !first.fin && first.payload == [0xe2], mode + "-first")
+                var rejected = false
+                try {
+                    ws.read()
+                } catch (e: WebSocketException) {
+                    rejected = e.message.contains("invalid UTF-8 in Text")
+                }
+                check(rejected, mode)
+            case "ws-read-sequence" =>
+                var rejected = false
+                try {
+                    ws.read()
+                } catch (e: WebSocketException) {
+                    rejected = e.message.contains("without an initial data frame")
+                }
+                check(rejected, mode)
+            case "ws-read-interleaved-data" =>
+                let first = ws.read()
+                check(first.frameType == TextWebFrame && !first.fin, mode + "-first")
+                var rejected = false
+                try {
+                    ws.read()
+                } catch (e: WebSocketException) {
+                    rejected = e.message.contains("previous fragmented message")
+                }
+                check(rejected, mode)
+            case "ws-read-close-len1" =>
+                var rejected = false
+                try {
+                    ws.read()
+                } catch (e: WebSocketException) {
+                    rejected = e.message.contains("close frame payload length")
+                }
+                check(rejected, mode)
+            case "ws-read-close-status" =>
+                var rejected = false
+                try {
+                    ws.read()
+                } catch (e: WebSocketException) {
+                    rejected = e.message.contains("invalid close status code")
+                }
+                check(rejected, mode)
+            case "ws-read-close-utf8" =>
+                var rejected = false
+                try {
+                    ws.read()
+                } catch (e: WebSocketException) {
+                    rejected = e.message.contains("close frame reason contains invalid UTF-8")
+                }
+                check(rejected, mode)
+            case "ws-read-control" =>
+                let first = ws.read()
+                let ping = ws.read()
+                let last = ws.read()
+                let binary = ws.read()
+                let close = ws.read()
+                check(first.frameType == TextWebFrame && !first.fin && first.payload == [0xe2], "ws-text-start")
+                check(ping.frameType == PingWebFrame && ping.payload == [b'p'], "ws-interleaved-ping")
+                check(last.frameType == ContinuationWebFrame && last.fin && last.payload == [0x82, 0xac],
+                    "ws-text-continuation")
+                check(binary.frameType == BinaryWebFrame && binary.payload == [0xff], "ws-binary-control")
+                check(close.frameType == CloseWebFrame && close.payload == [0x03, 0xe8], "ws-valid-close")
+            case "ws-write-utf8" =>
+                var rejected = false
+                try {
+                    ws.write(TextWebFrame, [0xff])
+                } catch (e: WebSocketException) {
+                    rejected = e.message.contains("Invalid UTF-8")
+                }
+                ws.write(BinaryWebFrame, [0xff])
+                check(rejected, mode)
+            case "ws-after-close" =>
+                ws.write(TextWebFrame, "before".toArray())
+                ws.writeCloseFrame()
+                var rejected = false
+                try {
+                    ws.write(BinaryWebFrame, [b'x'])
+                } catch (e: WebSocketException) {
+                    rejected = e.message.contains("after Close")
+                }
+                check(rejected, mode)
+            case _ => throw Exception("unknown WebSocket case " + mode)
+        }
+    } finally {
+        ws.closeConn()
+    }
+}
+
+func h2Request(url: String): HttpRequestBuilder {
+    HttpRequestBuilder().url(url).version(HTTP2_0).get()
+}
+
+func h2Limit(client: Client, base: String): Unit {
+    // Warm up so peer SETTINGS_MAX_HEADER_LIST_SIZE=384 is applied before checks.
+    check(body(client.send(h2Request(base + "/warmup").build())) == "ok", "h2-limit-warmup")
+    // Both field blocks below fit separately (<= 384) even though combined > 384.
+    check(body(client.send(h2Request(base + "/limits").post().body("x")
+        .trailer("x-check", String.fromUtf8(Array<UInt8>(240, repeat: b't'))).build())) == "ok",
+        "h2-limit-separate-blocks")
+    let large = String.fromUtf8(Array<UInt8>(385, repeat: b'a'))
+    var rejectedHead = false
+    try {
+        client.send(h2Request(base + "/head").header("x-fixture", large).build())
+    } catch (e: HttpException) {
+        rejectedHead = e.message.contains("SETTINGS_MAX_HEADER_LIST_SIZE")
+    }
+    var rejectedTrailer = false
+    try {
+        client.send(h2Request(base + "/tail").post().body("t").trailer("x-check", large).build())
+    } catch (e: HttpException) {
+        rejectedTrailer = e.message.contains("SETTINGS_MAX_HEADER_LIST_SIZE")
+    }
+    check(body(client.send(h2Request(base + "/control").build())) == "ok", "h2-limit-next-stream")
+    check(rejectedHead && rejectedTrailer, "h2-peer-header-limit")
+}
+
+func pool(client: Client, mode: String, base: String): Unit {
+    let first = client.get(base + "/first")
+    let started = SyncCounter(1)
+    let next = spawn {
+        started.dec()
+        body(client.get(base + "/second"))
+    }
+    started.waitUntilZero(timeout: 3 * Duration.second)
+    var waited = false
+    try {
+        next.get(250 * Duration.millisecond)
+    } catch (e: TimeoutException) {
+        waited = true
+    } catch (e: HttpException) {
+        throw Exception("ASSERT ${mode}: second request completed early: ${e.message}")
+    }
+    check(waited, mode)
+    if (mode == "h1-pool-wait") {
+        check(body(first) == "first", "h1-pool-first-response")
+        check(next.get(3 * Duration.second) == "second", "h1-pool-resumed")
+    } else {
+        client.close()
+        var closed = false
+        try {
+            next.get(3 * Duration.second)
+        } catch (e: HttpException) {
+            closed = e.message.contains("closed")
+        }
+        check(closed, "h1-pool-close-wakes")
+    }
+}
+
+main(args: Array<String>): Int64 {
+    let mode = args[0]
+    if (mode.startsWith("server")) {
+        serve(args)
+    } else if (mode.startsWith("cookie-")) {
+        cookieCase(mode)
+    } else {
+        let base = args[1]
+        let builder = ClientBuilder().noProxy().poolSize(1).readTimeout(3 * Duration.second)
+            .writeTimeout(3 * Duration.second)
+        if (mode.startsWith("h2-")) {
+            var cfg = TlsClientConfig()
+            cfg.supportedAlpnProtocols = ["h2"]
+            cfg.verifyMode = CustomCA(X509Certificate.decodeFromPem(readFile(args[2])).map({ c => c }))
+            builder.tlsConfig(cfg)
+        }
+        let client = builder.build()
+        try {
+            if (mode.startsWith("ws-")) {
+                wsCase(client, mode, base)
+            } else {
+                match (mode) {
+                    case "redirect-userinfo" => check(body(client.get(base + "/redirect")) == "none", mode)
+                    case "redirect-direct-control" => check(body(client.get(base + "/auth")) == "Basic Zml4dHVyZTpvbmx5", mode)
+                    case "redirect-no-location" =>
+                        try {
+                            let resp = client.get(base + "/no-location")
+                            check(resp.status == 302 && body(resp) == "original", mode)
+                        } catch (e: HttpException) {
+                            throw Exception("ASSERT ${mode}: ${e.message}")
+                        }
+                    case "redirect-normal-control" => check(body(client.get(base + "/normal")) == "ok", mode)
+                    case "redirect-multi-location-control" =>
+                        var rejected = false
+                        try {
+                            client.get(base + "/multi-location")
+                        } catch (e: HttpException) {
+                            rejected = e.message.contains("Location")
+                        }
+                        check(rejected, mode)
+                    case "h1-lf-response-control" => check(body(client.get(base + "/lf-response")) == "ok", mode)
+                    case "h1-trailers-send" =>
+                        let req = HttpRequestBuilder().url(base + "/trailers").post().body("x")
+                            .trailer("X-Check", "yes").build()
+                        check(body(client.send(req)) == "x|yes|filtered", mode)
+                    case "h1-trailers-reject" =>
+                        for (field in ["authorization", "content-length"]) {
+                            var req = HttpRequestBuilder().url(base + "/plain").post().body("x").trailer("x-check", "yes")
+                            if (field == "content-length") {
+                                req.header(field, "1")
+                            } else {
+                                req.trailer(field, "fixture")
+                            }
+                            var rejected = false
+                            try {
+                                client.send(req.build())
+                            } catch (e: HttpException) {
+                                rejected = e.message.contains(field) && e.message.contains("trailer")
+                            }
+                            check(rejected, mode + "-" + field)
+                        }
+                        var traceRejected = false
+                        try {
+                            client.send(HttpRequestBuilder().url(base + "/plain").trace().trailer("x-check", "yes").build())
+                        } catch (e: HttpException) {
+                            traceRejected = e.message.contains("TRACE") || e.message.contains("trailer")
+                        }
+                        check(traceRejected, mode + "-trace")
+                    case "h1-trailers-redirect-same" =>
+                        let req = HttpRequestBuilder().url(base + "/redir-307").post().body("x")
+                            .trailer("X-Check", "kept").build()
+                        check(body(client.send(req)) == "x|kept", mode)
+                    case "h1-trailers-redirect-get" =>
+                        let req = HttpRequestBuilder().url(base + "/redir-302").post().body("x")
+                            .trailer("X-Check", "dropped").build()
+                        check(body(client.send(req)) == "|missing", mode)
+                    case "h1-pool-wait" | "h1-pool-close" => pool(client, mode, base)
+                    case "h2-trailers-send" =>
+                        let req = h2Request(base + "/trailers").post().body("x")
+                            .trailer("X-Check", "yes").build()
+                        check(body(client.send(req)) == "x|yes|filtered", mode)
+                    case "h2-trailers-reject" =>
+                        var authRejected = false
+                        try {
+                            client.send(h2Request(base + "/plain").post().body("x")
+                                .trailer("authorization", "fixture").build())
+                        } catch (e: HttpException) {
+                            authRejected = e.message.contains("authorization") && e.message.contains("trailer")
+                        }
+                        check(authRejected, mode + "-authorization")
+                        var traceRejected = false
+                        try {
+                            client.send(h2Request(base + "/plain").trace().trailer("x-check", "yes").build())
+                        } catch (e: HttpException) {
+                            traceRejected = e.message.contains("TRACE") || e.message.contains("trailer")
+                        }
+                        check(traceRejected, mode + "-trace")
+                    case "h2-peer-header-limit" => h2Limit(client, base)
+                    case "h2-client-reconnect" =>
+                        check(body(client.send(h2Request(base + "/first").build())) == "first", "h2-first-stream")
+                        say("FIRST")
+                        check(readln() == "retry", "h2-retry-barrier")
+                        check(body(client.send(h2Request(base + "/second").build())) == "second", mode)
+                    case "h2-client-reuse-control" =>
+                        check(body(client.send(h2Request(base + "/first").build())) == "first", "h2-reuse-first")
+                        check(body(client.send(h2Request(base + "/second").build())) == "second", "h2-reuse-second")
+                    case _ => throw Exception("unknown client case " + mode)
+                }
+            }
+        } finally {
+            client.close()
+        }
+    }
+    say("PASS " + mode)
+    return 0
+}

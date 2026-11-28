@@ -1,0 +1,1003 @@
+#!/usr/bin/env python3
+"""
+Public-consumer regression harness for the 14 HTTP/WebSocket backports.
+Uses only Python 3 standard library + openssl CLI for ephemeral localhost certs.
+"""
+
+import argparse
+import base64
+import hashlib
+import os
+import select
+import socket
+import ssl
+import struct
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+
+H2_PREFACE = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"
+FRAME_DATA = 0x0
+FRAME_HEADERS = 0x1
+FRAME_RST_STREAM = 0x3
+FRAME_SETTINGS = 0x4
+FRAME_PING = 0x6
+FRAME_GOAWAY = 0x7
+FRAME_WINDOW_UPDATE = 0x8
+
+FLAG_END_STREAM = 0x1
+FLAG_ACK = 0x1
+FLAG_END_HEADERS = 0x4
+
+
+def hpack_int(val: int, prefix_bits: int) -> bytes:
+    max_first = (1 << prefix_bits) - 1
+    if val < max_first:
+        return bytes([val])
+    out = bytearray([max_first])
+    val -= max_first
+    while val >= 128:
+        out.append((val & 0x7F) | 0x80)
+        val >>= 7
+    out.append(val)
+    return bytes(out)
+
+
+def hpack_str(data: bytes) -> bytes:
+    return hpack_int(len(data), 7) + data
+
+
+def hpack_encode(headers: list[tuple[str, str]]) -> bytes:
+    out = bytearray()
+    for k, v in headers:
+        out.append(0x00)  # literal without indexing, new name
+        out.extend(hpack_str(k.encode("ascii")))
+        out.extend(hpack_str(v.encode("ascii")))
+    return bytes(out)
+
+
+def h2_frame(ftype: int, flags: int, stream_id: int, payload: bytes = b"") -> bytes:
+    n = len(payload)
+    header = bytes([(n >> 16) & 0xFF, (n >> 8) & 0xFF, n & 0xFF, ftype, flags])
+    header += struct.pack("!I", stream_id & 0x7FFFFFFF)
+    return header + payload
+
+
+def recv_exact(sock: socket.socket, n: int) -> bytes:
+    buf = bytearray()
+    while len(buf) < n:
+        chunk = sock.recv(n - len(buf))
+        if not chunk:
+            raise EOFError(f"unexpected EOF after {len(buf)}/{n} bytes")
+        buf.extend(chunk)
+    return bytes(buf)
+
+
+def recv_h2_frame(sock: socket.socket) -> tuple[int, int, int, bytes]:
+    hdr = recv_exact(sock, 9)
+    length = (hdr[0] << 16) | (hdr[1] << 8) | hdr[2]
+    ftype = hdr[3]
+    flags = hdr[4]
+    stream_id = struct.unpack("!I", hdr[5:9])[0] & 0x7FFFFFFF
+    payload = recv_exact(sock, length) if length else b""
+    return ftype, flags, stream_id, payload
+
+
+def generate_self_signed_cert(cert_dir: str) -> tuple[str, str]:
+    cert_path = os.path.join(cert_dir, "cert.pem")
+    key_path = os.path.join(cert_dir, "key.pem")
+    subprocess.run(
+        [
+            "openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes",
+            "-keyout", key_path, "-out", cert_path, "-days", "1",
+            "-subj", "/CN=127.0.0.1",
+            "-addext", "subjectAltName=IP:127.0.0.1,DNS:localhost",
+        ],
+        check=True,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    return cert_path, key_path
+
+
+def run_consumer(binary: str, args: list[str], timeout: float = 15.0) -> str:
+    proc = subprocess.run(
+        [binary, *args],
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+    )
+    if proc.returncode != 0 or f"PASS {args[0]}" not in proc.stdout:
+        raise AssertionError(
+            f"consumer {args[0]} failed (rc={proc.returncode})\n"
+            f"stdout: {proc.stdout}\nstderr: {proc.stderr}"
+        )
+    return proc.stdout
+
+
+class StdxServer:
+    def __init__(self, binary: str, mode: str, extra_args: list[str] | None = None):
+        self.binary = binary
+        self.mode = mode
+        self.extra_args = extra_args or []
+        self.proc = None
+        self.port = 0
+
+    def __enter__(self):
+        self.proc = subprocess.Popen(
+            [self.binary, self.mode, *self.extra_args],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            bufsize=1,
+        )
+        deadline = time.monotonic() + 10.0
+        while time.monotonic() < deadline:
+            r, _, _ = select.select([self.proc.stdout], [], [], 0.2)
+            if r:
+                line = self.proc.stdout.readline()
+                if not line:
+                    break
+                if line.startswith("READY "):
+                    self.port = int(line.split()[1])
+                    return self
+            if self.proc.poll() is not None:
+                break
+        self.proc.kill()
+        self.proc.wait(timeout=3)
+        stderr = self.proc.stderr.read() if self.proc.stderr else ""
+        raise RuntimeError(f"stdx {self.mode} failed to start: {stderr}")
+
+    def __exit__(self, exc_type, exc, tb):
+        if self.proc and self.proc.poll() is None:
+            try:
+                self.proc.stdin.write("stop\n")
+                self.proc.stdin.flush()
+                self.proc.wait(timeout=8)
+            except Exception:
+                self.proc.kill()
+                self.proc.wait(timeout=3)
+
+
+def read_h1_request(conn: socket.socket) -> tuple[str, str, dict[str, str], bytes, dict[str, str]]:
+    buf = bytearray()
+    while b"\r\n\r\n" not in buf:
+        chunk = conn.recv(4096)
+        if not chunk:
+            raise EOFError("empty request")
+        buf.extend(chunk)
+    head, rest = bytes(buf).split(b"\r\n\r\n", 1)
+    lines = head.decode("latin1").split("\r\n")
+    parts = lines[0].split(" ")
+    method, target = parts[0], parts[1]
+    headers: dict[str, str] = {}
+    for line in lines[1:]:
+        if ":" in line:
+            k, v = line.split(":", 1)
+            headers[k.strip().lower()] = v.strip()
+
+    body = bytearray()
+    trailers: dict[str, str] = {}
+    if "chunked" in headers.get("transfer-encoding", "").lower():
+        data = bytearray(rest)
+        while True:
+            while b"\r\n" not in data:
+                chunk = conn.recv(4096)
+                if not chunk:
+                    raise EOFError("incomplete chunk size")
+                data.extend(chunk)
+            size_line, _, tail = data.partition(b"\r\n")
+            data = bytearray(tail)
+            sz = int(size_line.split(b";", 1)[0].strip(), 16)
+            if sz == 0:
+                while b"\r\n\r\n" not in b"\r\n" + data:
+                    if data.startswith(b"\r\n"):
+                        break
+                    chunk = conn.recv(4096)
+                    if not chunk:
+                        break
+                    data.extend(chunk)
+                tr_raw = bytes(data).split(b"\r\n\r\n", 1)[0]
+                for tline in tr_raw.decode("latin1").split("\r\n"):
+                    if ":" in tline:
+                        tk, tv = tline.split(":", 1)
+                        trailers[tk.strip().lower()] = tv.strip()
+                break
+            while len(data) < sz + 2:
+                chunk = conn.recv(4096)
+                if not chunk:
+                    raise EOFError("incomplete chunk data")
+                data.extend(chunk)
+            body.extend(data[:sz])
+            del data[:sz + 2]
+    elif "content-length" in headers:
+        cl = int(headers["content-length"])
+        body.extend(rest)
+        while len(body) < cl:
+            chunk = conn.recv(cl - len(body))
+            if not chunk:
+                break
+            body.extend(chunk)
+        body = body[:cl]
+    return method, target, headers, bytes(body), trailers
+
+
+class MockH1Server:
+    def __init__(self):
+        self.sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self.sock.bind(("127.0.0.1", 0))
+        self.port = self.sock.getsockname()[1]
+        self.sock.listen(16)
+        self.stop_event = threading.Event()
+        self.thread = threading.Thread(target=self._serve, daemon=True)
+
+    def __enter__(self):
+        self.thread.start()
+        return self
+
+    def __exit__(self, *args):
+        self.stop_event.set()
+        try:
+            self.sock.close()
+        except OSError:
+            pass
+        self.thread.join(timeout=3)
+
+    def _serve(self):
+        self.sock.settimeout(0.2)
+        while not self.stop_event.is_set():
+            try:
+                conn, _ = self.sock.accept()
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+            threading.Thread(target=self._handle, args=(conn,), daemon=True).start()
+
+    def _handle(self, conn: socket.socket):
+        conn.settimeout(5.0)
+        try:
+            while not self.stop_event.is_set():
+                try:
+                    method, target, headers, body, trailers = read_h1_request(conn)
+                except (EOFError, OSError):
+                    break
+                if target == "/redirect":
+                    loc = f"http://fixture:secret@127.0.0.1:{self.port}/auth"
+                    resp = (
+                        f"HTTP/1.1 302 Found\r\nLocation: {loc}\r\n"
+                        f"Content-Length: 0\r\nConnection: close\r\n\r\n"
+                    ).encode("ascii")
+                    conn.sendall(resp)
+                    break
+                elif target == "/auth":
+                    val = headers.get("authorization", "none").encode("ascii")
+                    resp = (
+                        f"HTTP/1.1 200 OK\r\nContent-Length: {len(val)}\r\n"
+                        f"Connection: close\r\n\r\n"
+                    ).encode("ascii") + val
+                    conn.sendall(resp)
+                    break
+                elif target == "/no-location":
+                    resp = (
+                        b"HTTP/1.1 302 Found\r\nContent-Length: 8\r\n"
+                        b"Connection: close\r\n\r\noriginal"
+                    )
+                    conn.sendall(resp)
+                    break
+                elif target == "/normal":
+                    resp = (
+                        b"HTTP/1.1 302 Found\r\nLocation: /plain\r\n"
+                        b"Content-Length: 0\r\nConnection: close\r\n\r\n"
+                    )
+                    conn.sendall(resp)
+                    break
+                elif target == "/multi-location":
+                    resp = (
+                        b"HTTP/1.1 302 Found\r\nLocation: /plain\r\nLocation: /auth\r\n"
+                        b"Content-Length: 0\r\nConnection: close\r\n\r\n"
+                    )
+                    conn.sendall(resp)
+                    break
+                elif target == "/plain":
+                    resp = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
+                    conn.sendall(resp)
+                    break
+                elif target == "/lf-response":
+                    resp = b"HTTP/1.1 200 OK\nContent-Length: 2\nConnection: close\n\nok"
+                    conn.sendall(resp)
+                    break
+                elif target == "/redir-307":
+                    resp = (
+                        b"HTTP/1.1 307 Temporary Redirect\r\nLocation: /echo-trailer\r\n"
+                        b"Content-Length: 0\r\nConnection: close\r\n\r\n"
+                    )
+                    conn.sendall(resp)
+                    break
+                elif target == "/redir-302":
+                    resp = (
+                        b"HTTP/1.1 302 Found\r\nLocation: /echo-trailer\r\n"
+                        b"Content-Length: 0\r\nConnection: close\r\n\r\n"
+                    )
+                    conn.sendall(resp)
+                    break
+                elif target == "/echo-trailer":
+                    mark = trailers.get("x-check", "missing")
+                    payload = f"{body.decode('latin1')}|{mark}".encode("ascii")
+                    resp = (
+                        f"HTTP/1.1 200 OK\r\nContent-Length: {len(payload)}\r\n"
+                        f"Connection: close\r\n\r\n"
+                    ).encode("ascii") + payload
+                    conn.sendall(resp)
+                    break
+                elif target == "/first":
+                    resp = b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: keep-alive\r\n\r\nfirst"
+                    conn.sendall(resp)
+                elif target == "/second":
+                    resp = b"HTTP/1.1 200 OK\r\nContent-Length: 6\r\nConnection: keep-alive\r\n\r\nsecond"
+                    conn.sendall(resp)
+                else:
+                    conn.sendall(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                    break
+        finally:
+            try:
+                conn.close()
+            except OSError:
+                pass
+
+
+def ws_frame(opcode: int, payload: bytes, fin: bool = True) -> bytes:
+    b0 = (0x80 if fin else 0x00) | (opcode & 0x0F)
+    n = len(payload)
+    if n < 126:
+        hdr = bytes([b0, n])
+    elif n < 65536:
+        hdr = struct.pack("!BBH", b0, 126, n)
+    else:
+        hdr = struct.pack("!BBQ", b0, 127, n)
+    return hdr + payload
+
+
+def read_ws_client_frame(conn: socket.socket) -> tuple[int, bool, bytes]:
+    b0, b1 = recv_exact(conn, 2)
+    fin = bool(b0 & 0x80)
+    opcode = b0 & 0x0F
+    masked = bool(b1 & 0x80)
+    length = b1 & 0x7F
+    if length == 126:
+        length = struct.unpack("!H", recv_exact(conn, 2))[0]
+    elif length == 127:
+        length = struct.unpack("!Q", recv_exact(conn, 8))[0]
+    mask = recv_exact(conn, 4) if masked else b"\x00\x00\x00\x00"
+    raw = recv_exact(conn, length) if length else b""
+    if masked:
+        raw = bytes(raw[i] ^ mask[i % 4] for i in range(len(raw)))
+    return opcode, fin, raw
+
+
+def run_ws_case(binary: str, mode: str, send_frames: list[bytes] | None = None,
+                expect_client_frames=None) -> None:
+    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    srv.bind(("127.0.0.1", 0))
+    port = srv.getsockname()[1]
+    srv.listen(4)
+    srv.settimeout(8.0)
+
+    received: list[tuple[int, bool, bytes]] = []
+    srv_err: list[Exception] = []
+
+    def worker():
+        try:
+            conn, _ = srv.accept()
+            conn.settimeout(5.0)
+            try:
+                _, _, headers, _, _ = read_h1_request(conn)
+                key = headers["sec-websocket-key"]
+                accept = base64.b64encode(
+                    hashlib.sha1((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode("ascii")).digest()
+                ).decode("ascii")
+                conn.sendall(
+                    f"HTTP/1.1 101 Switching Protocols\r\n"
+                    f"Upgrade: websocket\r\n"
+                    f"Connection: Upgrade\r\n"
+                    f"Sec-WebSocket-Accept: {accept}\r\n\r\n".encode("ascii")
+                )
+                if send_frames:
+                    for fr in send_frames:
+                        conn.sendall(fr)
+                while True:
+                    try:
+                        received.append(read_ws_client_frame(conn))
+                    except (EOFError, OSError, socket.timeout):
+                        break
+            finally:
+                conn.close()
+        except Exception as e:
+            srv_err.append(e)
+        finally:
+            srv.close()
+
+    t = threading.Thread(target=worker, daemon=True)
+    t.start()
+    try:
+        run_consumer(binary, [mode, f"ws://127.0.0.1:{port}/ws"])
+    finally:
+        t.join(timeout=5)
+    if srv_err:
+        raise srv_err[0]
+    if expect_client_frames is not None:
+        expect_client_frames(received)
+
+
+def send_raw_h1(port: int, chunks: list[bytes]) -> bytes:
+    with socket.create_connection(("127.0.0.1", port), timeout=5.0) as s:
+        s.settimeout(5.0)
+        for i, chunk in enumerate(chunks):
+            s.sendall(chunk)
+            if i + 1 < len(chunks):
+                time.sleep(0.02)
+        out = bytearray()
+        while True:
+            try:
+                data = s.recv(4096)
+                if not data:
+                    break
+                out.extend(data)
+                if b"\r\n\r\n" in out:
+                    head, rest = bytes(out).split(b"\r\n\r\n", 1)
+                    cl = None
+                    for line in head.decode("latin1").split("\r\n")[1:]:
+                        if line.lower().startswith("content-length:"):
+                            cl = int(line.split(":", 1)[1].strip())
+                    if cl is not None and len(rest) >= cl:
+                        break
+            except socket.timeout:
+                break
+        return bytes(out)
+
+
+def make_h2_server_ctx(cert_path: str, key_path: str) -> ssl.SSLContext:
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.load_cert_chain(cert_path, key_path)
+    ctx.set_alpn_protocols(["h2"])
+    return ctx
+
+
+def make_h2_client_ctx(cert_path: str) -> ssl.SSLContext:
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    ctx.load_verify_locations(cert_path)
+    ctx.set_alpn_protocols(["h2"])
+    return ctx
+
+
+def run_h2_peer_limit(binary: str, cert_path: str, key_path: str) -> None:
+    ctx = make_h2_server_ctx(cert_path, key_path)
+    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    srv.bind(("127.0.0.1", 0))
+    port = srv.getsockname()[1]
+    srv.listen(4)
+    srv.settimeout(10.0)
+    srv_err: list[Exception] = []
+    streams_seen: list[int] = []
+
+    def worker():
+        try:
+            raw_conn, _ = srv.accept()
+            conn = ctx.wrap_socket(raw_conn, server_side=True)
+            conn.settimeout(5.0)
+            try:
+                preface = recv_exact(conn, len(H2_PREFACE))
+                assert preface == H2_PREFACE, "bad h2 preface"
+                # Advertise SETTINGS_MAX_HEADER_LIST_SIZE (0x6) = 384
+                conn.sendall(h2_frame(FRAME_SETTINGS, 0, 0, struct.pack("!HI", 0x6, 384)))
+                got_client_ack = False
+                pending_end_streams: list[int] = []
+                while True:
+                    try:
+                        ftype, flags, sid, payload = recv_h2_frame(conn)
+                    except (EOFError, OSError, ssl.SSLError, socket.timeout):
+                        break
+                    if ftype == FRAME_SETTINGS:
+                        if flags & FLAG_ACK:
+                            got_client_ack = True
+                            for psid in pending_end_streams:
+                                conn.sendall(h2_frame(FRAME_HEADERS, FLAG_END_HEADERS, psid, hpack_encode([(":status", "200")])))
+                                conn.sendall(h2_frame(FRAME_DATA, FLAG_END_STREAM, psid, b"ok"))
+                            pending_end_streams.clear()
+                        else:
+                            conn.sendall(h2_frame(FRAME_SETTINGS, FLAG_ACK, 0))
+                    elif ftype == FRAME_PING and not (flags & FLAG_ACK):
+                        conn.sendall(h2_frame(FRAME_PING, FLAG_ACK, 0, payload))
+                    elif ftype in (FRAME_HEADERS, FRAME_DATA):
+                        if flags & FLAG_END_STREAM:
+                            streams_seen.append(sid)
+                            if got_client_ack:
+                                conn.sendall(h2_frame(FRAME_HEADERS, FLAG_END_HEADERS, sid, hpack_encode([(":status", "200")])))
+                                conn.sendall(h2_frame(FRAME_DATA, FLAG_END_STREAM, sid, b"ok"))
+                            else:
+                                pending_end_streams.append(sid)
+            finally:
+                conn.close()
+        except Exception as e:
+            srv_err.append(e)
+        finally:
+            srv.close()
+
+    t = threading.Thread(target=worker, daemon=True)
+    t.start()
+    try:
+        run_consumer(binary, ["h2-peer-header-limit", f"https://127.0.0.1:{port}", cert_path])
+    finally:
+        t.join(timeout=5)
+    if srv_err:
+        raise srv_err[0]
+    # Expect exactly 3 completed streams (/warmup, /limits, /control); /head and /tail are rejected before sending
+    assert len(streams_seen) == 3, f"expected 3 completed H2 streams, got {streams_seen}"
+
+
+def run_h2_reconnect(binary: str, cert_path: str, key_path: str) -> None:
+    ctx = make_h2_server_ctx(cert_path, key_path)
+    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    srv.bind(("127.0.0.1", 0))
+    port = srv.getsockname()[1]
+    srv.listen(4)
+    srv.settimeout(10.0)
+
+    first_closed = threading.Event()
+    conns = [0]
+    srv_err: list[Exception] = []
+
+    def serve_one(resp_body: bytes, send_unsolicited_ack: bool):
+        raw_conn, _ = srv.accept()
+        conns[0] += 1
+        conn = ctx.wrap_socket(raw_conn, server_side=True)
+        conn.settimeout(5.0)
+        try:
+            assert recv_exact(conn, len(H2_PREFACE)) == H2_PREFACE
+            conn.sendall(h2_frame(FRAME_SETTINGS, 0, 0))
+            while True:
+                ftype, flags, sid, payload = recv_h2_frame(conn)
+                if ftype == FRAME_SETTINGS and not (flags & FLAG_ACK):
+                    conn.sendall(h2_frame(FRAME_SETTINGS, FLAG_ACK, 0))
+                elif ftype == FRAME_HEADERS and (flags & FLAG_END_STREAM):
+                    conn.sendall(h2_frame(FRAME_HEADERS, FLAG_END_HEADERS, sid, hpack_encode([(":status", "200")])))
+                    conn.sendall(h2_frame(FRAME_DATA, FLAG_END_STREAM, sid, resp_body))
+                    if send_unsolicited_ack:
+                        # Extra unsolicited SETTINGS ACK exercises non-blocking ACK dequeue (#09)
+                        # and causes receive loop to close the engine cleanly before connection close.
+                        conn.sendall(h2_frame(FRAME_SETTINGS, FLAG_ACK, 0))
+                    return
+        finally:
+            conn.close()
+
+    def worker():
+        try:
+            serve_one(b"first", send_unsolicited_ack=True)
+            first_closed.set()
+            serve_one(b"second", send_unsolicited_ack=False)
+        except Exception as e:
+            srv_err.append(e)
+        finally:
+            srv.close()
+
+    t = threading.Thread(target=worker, daemon=True)
+    t.start()
+    proc = subprocess.Popen(
+        [binary, "h2-client-reconnect", f"https://127.0.0.1:{port}", cert_path],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        bufsize=1,
+    )
+    try:
+        got_first = False
+        while True:
+            line = proc.stdout.readline()
+            if not line:
+                break
+            if line.strip() == "FIRST":
+                got_first = True
+                break
+        assert got_first, "did not receive FIRST from h2-client-reconnect"
+        assert first_closed.wait(timeout=5.0), "first connection did not close"
+        # Give client receive loop a brief moment to observe EOF and close engine
+        time.sleep(0.1)
+        proc.stdin.write("retry\n")
+        proc.stdin.flush()
+        out, err = proc.communicate(timeout=10)
+        if proc.returncode != 0 or "PASS h2-client-reconnect" not in out:
+            raise AssertionError(f"h2-client-reconnect failed (rc={proc.returncode}): {out} {err}")
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+        t.join(timeout=5)
+    if srv_err:
+        raise srv_err[0]
+    assert conns[0] == 2, f"expected 2 H2 connections, got {conns[0]}"
+
+
+def run_h2_reuse_control(binary: str, cert_path: str, key_path: str) -> None:
+    ctx = make_h2_server_ctx(cert_path, key_path)
+    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    srv.bind(("127.0.0.1", 0))
+    port = srv.getsockname()[1]
+    srv.listen(4)
+    srv.settimeout(10.0)
+    conns = [0]
+    srv_err: list[Exception] = []
+
+    def worker():
+        try:
+            raw_conn, _ = srv.accept()
+            conns[0] += 1
+            conn = ctx.wrap_socket(raw_conn, server_side=True)
+            conn.settimeout(5.0)
+            bodies = [b"first", b"second"]
+            idx = 0
+            try:
+                assert recv_exact(conn, len(H2_PREFACE)) == H2_PREFACE
+                conn.sendall(h2_frame(FRAME_SETTINGS, 0, 0))
+                while idx < 2:
+                    ftype, flags, sid, payload = recv_h2_frame(conn)
+                    if ftype == FRAME_SETTINGS and not (flags & FLAG_ACK):
+                        conn.sendall(h2_frame(FRAME_SETTINGS, FLAG_ACK, 0))
+                    elif ftype == FRAME_HEADERS and (flags & FLAG_END_STREAM):
+                        conn.sendall(h2_frame(FRAME_HEADERS, FLAG_END_HEADERS, sid, hpack_encode([(":status", "200")])))
+                        conn.sendall(h2_frame(FRAME_DATA, FLAG_END_STREAM, sid, bodies[idx]))
+                        idx += 1
+            finally:
+                conn.close()
+        except Exception as e:
+            srv_err.append(e)
+        finally:
+            srv.close()
+
+    t = threading.Thread(target=worker, daemon=True)
+    t.start()
+    try:
+        run_consumer(binary, ["h2-client-reuse-control", f"https://127.0.0.1:{port}", cert_path])
+    finally:
+        t.join(timeout=5)
+    if srv_err:
+        raise srv_err[0]
+    assert conns[0] == 1, f"expected 1 reused connection, got {conns[0]}"
+
+
+def h2_connect_stdx_server(port: int, cert_path: str, initial_settings: bytes = b"") -> ssl.SSLSocket:
+    ctx = make_h2_client_ctx(cert_path)
+    raw = socket.create_connection(("127.0.0.1", port), timeout=5.0)
+    conn = ctx.wrap_socket(raw, server_hostname="127.0.0.1")
+    conn.settimeout(5.0)
+    assert conn.selected_alpn_protocol() == "h2", "ALPN did not negotiate h2"
+    conn.sendall(H2_PREFACE)
+    conn.sendall(h2_frame(FRAME_SETTINGS, 0, 0, initial_settings))
+    # Drain server initial SETTINGS and ACK
+    got_server_settings = False
+    got_ack = False
+    deadline = time.monotonic() + 5.0
+    while not (got_server_settings and got_ack) and time.monotonic() < deadline:
+        ftype, flags, sid, payload = recv_h2_frame(conn)
+        if ftype == FRAME_SETTINGS:
+            if flags & FLAG_ACK:
+                got_ack = True
+            else:
+                got_server_settings = True
+                conn.sendall(h2_frame(FRAME_SETTINGS, FLAG_ACK, 0))
+    assert got_server_settings and got_ack, "H2 handshake did not complete"
+    return conn
+
+
+def test_h2_header_sync(port: int, cert_path: str) -> None:
+    conn = h2_connect_stdx_server(port, cert_path)
+    try:
+        # Stream 1: malformed pseudo-headers (missing :method), NOT END_STREAM,
+        # followed immediately by a trailing HEADERS frame (END_STREAM) so the
+        # connection read thread enters readTrailers -> headerSyncCounter.waitUntilZero().
+        bad_head = hpack_encode([
+            (":scheme", "https"),
+            (":path", "/plain"),
+            (":authority", f"127.0.0.1:{port}"),
+        ])
+        trailer = hpack_encode([("x-check", "1")])
+        conn.sendall(h2_frame(FRAME_HEADERS, FLAG_END_HEADERS, 1, bad_head))
+        conn.sendall(h2_frame(FRAME_HEADERS, FLAG_END_HEADERS | FLAG_END_STREAM, 1, trailer))
+
+        # Stream 3: valid request on the same connection; must NOT wedge.
+        good_head = hpack_encode([
+            (":method", "GET"),
+            (":scheme", "https"),
+            (":path", "/plain"),
+            (":authority", f"127.0.0.1:{port}"),
+        ])
+        conn.sendall(h2_frame(FRAME_HEADERS, FLAG_END_HEADERS | FLAG_END_STREAM, 3, good_head))
+
+        got_rst_1 = False
+        s3_body = bytearray()
+        s3_done = False
+        deadline = time.monotonic() + 5.0
+        while not s3_done and time.monotonic() < deadline:
+            ftype, flags, sid, payload = recv_h2_frame(conn)
+            if ftype == FRAME_RST_STREAM and sid == 1:
+                got_rst_1 = True
+            elif ftype == FRAME_DATA and sid == 3:
+                s3_body.extend(payload)
+                if flags & FLAG_END_STREAM:
+                    s3_done = True
+            elif ftype == FRAME_HEADERS and sid == 3 and (flags & FLAG_END_STREAM):
+                s3_done = True
+            elif ftype == FRAME_SETTINGS and not (flags & FLAG_ACK):
+                conn.sendall(h2_frame(FRAME_SETTINGS, FLAG_ACK, 0))
+        assert s3_done and bytes(s3_body) == b"ok", f"stream 3 failed: done={s3_done} body={s3_body!r} rst1={got_rst_1}"
+        assert got_rst_1, "expected RST_STREAM for malformed stream 1"
+    finally:
+        conn.close()
+
+
+def test_h2_priority_urgency(port: int, cert_path: str) -> None:
+    conn = h2_connect_stdx_server(port, cert_path)
+    try:
+        cases = [(1, "u=99"), (3, "u=-5"), (5, "u=0"), (7, "u=7")]
+        for sid, prio in cases:
+            hdrs = hpack_encode([
+                (":method", "GET"),
+                (":scheme", "https"),
+                (":path", "/plain"),
+                (":authority", f"127.0.0.1:{port}"),
+                ("priority", prio),
+            ])
+            conn.sendall(h2_frame(FRAME_HEADERS, FLAG_END_HEADERS | FLAG_END_STREAM, sid, hdrs))
+        bodies = {sid: bytearray() for sid, _ in cases}
+        done = set()
+        deadline = time.monotonic() + 5.0
+        while len(done) < len(cases) and time.monotonic() < deadline:
+            ftype, flags, sid, payload = recv_h2_frame(conn)
+            if ftype == FRAME_DATA and sid in bodies:
+                bodies[sid].extend(payload)
+                if flags & FLAG_END_STREAM:
+                    done.add(sid)
+            elif ftype == FRAME_HEADERS and sid in bodies and (flags & FLAG_END_STREAM):
+                done.add(sid)
+            elif ftype == FRAME_SETTINGS and not (flags & FLAG_ACK):
+                conn.sendall(h2_frame(FRAME_SETTINGS, FLAG_ACK, 0))
+        for sid, prio in cases:
+            assert sid in done and bytes(bodies[sid]) == b"ok", f"priority {prio} failed: done={sid in done} body={bodies[sid]!r}"
+    finally:
+        conn.close()
+
+
+def test_h2_conn_window(port: int, cert_path: str) -> None:
+    # Raise per-stream initial window to 131072 while keeping connection window at RFC default 65535.
+    conn = h2_connect_stdx_server(port, cert_path, struct.pack("!HI", 0x4, 131072))
+    try:
+        def req_headers(path: str) -> bytes:
+            return hpack_encode([
+                (":method", "GET"),
+                (":scheme", "https"),
+                (":path", path),
+                (":authority", f"127.0.0.1:{port}"),
+            ])
+
+        # Step 1: Stream 1 consumes the entire 65535-byte connection window deterministically.
+        conn.sendall(h2_frame(FRAME_HEADERS, FLAG_END_HEADERS | FLAG_END_STREAM, 1, req_headers("/bulk")))
+
+        data = {1: bytearray(), 3: bytearray(), 5: bytearray()}
+        headers_seen = set()
+        done = set()
+        sent_stream3 = False
+        sent_stream5 = False
+        sent_conn_wu = False
+
+        deadline = time.monotonic() + 8.0
+        while not ({1, 3, 5}.issubset(done)) and time.monotonic() < deadline:
+            if (1 in done) and not sent_stream3:
+                # Connection send window is now deterministically 0.
+                # Stream 3 (/bulk) will send HEADERS and queue its DATA frames behind the 0 window.
+                conn.sendall(h2_frame(FRAME_HEADERS, FLAG_END_HEADERS | FLAG_END_STREAM, 3, req_headers("/bulk")))
+                sent_stream3 = True
+            if sent_stream3 and (3 in headers_seen) and not sent_stream5:
+                # Stream 5 (/plain) HEADERS must bypass stream 3's flow-control blocked DATA.
+                conn.sendall(h2_frame(FRAME_HEADERS, FLAG_END_HEADERS | FLAG_END_STREAM, 5, req_headers("/plain")))
+                sent_stream5 = True
+            if sent_stream5 and (5 in headers_seen) and not sent_conn_wu:
+                # Release connection window for stream 3 (65535) + stream 5 (2).
+                conn.sendall(h2_frame(FRAME_WINDOW_UPDATE, 0, 0, struct.pack("!I", 65535 + 1024)))
+                sent_conn_wu = True
+
+            ftype, flags, sid, payload = recv_h2_frame(conn)
+            if ftype == FRAME_HEADERS and sid in data:
+                headers_seen.add(sid)
+                if flags & FLAG_END_STREAM:
+                    done.add(sid)
+            elif ftype == FRAME_DATA and sid in data:
+                data[sid].extend(payload)
+                if flags & FLAG_END_STREAM:
+                    done.add(sid)
+            elif ftype == FRAME_SETTINGS and not (flags & FLAG_ACK):
+                conn.sendall(h2_frame(FRAME_SETTINGS, FLAG_ACK, 0))
+            elif ftype == FRAME_RST_STREAM:
+                raise AssertionError(f"unexpected RST_STREAM on stream {sid}")
+
+        assert sent_stream3 and sent_stream5, f"did not reach blocked phase (done={done}, hdrs={headers_seen})"
+        assert 5 in headers_seen, "stream 5 HEADERS was blocked by zero connection window"
+        assert sent_conn_wu, "did not reach WINDOW_UPDATE phase"
+        assert len(data[1]) == 65535 and data[1] == b"a" * 65535, f"stream 1 bad len {len(data[1])}"
+        assert len(data[3]) == 65535 and data[3] == b"a" * 65535, f"stream 3 bad len {len(data[3])}"
+        assert bytes(data[5]) == b"ok", f"stream 5 bad body {data[5]!r}"
+    finally:
+        conn.close()
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--bin", required=True, help="Path to compiled consumer binary")
+    ap.add_argument("--only", default="", help="Comma-separated subset of test case names")
+    args = ap.parse_args()
+
+    only = {x.strip() for x in args.only.split(",") if x.strip()}
+
+    with tempfile.TemporaryDirectory(prefix="stdx-http-test-") as tmpdir:
+        cert_path, key_path = generate_self_signed_cert(tmpdir)
+
+        with MockH1Server() as mock_h1, \
+             StdxServer(args.bin, "server-h1") as stdx_h1, \
+             StdxServer(args.bin, "server-h2", [cert_path, key_path]) as stdx_h2:
+
+            h1_mock_base = f"http://127.0.0.1:{mock_h1.port}"
+            h1_auth_base = f"http://fixture:only@127.0.0.1:{mock_h1.port}"
+            h1_stdx_base = f"http://127.0.0.1:{stdx_h1.port}"
+            h2_stdx_base = f"https://127.0.0.1:{stdx_h2.port}"
+
+            cases: list[tuple[str, callable]] = [
+                # #07 & #12 Cookie
+                ("cookie-ip-domain", lambda: run_consumer(args.bin, ["cookie-ip-domain"])),
+                ("cookie-domain-control", lambda: run_consumer(args.bin, ["cookie-domain-control"])),
+                ("cookie-max-age", lambda: run_consumer(args.bin, ["cookie-max-age"])),
+                ("cookie-expires-control", lambda: run_consumer(args.bin, ["cookie-expires-control"])),
+
+                # #01 & #03 Redirect
+                ("redirect-userinfo", lambda: run_consumer(args.bin, ["redirect-userinfo", h1_mock_base])),
+                ("redirect-direct-control", lambda: run_consumer(args.bin, ["redirect-direct-control", h1_auth_base])),
+                ("redirect-no-location", lambda: run_consumer(args.bin, ["redirect-no-location", h1_mock_base])),
+                ("redirect-normal-control", lambda: run_consumer(args.bin, ["redirect-normal-control", h1_mock_base])),
+                ("redirect-multi-location-control", lambda: run_consumer(args.bin, ["redirect-multi-location-control", h1_mock_base])),
+
+                # #02 H1 CRLF strictness + LF response compatibility control
+                ("h1-crlf-control", lambda: _assert_contains(
+                    send_raw_h1(stdx_h1.port, [b"GET /plain HT", b"TP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n"]),
+                    b"HTTP/1.1 200", b"\r\n\r\nok")),
+                ("h1-lf-request-line", lambda: _assert_contains(
+                    send_raw_h1(stdx_h1.port, [b"GET /plain HTTP/1.1\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n"]),
+                    b"HTTP/1.1 400")),
+                ("h1-lf-header-line", lambda: _assert_contains(
+                    send_raw_h1(stdx_h1.port, [b"GET /plain HTTP/1.1\r\nHost: 127.0.0.1\nConnection: close\r\n\r\n"]),
+                    b"HTTP/1.1 400")),
+                ("h1-lf-chunk-size", lambda: _assert_contains(
+                    send_raw_h1(stdx_h1.port, [
+                        b"POST /trailers HTTP/1.1\r\nHost: 127.0.0.1\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
+                        b"1\nx\r\n0\r\n\r\n"
+                    ]),
+                    b"HTTP/1.1 400")),
+                ("h1-lf-chunk-trailer", lambda: _assert_contains(
+                    send_raw_h1(stdx_h1.port, [
+                        b"POST /trailers HTTP/1.1\r\nHost: 127.0.0.1\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
+                        b"1\r\nx\r\n0\r\nX-Check: yes\n\r\n"
+                    ]),
+                    b"HTTP/1.1 400")),
+                ("h1-lf-response-control", lambda: run_consumer(args.bin, ["h1-lf-response-control", h1_mock_base])),
+
+                # #05 Request trailers H1 & H2
+                ("h1-trailers-send", lambda: run_consumer(args.bin, ["h1-trailers-send", h1_stdx_base])),
+                ("h1-trailers-raw-filter", lambda: _assert_contains(
+                    send_raw_h1(stdx_h1.port, [
+                        b"POST /trailers HTTP/1.1\r\nHost: 127.0.0.1\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
+                        b"1\r\nx\r\n0\r\nX-Check: raw\r\nAuthorization: secret\r\n\r\n"
+                    ]),
+                    b"HTTP/1.1 200", b"x|raw|filtered")),
+                ("h1-trailers-reject", lambda: run_consumer(args.bin, ["h1-trailers-reject", h1_stdx_base])),
+                ("h1-trailers-redirect-same", lambda: run_consumer(args.bin, ["h1-trailers-redirect-same", h1_mock_base])),
+                ("h1-trailers-redirect-get", lambda: run_consumer(args.bin, ["h1-trailers-redirect-get", h1_mock_base])),
+                ("h2-trailers-send", lambda: run_consumer(args.bin, ["h2-trailers-send", h2_stdx_base, cert_path])),
+                ("h2-trailers-reject", lambda: run_consumer(args.bin, ["h2-trailers-reject", h2_stdx_base, cert_path])),
+
+                # #17 H1 pool wait/release/close
+                ("h1-pool-wait", lambda: run_consumer(args.bin, ["h1-pool-wait", h1_mock_base])),
+                ("h1-pool-close", lambda: run_consumer(args.bin, ["h1-pool-close", h1_mock_base])),
+
+                # #04, #10, #13 WebSocket
+                ("ws-read-utf8", lambda: run_ws_case(args.bin, "ws-read-utf8", [ws_frame(1, b"\xff", True)])),
+                ("ws-read-utf8-truncated", lambda: run_ws_case(args.bin, "ws-read-utf8-truncated", [
+                    ws_frame(1, b"\xe2", False), ws_frame(0, b"\x82", True)
+                ])),
+                ("ws-read-sequence", lambda: run_ws_case(args.bin, "ws-read-sequence", [ws_frame(0, b"x", True)])),
+                ("ws-read-interleaved-data", lambda: run_ws_case(args.bin, "ws-read-interleaved-data", [
+                    ws_frame(1, b"a", False), ws_frame(1, b"b", True)
+                ])),
+                ("ws-read-close-len1", lambda: run_ws_case(args.bin, "ws-read-close-len1", [ws_frame(8, b"\x03", True)])),
+                ("ws-read-close-status", lambda: run_ws_case(args.bin, "ws-read-close-status", [
+                    ws_frame(8, struct.pack("!H", 1005), True)
+                ])),
+                ("ws-read-close-utf8", lambda: run_ws_case(args.bin, "ws-read-close-utf8", [
+                    ws_frame(8, struct.pack("!H", 1000) + b"\xff", True)
+                ])),
+                ("ws-read-control", lambda: run_ws_case(args.bin, "ws-read-control", [
+                    ws_frame(1, b"\xe2", False),
+                    ws_frame(9, b"p", True),
+                    ws_frame(0, b"\x82\xac", True),
+                    ws_frame(2, b"\xff", True),
+                    ws_frame(8, struct.pack("!H", 1000), True),
+                ])),
+                ("ws-write-utf8", lambda: run_ws_case(
+                    args.bin, "ws-write-utf8",
+                    expect_client_frames=lambda frames: _assert_eq(
+                        [(op, fin, pay) for op, fin, pay in frames if op in (1, 2)],
+                        [(2, True, b"\xff")],
+                        "ws-write-utf8 wire frames",
+                    ),
+                )),
+                ("ws-after-close", lambda: run_ws_case(
+                    args.bin, "ws-after-close",
+                    expect_client_frames=_assert_ws_after_close,
+                )),
+
+                # #09 & #11 H2 Client
+                ("h2-peer-header-limit", lambda: run_h2_peer_limit(args.bin, cert_path, key_path)),
+                ("h2-client-reconnect", lambda: run_h2_reconnect(args.bin, cert_path, key_path)),
+                ("h2-client-reuse-control", lambda: run_h2_reuse_control(args.bin, cert_path, key_path)),
+
+                # #14 & #18 H2 Server
+                ("h2-header-sync", lambda: test_h2_header_sync(stdx_h2.port, cert_path)),
+                ("h2-priority-urgency", lambda: test_h2_priority_urgency(stdx_h2.port, cert_path)),
+                ("h2-conn-window", lambda: test_h2_conn_window(stdx_h2.port, cert_path)),
+            ]
+
+            selected = [(name, fn) for name, fn in cases if (not only or name in only)]
+            if only:
+                missing = only - {name for name, _ in selected}
+                if missing:
+                    print(f"ERROR: unknown test case(s): {sorted(missing)}", file=sys.stderr)
+                    return 2
+
+            passed = 0
+            failed = 0
+            for name, fn in selected:
+                try:
+                    fn()
+                    print(f"PASS {name}", flush=True)
+                    passed += 1
+                except Exception as e:
+                    print(f"FAIL {name}: {e}", flush=True)
+                    failed += 1
+            print(f"SUMMARY passed={passed} failed={failed} total={passed + failed}", flush=True)
+            return 0 if failed == 0 else 1
+
+
+def _assert_contains(data: bytes, *needles: bytes) -> None:
+    for needle in needles:
+        if needle not in data:
+            raise AssertionError(f"expected {needle!r} in {data!r}")
+
+
+def _assert_eq(actual, expected, label: str) -> None:
+    if actual != expected:
+        raise AssertionError(f"{label}: expected {expected!r}, got {actual!r}")
+
+
+def _assert_ws_after_close(frames: list[tuple[int, bool, bytes]]) -> None:
+    opcodes = [op for op, _, _ in frames]
+    assert 1 in opcodes and 8 in opcodes, f"expected text+close, got {frames!r}"
+    close_idx = opcodes.index(8)
+    data_after = [fr for fr in frames[close_idx + 1:] if fr[0] in (0, 1, 2)]
+    assert not data_after, f"data frame sent after Close: {data_after!r}"
+
+
+if __name__ == "__main__":
+    sys.exit(main())
