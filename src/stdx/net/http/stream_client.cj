@@ -923,9 +923,17 @@ class Http2ClientEngineConn <: StreamingSocket {
         writeBody(bytes, false)
     }
 
-    /* Enqueue RST_STREAM at MESSAGE_PRIORITY so upgraded/WebSocket closes remain FIFO after queued Close DATA. */
-    func writeWebSocketReset(): Unit {
-        outputQueue.send(RstStreamFrame(streamId, Cancel.code), MESSAGE_PRIORITY)
+    // A WebSocket may have queued its Close frame in DATA immediately before
+    // closing the transport. The reset must stay behind that DATA.
+    func closeWebSocket(): Unit {
+        if (quit.compareAndSwap(false, true)) {
+            if (!inputQueue.isClosed()) {
+                inputQueue.close()
+            }
+            if (!stream.isClosed()) {
+                outputQueue.send(RstStreamFrame(streamId, Cancel.code), MESSAGE_PRIORITY)
+            }
+        }
     }
 
     /* receive field blocks (from encoder), send frames */
@@ -1034,12 +1042,7 @@ class Http2ClientEngineConn <: StreamingSocket {
 
     public func close(): Unit {
         if (quit.compareAndSwap(false, true)) {
-            if (!inputQueue.isClosed()) {
-                inputQueue.close()
-            }
-            if (!stream.isClosed()) {
-                writeWebSocketReset()
-            }
+            stream.close(Cancel)
         }
     }
 
@@ -1137,12 +1140,9 @@ class Http2ClientBodyProvider <: InputStream & WebSocketConn & Resource {
 
     public func close(): Unit {
         if (isConnect) {
-            conn.close()
+            conn.closeWebSocket()
         } else {
-            if (conn.isClosed()) {
-                return
-            }
-            conn.stream.close(Cancel)
+            conn.close()
         }
     }
 

@@ -249,9 +249,13 @@ class HttpClientEngine2 {
     // streams.size is num of normal stream + push stream
     let streams: Map<UInt32, ClientStream> = HashMap<UInt32, ClientStream>()
     let streamsLock = Mutex()
-    // Linearizes GOAWAY closing/maxStreamId updates with initial HEADERS wire submission.
-    // Must never nest streamsLock or statusLock inside goawayOpenLock.
+    // Protect only the admission decision. Encoding and transport I/O must
+    // stay outside this lock so GOAWAY cannot interrupt receive progress.
     private let goawayOpenLock = Mutex()
+    private let headerSettingsLock = Mutex()
+    private var pendingTableSize: ?(Int64, Int64) = None
+    private var sendHeaderLimit: Int64 = -1
+    private var sendFrameSize: Int64 = Int64(MIN_FRAME_SIZE)
 
     let encoder: Encoder
     let decoder: Decoder
@@ -537,56 +541,41 @@ class HttpClientEngine2 {
                     list.add(frame)
                     return false
                 }
-                if (!stream.hasOpenedOnWire()) {
-                    if (!stream.prepareFieldsWrite(frame)) {
-                        purgeStream(stream.streamId)
-                        stream.writeTimer.cancel()
-                        stream.readTimer.cancel()
-                        stream.closeConn()
-                        return false
-                    }
-                    let (submitted, refused) = synchronized(goawayOpenLock) {
-                        if (closing.load() || isStreamRefused(stream.streamId)) {
-                            (false, true)
-                        } else if (quit.load() || stream.isCancelled()) {
-                            (false, false)
-                        } else {
-                            fieldsWriter.streamId = frame.streamId
-                            fieldsWriter.streamEnd = frame.streamEnd
-                            frame.writeTo(fieldsWriter, encoder)
-                            stream.markOpenedOnWire()
-                            (true, false)
-                        }
-                    }
-                    if (!submitted) {
-                        if (refused) {
+                if (!stream.prepareFieldsWrite(frame)) {
+                    discardUnsentHeaders(stream)
+                    return false
+                }
+                applySendHeaderSettings()
+                fieldsWriter.streamId = frame.streamId
+                fieldsWriter.streamEnd = frame.streamEnd
+                if (stream.hasOpenedOnWire()) {
+                    frame.writeTo(fieldsWriter, encoder)
+                } else {
+                    // Encoding can call the logger and can span multiple frames.
+                    // Reserve the opening exactly once, at the first HEADERS
+                    // flush boundary, after encoding the first fragment.
+                    fieldsWriter.beforeFirstFlush = Some({ => commitInitialHeaders(stream) })
+                    try {
+                        encoder.encodeInitialTo(frame.fields, fieldsWriter)
+                    } catch (_: UncommittedClientHeaders) {
+                        if (closing.load()) {
                             stream.markRefusedByGoaway()
                         } else {
                             _ = stream.markClosed()
                         }
-                        purgeStream(stream.streamId)
-                        stream.writeTimer.cancel()
-                        stream.readTimer.cancel()
-                        stream.closeConn()
+                        discardUnsentHeaders(stream)
                         return false
+                    } finally {
+                        fieldsWriter.beforeFirstFlush = None
                     }
-                } else {
-                    if (!stream.prepareFieldsWrite(frame)) {
-                        purgeStream(stream.streamId)
-                        stream.writeTimer.cancel()
-                        stream.readTimer.cancel()
-                        stream.closeConn()
-                        return false
-                    }
-                    fieldsWriter.streamId = frame.streamId
-                    fieldsWriter.streamEnd = frame.streamEnd
-                    frame.writeTo(fieldsWriter, encoder)
                 }
             case frame: WindowUpdateFrame => frame.writeTo(conn.bufferedWriter)
             case frame: RstStreamFrame =>
                 cacheMap.remove(frame.streamId)
                 let prevStatus = stream.closeOnRstWrite()
-                if (prevStatus != Idle && prevStatus != Closed && stream.hasOpenedOnWire()) {
+                // Promised streams are known to the peer before any local HEADERS.
+                if (prevStatus != Idle && prevStatus != Closed &&
+                    (isPushStream(frame.streamId) || stream.hasOpenedOnWire())) {
                     frame.writeTo(conn.bufferedWriter)
                 }
             case frame: DataFrame =>
@@ -611,6 +600,56 @@ class HttpClientEngine2 {
             case _ => throw HttpException("Frame '${frame}' should not appear in this context.")
         }
         return true
+    }
+
+    private func discardUnsentHeaders(stream: ClientStream): Unit {
+        purgeStream(stream.streamId)
+        stream.writeTimer.cancel()
+        stream.readTimer.cancel()
+        stream.closeConn()
+    }
+
+    private func commitInitialHeaders(stream: ClientStream): Unit {
+        synchronized(goawayOpenLock) {
+            if (closing.load() || quit.load() || stream.isCancelled()) {
+                throw UncommittedClientHeaders()
+            }
+            stream.markOpenedOnWire()
+        }
+    }
+
+    private func closeStreamAdmissions(lastId!: UInt32 = MAX_STREAM_ID, stop!: Bool = false): UInt32 {
+        synchronized(goawayOpenLock) {
+            closing.store(true)
+            if (stop) {
+                quit.store(true)
+            }
+            let effectiveMaxId = min(lastId, maxStreamId.load())
+            maxStreamId.store(effectiveMaxId)
+            effectiveMaxId
+        }
+    }
+
+    // The read loop publishes settings; only the writer mutates its HPACK
+    // table and FieldsWriter. A tentative block can then roll back without
+    // overwriting a table update received while it was being encoded.
+    private func applySendHeaderSettings(): Unit {
+        let (tableSize, headerLimit, frameSize) = synchronized(headerSettingsLock) {
+            let snapshot = (pendingTableSize, sendHeaderLimit, sendFrameSize)
+            pendingTableSize = None
+            snapshot
+        }
+        if (let Some((minimum, latest)) <- tableSize) {
+            encoder.receiveSettingsHeaderTableSize(minimum)
+            if (latest != minimum) {
+                encoder.receiveSettingsHeaderTableSize(latest)
+            }
+        }
+        encoder.maxHeaderListSize = headerLimit
+        if (fieldsWriter.blockSize != frameSize) {
+            fieldsWriter.buffer = Array<Byte>(frameSize, repeat: 0)
+            fieldsWriter.blockSize = frameSize
+        }
     }
 
     func activeStreamsSize(): Int64 {
@@ -923,8 +962,7 @@ class HttpClientEngine2 {
             httpLogTrace(logger, "[HttpClientEngine2#shutdown] Shutdown.")
         } catch (_: Exception) {
         }
-        quit.store(true)
-        closing.store(true)
+        _ = closeStreamAdmissions(stop: true)
         // close queue in case queue block at receive
         settingsWaitingQueue.close()
         pingWaitingqueue.close()
@@ -1025,13 +1063,13 @@ class HttpClientEngine2 {
     /***************************** global frame ********************************/
 
     private func sendGoaway(lastStreamId: UInt32, errCode: H2Error, debugMsg!: ?String = None) {
+        _ = closeStreamAdmissions()
         try {
             if (logger.enabled(LogLevel.TRACE)) {
                 httpLogTrace(logger, "[HttpClientEngine2#sendGoaway] prepare to send goaway frame, lastStreamId=${lastStreamId}, errCode=${errCode.code}.")
             }
         } catch (_: Exception) {
         }
-        closing.store(true)
         let goaway: GoawayFrame
         match (debugMsg) {
             case Some(v) => goaway = GoawayFrame(lastStreamId, errCode.code, data: v.toArray())
@@ -1042,6 +1080,7 @@ class HttpClientEngine2 {
 
     private func onGoawayRead(frame: GoawayFrame): Unit {
         let code = frame.errorCode
+        let effectiveMaxId = closeStreamAdmissions(lastId: frame.lastStreamId)
         try {
             httpLogDebug(logger,
                 "[HttpClientEngine2#onGoawayRead] HTTP/2 client received goaway, error code:${code}, debug msg:${sanitizeForLog(frame.debugData)}"
@@ -1049,19 +1088,8 @@ class HttpClientEngine2 {
         } catch (_: Exception) {
         }
         if (code != NoError.code) {
-            closing.store(true)
             shutdown()
             return
-        }
-        let effectiveMaxId: UInt32
-        synchronized(goawayOpenLock) {
-            // RFC 9113 §6.8: linearize GOAWAY closing/maxStreamId update with initial HEADERS
-            // wire submission so no stream can first submit HEADERS after GOAWAY is processed.
-            closing.store(true)
-            if (frame.lastStreamId < maxStreamId.load()) {
-                maxStreamId.store(frame.lastStreamId)
-            }
-            effectiveMaxId = maxStreamId.load()
         }
         let snapshot = ArrayList<ClientStream>()
         synchronized(streamsLock) {
@@ -1164,17 +1192,9 @@ class HttpClientEngine2 {
             return
         }
         // non ack
-        sendSettings(true)
         var seenServerMaxStreamsSetting = false
         for ((k, v) in frame.settings) {
             validSetting(k, v)
-            if (k == SettingsHeaderTableSize.code) {
-                // receive SETTINGS_HEADER_TABLE_SIZE by peer Decoder
-                encoder.receiveSettingsHeaderTableSize(Int64(v))
-            }
-            if (k == SettingsMaxHeaderListSize.code) {
-                encoder.maxHeaderListSize = Int64(v)
-            }
             if (k == SettingsInitialWindowSize.code) {
                 setActiveStreamWindow(v)
             }
@@ -1188,13 +1208,21 @@ class HttpClientEngine2 {
             remoteSettings.add(SettingsMaxConcurrentStreams.code, DEFAULT_MAX_CONCURRENT_STREAMS)
         }
 
-        // set fieldsWriter buffer
-        // ensure send first request after receiving first settings frame
-        let fieldsBlockSize = Int64(remoteSettings[SettingsMaxFrameSize.code])
-        if (fieldsWriter.blockSize != fieldsBlockSize) {
-            fieldsWriter.buffer = Array<Byte>(fieldsBlockSize, repeat: 0)
-            fieldsWriter.blockSize = fieldsBlockSize
+        synchronized(headerSettingsLock) {
+            if (let Some(size) <- frame.settings.get(SettingsHeaderTableSize.code)) {
+                let latest = Int64(size)
+                let minimum = match (pendingTableSize) {
+                    case Some((previous, _)) => min(previous, latest)
+                    case None => latest
+                }
+                pendingTableSize = Some((minimum, latest))
+            }
+            if (let Some(limit) <- frame.settings.get(SettingsMaxHeaderListSize.code)) {
+                sendHeaderLimit = Int64(limit)
+            }
+            sendFrameSize = Int64(remoteSettings[SettingsMaxFrameSize.code])
         }
+        sendSettings(true)
     }
 
     private func sendSettings(ack: Bool, settings!: ?Map<UInt16, UInt32> = None): Unit {

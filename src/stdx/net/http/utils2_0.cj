@@ -490,6 +490,7 @@ class FieldsWriter {
     var streamId: UInt32 = 0
     var streamEnd = false
     var pushId: UInt32 = 0
+    var beforeFirstFlush: ?(() -> Unit) = None
 
     FieldsWriter(let conn: BufferedWriter) {
         buffer = Array<Byte>(blockSize, repeat: 0)
@@ -541,6 +542,15 @@ class FieldsWriter {
 
     func flush(headerEnd: Bool): Unit {
         if (firstFrame) {
+            if (let Some(commit) <- beforeFirstFlush) {
+                beforeFirstFlush = None
+                try {
+                    commit()
+                } catch (e: UncommittedClientHeaders) {
+                    bufferIdx = 0
+                    throw e
+                }
+            }
             if (pushId == 0) { // header
                 var flag: UInt8 = 0
                 if (streamEnd) {

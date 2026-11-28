@@ -128,6 +128,25 @@ class HeaderTable {
      */
     HeaderTable(let name: String, var _logger: Logger) {}
 
+    // First client HEADERS can be refused while encoding. Preserve the
+    // shared compression context until that field block is admitted.
+    func copyForEncoding(): HeaderTable {
+        let copy = HeaderTable(name, _logger)
+        copy.maxSize = maxSize
+        copy.size = size
+        copy.evictedSize = evictedSize
+        copy.evictedCnt = evictedCnt
+        for (i in 0..dynamicTable.size) {
+            copy.dynamicTable.enqueue(dynamicTable.latest(dynamicTable.size - 1 - i).getOrThrow())
+        }
+        for ((key, entries) in dynamicTableMap) {
+            let values = HashMap<String, Int64>()
+            values.add(all: entries)
+            copy.dynamicTableMap.add(key, values)
+        }
+        return copy
+    }
+
     /**
      * Logger
      */

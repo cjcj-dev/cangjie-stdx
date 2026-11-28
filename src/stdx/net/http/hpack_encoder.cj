@@ -21,8 +21,11 @@ import stdx.log.*
  * HPACK Encoder
  * A encoder encode HTTP header list to HPACK-encoded data frame.
  */
+// The first client HEADERS did not reach the transport submission point.
+class UncommittedClientHeaders <: Exception {}
+
 class Encoder {
-    private let headerTable: HeaderTable
+    private var headerTable: HeaderTable
     /**
      * The value of Server.headerTableSize.
      * The value will be used when receiving the SETTINGS_HEADER_TABLE_SIZE from peer.
@@ -45,7 +48,7 @@ class Encoder {
     /**
      * New size should be encoded at the begining of the first HeaderBlock.
      */
-    private var headerTableSizeChanged = false
+    private var pendingMinimumSize: ?Int64 = None
 
     let name: String
     var _logger: Logger
@@ -81,6 +84,18 @@ class Encoder {
      *
      * @throws HpackException, if encoded size greater than SettingsMaxHeaderListSize .
      */
+    func encodeInitialTo(headerList: Iterable<(String, String)>, writer: FieldsWriter): Unit {
+        let savedTable = headerTable.copyForEncoding()
+        let savedMinimum = pendingMinimumSize
+        try {
+            encodeTo(headerList, writer)
+        } catch (e: UncommittedClientHeaders) {
+            headerTable = savedTable
+            pendingMinimumSize = savedMinimum
+            throw e
+        }
+    }
+
     func encodeTo(headerList: Iterable<(String, String)>, writer: FieldsWriter): Unit {
         // cjlint-ignore -start !G.OTH.03
         /*
@@ -95,9 +110,13 @@ class Encoder {
          *  +---+---------------------------+
          */
         // cjlint-ignore -end
-        if (headerTableSizeChanged) {
-            encodeIntTo(headerTable.headerTableSize, "001", writer) // set headerTableSize
-            headerTableSizeChanged = false
+        if (let Some(minimum) <- pendingMinimumSize) {
+            let current = headerTable.headerTableSize
+            if (minimum < current) {
+                encodeIntTo(minimum, "001", writer)
+            }
+            encodeIntTo(current, "001", writer)
+            pendingMinimumSize = None
         }
 
         var totalHeaderListSize: Int64 = 0 // headerSize = name.size + value.size + 32
@@ -263,7 +282,7 @@ class Encoder {
         let newMaxSize = min(settings, this.headerTableSizeLimit)
 
         headerTable.headerTableSize = newMaxSize
-        headerTableSizeChanged = true
+        pendingMinimumSize = min(pendingMinimumSize ?? newMaxSize, newMaxSize)
     }
 
     func setSensitive(headerField: HeaderField) {
