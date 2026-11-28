@@ -534,13 +534,12 @@ class HttpClientEngine2 {
                     list.add(frame)
                     return false
                 }
-                try {
-                    stream.preProcess(frame)
-                } catch (e: HttpConnectionException) {
-                    if (stream.getStatus() == Closed) {
-                        return false
-                    }
-                    throw e
+                if (!stream.prepareFieldsWrite(frame)) {
+                    purgeStream(stream.streamId)
+                    stream.writeTimer.cancel()
+                    stream.readTimer.cancel()
+                    stream.closeConn()
+                    return false
                 }
                 fieldsWriter.streamId = frame.streamId
                 fieldsWriter.streamEnd = frame.streamEnd
@@ -588,7 +587,7 @@ class HttpClientEngine2 {
         }
     }
 
-    private func isStreamRefused(streamId: UInt32): Bool {
+    func isStreamRefused(streamId: UInt32): Bool {
         !isPushStream(streamId) && streamId > maxStreamId.load()
     }
 
@@ -891,16 +890,16 @@ class HttpClientEngine2 {
         let activeStreams = ArrayList<ClientStream>()
         synchronized(streamsLock) {
             for ((_, stream) in streams) {
-                if (stream.markClosed()) {
-                    activeStreams.add(stream)
-                }
+                activeStreams.add(stream)
             }
             streams.clear()
         }
         for (stream in activeStreams) {
-            stream.closeConn()
-            stream.writeTimer.cancel()
-            stream.readTimer.cancel()
+            if (stream.markClosed()) {
+                stream.closeConn()
+                stream.writeTimer.cancel()
+                stream.readTimer.cancel()
+            }
         }
         notifyRemoteWindow()
     }
@@ -919,7 +918,11 @@ class HttpClientEngine2 {
                 activeClientStreamNum.fetchSub(1)
             }
             if (logger.enabled(LogLevel.DEBUG)) {
-                httpLogDebug(logger, "[HttpClientEngine2#purgeStream] purge stream ${id}.")
+                try {
+                    httpLogDebug(logger, "[HttpClientEngine2#purgeStream] purge stream ${id}.")
+                } catch (_: Exception) {
+                    // Best-effort cleanup logging must not abort stream teardown or skip-marker delivery.
+                }
             }
         }
     }
@@ -1000,33 +1003,40 @@ class HttpClientEngine2 {
             shutdown()
             return
         }
-        let refusedStreams = ArrayList<ClientStream>()
-        let shouldShutdown = synchronized(streamsLock) {
+        let snapshot = ArrayList<ClientStream>()
+        let effectiveMaxId: UInt32
+        synchronized(streamsLock) {
             // RFC 9113 §6.8: once GOAWAY is received, stop admitting any new streams
             // on this connection regardless of whether lastStreamId exceeds lastStreamId.load().
             closing.store(true)
             if (frame.lastStreamId < maxStreamId.load()) {
                 maxStreamId.store(frame.lastStreamId)
             }
-            for ((id, stream) in streams) {
-                if (!isPushStream(id) && id > frame.lastStreamId) {
-                    refusedStreams.add(stream)
-                }
+            effectiveMaxId = maxStreamId.load()
+            for ((_, stream) in streams) {
+                snapshot.add(stream)
             }
-            for (stream in refusedStreams) {
-                if (streams.remove(stream.streamId).isSome()) {
-                    activeClientStreamNum.fetchSub(1)
-                }
+        }
+        let refusedStreams = ArrayList<ClientStream>()
+        for (stream in snapshot) {
+            if (isPushStream(stream.streamId)) {
+                continue
+            }
+            if (stream.streamId > effectiveMaxId) {
                 stream.markRefusedByGoaway()
+                purgeStream(stream.streamId)
+                refusedStreams.add(stream)
+            } else if (stream.tryRefuseIdleByGoaway() || stream.isRefusedByGoaway()) {
+                purgeStream(stream.streamId)
+                refusedStreams.add(stream)
             }
-            streams.isEmpty()
         }
         for (stream in refusedStreams) {
             stream.writeTimer.cancel()
             stream.readTimer.cancel()
             stream.closeConn()
         }
-        if (shouldShutdown) {
+        if (activeStreamsSize() == 0) {
             shutdown()
             return
         }

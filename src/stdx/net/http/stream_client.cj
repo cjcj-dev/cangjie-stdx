@@ -24,6 +24,7 @@ class ClientStream {
     private var status: Status = Idle
     private let statusLock = Mutex()
     private let cancelled: AtomicBool = AtomicBool(false)
+    private let refusedByGoaway: AtomicBool = AtomicBool(false)
     // queues
     // outputQueue for request, inputQueue for response
     let inputQueue: ClosableBlockingQueue<Frame> = ClosableBlockingQueue<Frame>(Int64.Max)
@@ -79,6 +80,10 @@ class ClientStream {
         cancelled.load()
     }
 
+    func isRefusedByGoaway(): Bool {
+        refusedByGoaway.load()
+    }
+
     func isClosed(): Bool {
         cancelled.load() || getStatus() == Closed
     }
@@ -94,9 +99,22 @@ class ClientStream {
     }
 
     func markRefusedByGoaway(): Unit {
+        refusedByGoaway.store(true)
         cancelled.store(true)
         synchronized(statusLock) {
             status = Closed
+        }
+    }
+
+    func tryRefuseIdleByGoaway(): Bool {
+        synchronized(statusLock) {
+            if (status != Idle) {
+                return false
+            }
+            status = Closed
+            cancelled.store(true)
+            refusedByGoaway.store(true)
+            return true
         }
     }
 
@@ -104,6 +122,9 @@ class ClientStream {
     /* this func should be called only once in a stream */
     func send(req: HttpRequest): Unit {
         if (isClosed()) {
+            if (refusedByGoaway.load()) {
+                throw HttpException("Connection closed.")
+            }
             throw HttpException("Stream '${streamId}' is closed.")
         }
         request = req
@@ -440,7 +461,13 @@ class ClientStream {
     /* headers, response status, hasBody */
     private func decodeResponseHeader(): (HttpHeaders, UInt16, Bool) {
         httpLogDebug(logger, "[ClientStream#decodeResponseHeader] start decode headers")
-        let frame = match (inputQueue.dequeue().getOrThrow({=> HttpException("Stream closed.")}) as FieldsFrame) {
+        let frame = match (inputQueue.dequeue().getOrThrow({
+            => if (refusedByGoaway.load()) {
+                HttpException("Connection closed.")
+            } else {
+                HttpException("Stream closed.")
+            }
+        }) as FieldsFrame) {
             case Some(v) => v
             case None => throw HttpException("Response header not found.")
         }
@@ -521,35 +548,57 @@ class ClientStream {
         }
     }
 
-    private func onFieldsWrite(frame: FieldsFrame): Unit {
-        let shouldPurge = synchronized(statusLock) {
+    func prepareFieldsWrite(frame: FieldsFrame): Bool {
+        let (allowWrite, shouldPurge) = synchronized(statusLock) {
             match (status) {
                 case Idle =>
-                    if (frame.streamEnd) {
-                        status = HalfClosedLocal
+                    if (engine.closing.load() || engine.isStreamRefused(streamId)) {
+                        status = Closed
+                        cancelled.store(true)
+                        refusedByGoaway.store(true)
+                        (false, false)
                     } else {
-                        status = Open
+                        if (frame.streamEnd) {
+                            status = HalfClosedLocal
+                        } else {
+                            status = Open
+                        }
+                        (true, false)
                     }
-                    false
                 case Open =>
-                    if (request?.trailers.isEmpty() ?? false) {
-                        throw HttpConnectionException(ProtocolError, "Sent headers in 'Open' state: request has no trailer.")
+                    if (engine.isStreamRefused(streamId)) {
+                        status = Closed
+                        cancelled.store(true)
+                        refusedByGoaway.store(true)
+                        (false, false)
+                    } else {
+                        if (request?.trailers.isEmpty() ?? false) {
+                            throw HttpConnectionException(ProtocolError, "Sent headers in 'Open' state: request has no trailer.")
+                        }
+                        if (!frame.streamEnd) {
+                            throw HttpConnectionException(ProtocolError, "Trailer must have streamEnd flag.")
+                        }
+                        status = HalfClosedLocal
+                        (true, false)
                     }
-                    if (!frame.streamEnd) {
-                        throw HttpConnectionException(ProtocolError, "Trailer must have streamEnd flag.")
-                    }
-                    status = HalfClosedLocal
-                    false
                 case HalfClosedRemote =>
-                    if (request?.trailers.isEmpty() ?? false) {
-                        throw HttpConnectionException(ProtocolError,
-                            "Sent headers in 'HalfClosedRemote' state: request has no trailer.")
+                    if (engine.isStreamRefused(streamId)) {
+                        status = Closed
+                        cancelled.store(true)
+                        refusedByGoaway.store(true)
+                        (false, false)
+                    } else {
+                        if (request?.trailers.isEmpty() ?? false) {
+                            throw HttpConnectionException(ProtocolError,
+                                "Sent headers in 'HalfClosedRemote' state: request has no trailer.")
+                        }
+                        if (!frame.streamEnd) {
+                            throw HttpConnectionException(ProtocolError, "Trailer must have streamEnd flag.")
+                        }
+                        status = Closed
+                        (true, true)
                     }
-                    if (!frame.streamEnd) {
-                        throw HttpConnectionException(ProtocolError, "Trailer must have streamEnd flag.")
-                    }
-                    status = Closed
-                    true
+                case Closed => (false, false)
                 case _ => throw HttpConnectionException(ProtocolError,
                     "Headers frame can only be sent in 'Idle', 'Open', or 'HalfClosedRemote' states.")
             }
@@ -557,6 +606,11 @@ class ClientStream {
         if (shouldPurge) {
             engine.purgeStream(streamId)
         }
+        return allowWrite
+    }
+
+    private func onFieldsWrite(frame: FieldsFrame): Unit {
+        _ = prepareFieldsWrite(frame)
     }
 
     /* write reset come from stream.close, only happen in user thread */
@@ -737,35 +791,42 @@ class ClientStream {
     /**************************************** closing  ****************************************/
     func close(code: H2Error) {
         let firstCancel = cancelled.compareAndSwap(false, true)
-        if (firstCancel) {
-            let closedFromIdle = synchronized(statusLock) {
-                if (status == Idle) {
-                    status = Closed
-                    true
-                } else {
-                    false
+        try {
+            if (firstCancel) {
+                let closedFromIdle = synchronized(statusLock) {
+                    if (status == Idle) {
+                        status = Closed
+                        true
+                    } else {
+                        false
+                    }
+                }
+                if (closedFromIdle) {
+                    writeTimer.cancel()
+                    readTimer.cancel()
+                    try {
+                        engine.purgeStream(streamId)
+                    } finally {
+                        // Enqueue RstStreamFrame as a local skip marker so the write thread advances
+                        // lastSendId across this never-opened stream without sending RST on wire,
+                        // even if a custom logger throws during purgeStream.
+                        outputQueue.send(RstStreamFrame(streamId, code.code), CONTROL_PRIORITY)
+                    }
+                } else if (getStatus() != Closed) {
+                    outputQueue.send(RstStreamFrame(streamId, code.code), CONTROL_PRIORITY)
                 }
             }
-            if (closedFromIdle) {
-                writeTimer.cancel()
-                readTimer.cancel()
-                engine.purgeStream(streamId)
-                // Enqueue RstStreamFrame as a local skip marker so the write thread advances
-                // lastSendId across this never-opened stream without sending RST on wire.
-                outputQueue.send(RstStreamFrame(streamId, code.code), CONTROL_PRIORITY)
-            } else if (getStatus() != Closed) {
-                outputQueue.send(RstStreamFrame(streamId, code.code), CONTROL_PRIORITY)
-            }
+        } finally {
+            closeConn()
+            engine.notifyRemoteWindow()
         }
-        closeConn()
-        engine.notifyRemoteWindow()
     }
 
     func closeConn() {
         if (!inputQueue.isClosed()) {
             inputQueue.close()
         }
-        engineConn?.close()
+        engineConn?.closeInternal()
         notifyContinue()
         synchronized(remoteWindowMonitor) {
             remoteWindowMonitor.notifyAll()
@@ -861,19 +922,20 @@ class Http2ClientEngineConn <: StreamingSocket {
         writeBody(bytes, false)
     }
 
-    /* for websocket close*/
-    func writeWebSocketReset(): Unit {
-        outputQueue.send(RstStreamFrame(streamId, Cancel.code), MESSAGE_PRIORITY)
-    }
-
     /* receive field blocks (from encoder), send frames */
     func writeHeaders(fieldBlock: FieldsList, streamEnd!: Bool = false): Unit {
         if (quit.load() || stream.isClosed()) {
+            if (stream.isRefusedByGoaway()) {
+                throw HttpException("Connection closed.")
+            }
             return
         }
         checkHeaderListSize(fieldBlock)
         let fieldsFrame = FieldsFrame(streamId, fieldBlock, last: streamEnd)
         if (!outputQueue.send(fieldsFrame, MESSAGE_PRIORITY)) {
+            if (stream.isRefusedByGoaway()) {
+                throw HttpException("Connection closed.")
+            }
             throw HttpException("Output queue closed while writing headers.")
         }
     }
@@ -892,10 +954,16 @@ class Http2ClientEngineConn <: StreamingSocket {
 
     func writeBody(bytes: Array<UInt8>, streamEnd: Bool): Unit {
         if (quit.load() || stream.isClosed()) {
+            if (stream.isRefusedByGoaway()) {
+                throw HttpException("Connection closed.")
+            }
             return
         }
         let data = DataFrame(streamId, bytes, bytes.size, last: streamEnd)
         if (!outputQueue.send(data, MESSAGE_PRIORITY)) {
+            if (stream.isRefusedByGoaway()) {
+                throw HttpException("Connection closed.")
+            }
             throw HttpException("Output queue closed while writing body.")
         }
         if (bytes.size > 0) {
@@ -949,13 +1017,17 @@ class Http2ClientEngineConn <: StreamingSocket {
         }
     }
 
-    public func close(): Unit {
+    func closeInternal(): Unit {
         // can not receive data if inputQueue closed
         if (!inputQueue.isClosed()) {
             inputQueue.close()
         }
         // cannot close outputQueue, it`s belong to connection
         quit.store(true)
+    }
+
+    public func close(): Unit {
+        stream.close(Cancel)
     }
 
     public func isClosed(): Bool {
@@ -1021,7 +1093,6 @@ class Http2ClientBodyProvider <: InputStream & WebSocketConn & Resource {
         if (conn.isClosed()) {
             return
         }
-        conn.writeWebSocketReset()
         conn.close()
     }
 
