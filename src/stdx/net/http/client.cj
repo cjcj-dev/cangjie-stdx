@@ -621,15 +621,12 @@ public class Client { // cjlint-ignore !G.ENU.01
     }
 
     // trailers redirection policy: forward trailers (and their "Trailer"
-    // declaration) only to a same-origin target (scheme/host/port normalized);
-    // cross-origin targets and method-switched-to-GET redirects
-    // (301/302/303, body dropped) must not receive them
+    // declaration) only to a same-origin target (scheme/host/port normalized)
+    // when the request method is preserved; cross-origin targets and redirects
+    // that change the request method (e.g. POST -> GET on 301/302/303) must
+    // not receive them
     private func applyTrailersOnRedirect(redirectReq: HttpRequest, requestMethod: String, newUrl: URL, lastReq: HttpRequest): Unit {
-        if (redirectOrigin(newUrl) != redirectOrigin(lastReq.url)) {
-            redirectReq._trailers = None
-            redirectReq.headers.del("trailer")
-        }
-        if (requestMethod == "GET") {
+        if (redirectOrigin(newUrl) != redirectOrigin(lastReq.url) || requestMethod != lastReq.method) {
             redirectReq._trailers = None
             redirectReq.headers.del("trailer")
         }

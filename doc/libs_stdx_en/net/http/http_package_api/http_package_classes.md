@@ -2960,6 +2960,7 @@ h2 Response Validation and Processing:
     - If headers contain "content-length" but value is invalid (not parsable as Int64 or contains multiple unequal values), calling [HttpResponseWriter](http_package_classes.md#class-httpresponsewriter)'s write function throws [HttpException](http_package_exceptions.md#class-httpexception). If user handler has already completed, logs will be printed;
     - If headers contain "content-length" and response.body.length ≠ -1, but values don't match, same handling as 6.1;
     - If headers contain "content-length" and response.body.length = -1 or matches "content-length" value, retains "content-length" header;
+- Trailer entries must be included in "trailer" header, otherwise automatically removed;
 - If handler throws exception and user hasn't called write to send partial response, returns 500 response. If user has sent partial response, sends RST frame to close stream.
 
 After h2 server sends response, if stream state isn't CLOSED, sends RST frame with NO_ERROR code to close stream, preventing processed streams from consuming server resources.
