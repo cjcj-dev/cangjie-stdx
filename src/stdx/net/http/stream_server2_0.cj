@@ -1018,16 +1018,24 @@ class HttpEngineConn2 <: HttpEngineConn & InputStream {
         }
         let readBufWrapperOp = arrayPool?.get(Int64(maxFrameSize))
         let readBuf = readBufWrapperOp?.data ?? Array<UInt8>(Int64(maxFrameSize), repeat: 0) // cjlint-ignore !G.EXP.03
-        var readLen = body.read(readBuf) //may throw exceptions from user code
-        while (readLen > 0) { // if readLen < 0?
-            writeBody(readBuf[..readLen], streamEnd: false) // split according stream remoteWindow
-            readLen = body.read(readBuf)
-        }
-        if (let Some(readBufWrapper) <- readBufWrapperOp) {
-            if (readBufWrapper.size == 0) {
-                throw Exception("Read buffer size is 0, but raw size is '${readBufWrapper.rawSize}'.")
+        var normalComplete = false
+        try {
+            var readLen = body.read(readBuf) //may throw exceptions from user code
+            while (readLen > 0) { // if readLen < 0?
+                writeBody(readBuf[..readLen], streamEnd: false) // split according stream remoteWindow
+                readLen = body.read(readBuf)
             }
-            arrayPool?.put(readBufWrapper)
+            normalComplete = true
+        } finally {
+            if (let Some(readBufWrapper) <- readBufWrapperOp) {
+                if (readBufWrapper.size == 0) {
+                    if (normalComplete) {
+                        throw Exception("Read buffer size is 0, but raw size is '${readBufWrapper.rawSize}'.")
+                    }
+                } else {
+                    arrayPool?.put(readBufWrapper)
+                }
+            }
         }
         if (streamEnd) {
             writeEmptyDataFrame()
@@ -1057,6 +1065,7 @@ class HttpEngineConn2 <: HttpEngineConn & InputStream {
                 (f, permitLen)
             }
             if (!responseQueue.send(frame, MESSAGE_PRIORITY)) {
+                frame.recyclePayload(arrayPool)
                 // to handler or stream.handle, which will log the exception and go on
                 throw HttpException("Cannot write body: connection is closed.")
             }

@@ -10,7 +10,7 @@ package stdx.net.http
 
 import std.collection.*
 import std.collection.concurrent.*
-import std.sync.AtomicBool
+import std.sync.{AtomicBool, Mutex}
 
 extend<K, V> HashMap<K, V> {
     func computeIfAbsent(key: K, genValByKey: (K) -> V): V {
@@ -94,21 +94,44 @@ class ClosableBlockingQueue<E> <: Resource {
 class ClosableNonBlockingQueue<E> <: Resource {
     let queue: ConcurrentLinkedQueue<E> = ConcurrentLinkedQueue<E>()
     let quit = AtomicBool(false)
+    private let lock = Mutex()
 
     func enqueue(element: E): Bool {
-        if (isClosed()) {
-            return false
+        synchronized(lock) {
+            if (quit.load()) {
+                return false
+            }
+            return queue.add(element)
         }
-        return queue.add(element)
     }
 
     func dequeue(): Option<E> {
-        queue.remove()
+        synchronized(lock) {
+            if (quit.load()) {
+                return None
+            }
+            return queue.remove()
+        }
     }
 
     public func close(): Unit {
-        quit.store(true)
-        while (let Some(v) <- queue.remove()) {}
+        synchronized(lock) {
+            quit.store(true)
+            while (let Some(_) <- queue.remove()) {}
+        }
+    }
+
+    func close(onDrop: (E) -> Unit): Unit {
+        let dropped = ArrayList<E>()
+        synchronized(lock) {
+            quit.store(true)
+            while (let Some(v) <- queue.remove()) {
+                dropped.add(v)
+            }
+        }
+        for (v in dropped) {
+            onDrop(v)
+        }
     }
 
     public func isClosed(): Bool {

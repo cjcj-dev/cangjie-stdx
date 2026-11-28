@@ -1163,7 +1163,12 @@ class HttpServer2 <: ProtocolService {
         clearSettingsTimer()
         // unblock write thread and readBody in handler (a handle thread)
         // notify user who is writing body data handle thread, close responseQueue will cause send frame fail
-        responseQueue.close()
+        let pool = arrayPool
+        responseQueue.close {
+            f => if (let Some(df) <- (f as DataFrame)) {
+                df.recyclePayload(pool)
+            }
+        }
         // unblock handle thread
         requestQueue.close()
     }

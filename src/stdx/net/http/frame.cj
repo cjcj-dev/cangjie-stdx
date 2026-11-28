@@ -9,6 +9,7 @@
 package stdx.net.http
 
 import std.collection.*
+import std.sync.AtomicBool
 
 /*
  * This enum contains all frame types in spec, FIELDS frame is HEADERS + CONTINUATION
@@ -90,7 +91,7 @@ open class Frame <: ToString {
     var flags: UInt8 = 0
     var streamId: UInt32 = 0
     var payloadWrapper = ArrayWrapper.empty
-    private var payloadRecycled: Bool = false
+    private let payloadRecycled: AtomicBool = AtomicBool(false)
 
     static func read(conn: BufferedConn, maxFrameSize!: UInt32 = MIN_FRAME_SIZE, headerBuf!: ?Array<Byte> = None,
         arrayPool!: ?ArrayPool = None): ?Frame {
@@ -118,10 +119,9 @@ open class Frame <: ToString {
     // recycle other frames after parse a frame
     // when write: recycle after write the frame to conn
     func recyclePayload(arrayPool: ?ArrayPool) {
-        if (payloadRecycled) {
+        if (!payloadRecycled.compareAndSwap(false, true)) {
             return
         }
-        payloadRecycled = true
         let wrapper = payloadWrapper
         payloadWrapper = ArrayWrapper.empty
         arrayPool?.put(wrapper)

@@ -8,6 +8,7 @@
 
 package stdx.net.http
 
+import std.collection.ArrayList
 import std.sync.*
 
 /*
@@ -115,15 +116,23 @@ class SPMCLevelQueue<T> {
     }
 
     func close(): Unit {
+        close { _ => () }
+    }
+
+    func close(onDrop: (T) -> Unit): Unit {
+        let dropped = ArrayList<T>()
         synchronized (recvMon) {
+            closed.store(true)
             for (priority in 0..levels) {
-                queues[priority].close()
+                queues[priority].close { item => dropped.add(item) }
                 sendqSizes[priority].store(0)
             }
             size.store(0)
-            closed.store(true)
 
             recvMon.notifyAll()
+        }
+        for (item in dropped) {
+            onDrop(item)
         }
     }
 
