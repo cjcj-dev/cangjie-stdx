@@ -48,6 +48,7 @@ if(IOS)
             -DBUILD_SHARED_LIBS=ON
             -DZLIB_BUILD_SHARED=ON
             -DZLIB_BUILD_STATIC=ON
+            -DZLIB_BUILD_TESTING=OFF
             -DZLIB_INSTALL=ON
             -DCMAKE_INSTALL_PREFIX=${ZLIB_INSTALL_DIR}
             ${CANGJIE_ZLIB_SOURCE_DIR}
@@ -79,6 +80,7 @@ else()
             -DBUILD_SHARED_LIBS=ON
             -DZLIB_BUILD_SHARED=ON
             -DZLIB_BUILD_STATIC=ON
+            -DZLIB_BUILD_TESTING=OFF
             -DZLIB_INSTALL=ON
             -DCMAKE_INSTALL_PREFIX=${ZLIB_INSTALL_DIR}
             ${CANGJIE_ZLIB_SOURCE_DIR}
