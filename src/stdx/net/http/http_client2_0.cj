@@ -116,7 +116,7 @@ class HttpClient2 <: HttpClient {
                 // route the current request to the new engine instead of the
                 // dead one, which would fail with "Connection closed."
                 httpEngine = newHttpEngine
-            } else if (httpEngine.closing.load() || httpEngine.lastStreamId.load() >= httpEngine.maxStreamId.load()) {
+            } else if (httpEngine.isClosing() || httpEngine.lastStreamId.load() >= httpEngine.maxStreamId.load()) {
                 httpLogDebug(logger, "[HttpClient2#request] restart engine to ${connnectKey}")
                 // keep most 2 connections to one server
                 if (closingEngines.contains(connnectKey)) {
@@ -232,26 +232,43 @@ class HttpClient2 <: HttpClient {
     }
 }
 
-// Admission and transport submission share one lock. No encoding or blocking
-// socket write takes place in the critical section.
+// Order graceful GOAWAY settlement against the actual first socket write.
+// The reader stops admission immediately and never waits for the write lock.
 class ClientInitialWriteGate {
-    private let lock = Mutex()
+    private let writeLock = Mutex()
+    private let closing = AtomicBool(false)
+    private let settling = AtomicBool(false)
 
-    func submit(writer: BufferedWriter, frame: Array<Byte>, admit: () -> Bool, submitted: () -> Unit): Unit {
-        let pending = synchronized(lock) {
-            if (!admit()) {
+    func write(writer: BufferedWriter, frame: Array<Byte>, admit: () -> Bool, written: () -> Unit): Unit {
+        synchronized(writeLock) {
+            if (!admit() || closing.load()) {
                 throw UncommittedClientHeaders()
             }
-            let write = writer.submitUnbuffered(frame)
-            submitted()
-            write
+            writer.writeUnbuffered(frame)
+            written()
         }
-        pending.get()
     }
 
-    func closeAdmissions(close: () -> UInt32): UInt32 {
-        synchronized(lock) {
-            close()
+    func isClosing(): Bool {
+        closing.load()
+    }
+
+    func stopAdmission(): Unit {
+        closing.store(true)
+    }
+
+    // A later GOAWAY can lower the last stream ID while the write is pending.
+    // One waiter suffices: finish reads the latest ID after crossing the lock.
+    func settle(finish: () -> Unit): Unit {
+        if (writeLock.tryLock()) {
+            writeLock.unlock()
+            finish()
+        } else if (settling.compareAndSwap(false, true)) {
+            spawn {
+                synchronized(writeLock) {}
+                settling.store(false)
+                finish()
+            }
         }
     }
 }
@@ -273,7 +290,6 @@ func writeClientGlobalFrame(frame: Frame, writer: BufferedWriter, encoder: Encod
 class HttpClientEngine2 {
     let conn: BufferedConn
     let quit: AtomicBool = AtomicBool(false)
-    let closing: AtomicBool = AtomicBool(false)
     // max stream id can be create in this connection, can be changed by goaway
     let maxStreamId: AtomicUInt32 = AtomicUInt32(MAX_STREAM_ID)
 
@@ -584,14 +600,14 @@ class HttpClientEngine2 {
                     frame.writeTo(fieldsWriter, encoder)
                 } else {
                     fieldsWriter.submitInitial = Some({ bytes =>
-                        initialWriteGate.submit(conn.bufferedWriter, bytes,
-                            { => !closing.load() && !quit.load() && !stream.isCancelled() },
+                        initialWriteGate.write(conn.bufferedWriter, bytes,
+                            { => !quit.load() && !stream.isCancelled() },
                             { => stream.markOpenedOnWire() })
                     })
                     try {
                         encoder.encodeInitialTo(frame.fields, fieldsWriter)
                     } catch (_: UncommittedClientHeaders) {
-                        if (closing.load()) {
+                        if (isClosing()) {
                             stream.markRefusedByGoaway()
                         } else {
                             _ = stream.markClosed()
@@ -642,16 +658,8 @@ class HttpClientEngine2 {
         stream.closeConn()
     }
 
-    private func closeStreamAdmissions(lastId!: UInt32 = MAX_STREAM_ID, stop!: Bool = false): UInt32 {
-        initialWriteGate.closeAdmissions({ =>
-            closing.store(true)
-            if (stop) {
-                quit.store(true)
-            }
-            let effectiveMaxId = min(lastId, maxStreamId.load())
-            maxStreamId.store(effectiveMaxId)
-            effectiveMaxId
-        })
+    func isClosing(): Bool {
+        initialWriteGate.isClosing()
     }
 
     // The reader publishes these limits but does not touch the writer's
@@ -871,7 +879,7 @@ class HttpClientEngine2 {
         let streamId: UInt32
         let stream: ClientStream
         synchronized(streamsLock) {
-            if (quit.load() || closing.load() || conn.isClosed()) {
+            if (quit.load() || isClosing() || conn.isClosed()) {
                 throw HttpException("Connection closed.") // client should start a new connection
             }
             let currentLast = lastStreamId.load()
@@ -977,7 +985,8 @@ class HttpClientEngine2 {
             httpLogTrace(logger, "[HttpClientEngine2#shutdown] Shutdown.")
         } catch (_: Exception) {
         }
-        _ = closeStreamAdmissions(stop: true)
+        initialWriteGate.stopAdmission()
+        quit.store(true)
         // close queue in case queue block at receive
         settingsWaitingQueue.close()
         pingWaitingqueue.close()
@@ -1078,7 +1087,7 @@ class HttpClientEngine2 {
     /***************************** global frame ********************************/
 
     private func sendGoaway(lastStreamId: UInt32, errCode: H2Error, debugMsg!: ?String = None) {
-        _ = closeStreamAdmissions()
+        initialWriteGate.stopAdmission()
         try {
             if (logger.enabled(LogLevel.TRACE)) {
                 httpLogTrace(logger, "[HttpClientEngine2#sendGoaway] prepare to send goaway frame, lastStreamId=${lastStreamId}, errCode=${errCode.code}.")
@@ -1095,7 +1104,9 @@ class HttpClientEngine2 {
 
     private func onGoawayRead(frame: GoawayFrame): Unit {
         let code = frame.errorCode
-        let effectiveMaxId = closeStreamAdmissions(lastId: frame.lastStreamId)
+        initialWriteGate.stopAdmission()
+        // Only the receive loop updates the peer's last stream ID.
+        maxStreamId.store(min(frame.lastStreamId, maxStreamId.load()))
         try {
             httpLogDebug(logger,
                 "[HttpClientEngine2#onGoawayRead] HTTP/2 client received goaway, error code:${code}, debug msg:${sanitizeForLog(frame.debugData)}"
@@ -1106,6 +1117,14 @@ class HttpClientEngine2 {
             shutdown()
             return
         }
+        initialWriteGate.settle({ => finishGoaway() })
+    }
+
+    private func finishGoaway(): Unit {
+        if (quit.load()) {
+            return
+        }
+        let effectiveMaxId = maxStreamId.load()
         let snapshot = ArrayList<ClientStream>()
         synchronized(streamsLock) {
             for ((_, stream) in streams) {

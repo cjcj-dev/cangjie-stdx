@@ -47,7 +47,6 @@ private func newFieldsWriter(writer: BufferedWriter, id!: UInt32 = 1): FieldsWri
 private func goawayBeforeSubmission(): Unit {
     let assembled = SyncCounter(1)
     let proceed = SyncCounter(1)
-    let closed = AtomicBool(false)
     let opened = AtomicBool(false)
     let writes = AtomicInt64(0)
     let writer = BufferedWriter(OrderSocket({ _ => _ = writes.fetchAdd(1) }))
@@ -57,7 +56,7 @@ private func goawayBeforeSubmission(): Unit {
         expectOrder(bytes == [0, 0, 1, 1, 5, 0, 0, 0, 3, 0x82], "initial HEADERS not fully serialized")
         assembled.dec()
         proceed.waitUntilZero(timeout: ORDER_TIMEOUT)
-        gate.submit(writer, bytes, { => !closed.load() }, { => opened.store(true) })
+        gate.write(writer, bytes, { => true }, { => opened.store(true) })
     })
     let attempt = spawn {
         try {
@@ -70,7 +69,8 @@ private func goawayBeforeSubmission(): Unit {
     try {
         assembled.waitUntilZero(timeout: ORDER_TIMEOUT)
         expectOrder(assembled.count == 0, "first frame did not reach submission")
-        _ = gate.closeAdmissions({ => closed.store(true); UInt32(3) })
+        gate.stopAdmission()
+        gate.settle({ => () })
     } finally {
         proceed.dec()
     }
@@ -78,11 +78,58 @@ private func goawayBeforeSubmission(): Unit {
         "GOAWAY after serialization must refuse first transport submission")
 }
 
+private func goawayBeforeSocketWrite(): Unit {
+    let dispatchEntered = SyncCounter(1)
+    let allowEntry = SyncCounter(1)
+    let receiveReturned = SyncCounter(1)
+    let settled = SyncCounter(1)
+    let opened = AtomicBool(false)
+    let writes = AtomicInt64(0)
+    let gate = ClientInitialWriteGate()
+    let writer = BufferedWriter(OrderSocket({ _ => _ = writes.fetchAdd(1) }))
+    let send = spawn {
+        try {
+            gate.write(writer, serializeInitialHeaders(3, STREAM_END | HEADERS_END, [0x82]), { =>
+                // The connection's writer already owns dispatch. Pause the
+                // last stream-state check before the call into the socket.
+                dispatchEntered.dec()
+                allowEntry.waitUntilZero(timeout: ORDER_TIMEOUT)
+                true
+            }, { => opened.store(true) })
+            false
+        } catch (_: UncommittedClientHeaders) {
+            true
+        }
+    }
+    try {
+        dispatchEntered.waitUntilZero(timeout: ORDER_TIMEOUT)
+        expectOrder(dispatchEntered.count == 0, "first frame did not enter dispatch")
+        let receive = spawn {
+            gate.stopAdmission()
+            gate.settle({ => settled.dec() })
+            receiveReturned.dec()
+        }
+        receiveReturned.waitUntilZero(timeout: ORDER_TIMEOUT / 2)
+        expectOrder(receiveReturned.count == 0 && gate.isClosing(), "GOAWAY could not close admission during dispatch")
+        expectOrder(writes.load() == 0 && !opened.load(), "first HEADERS reached transport before release")
+        receive.get()
+    } finally {
+        allowEntry.dec()
+    }
+    let rejected = send.get()
+    settled.waitUntilZero(timeout: ORDER_TIMEOUT)
+    expectOrder(rejected && writes.load() == 0 && !opened.load(),
+        "GOAWAY during dispatch must prevent the socket write")
+    expectOrder(settled.count == 0, "GOAWAY did not settle after refusing the opening write")
+}
+
 private func goawayAfterSubmission(): Unit {
     let entered = SyncCounter(1)
     let unblockTransport = SyncCounter(1)
-    let closed = SyncCounter(1)
+    let receiveReturned = SyncCounter(1)
+    let settled = SyncCounter(1)
     let opened = AtomicBool(false)
+    let sawOpen = AtomicBool(false)
     let writer = BufferedWriter(OrderSocket({ bytes =>
         expectOrder(bytes == [0, 0, 1, 1, 5, 0, 0, 0, 3, 0x82], "transport received an incomplete frame")
         entered.dec()
@@ -90,26 +137,30 @@ private func goawayAfterSubmission(): Unit {
     }))
     let gate = ClientInitialWriteGate()
     let send = spawn {
-        gate.submit(writer, serializeInitialHeaders(3, STREAM_END | HEADERS_END, [0x82]),
+        gate.write(writer, serializeInitialHeaders(3, STREAM_END | HEADERS_END, [0x82]),
             { => true }, { => opened.store(true) })
     }
     try {
         entered.waitUntilZero(timeout: ORDER_TIMEOUT)
-        expectOrder(entered.count == 0, "transport did not accept complete first frame")
+        expectOrder(entered.count == 0, "transport did not enter the first socket write")
         let receive = spawn {
-            _ = gate.closeAdmissions({ =>
-                expectOrder(opened.load(), "submitted HEADERS was not marked open")
-                closed.dec()
-                UInt32(3)
+            gate.stopAdmission()
+            gate.settle({ =>
+                sawOpen.store(opened.load())
+                settled.dec()
             })
+            receiveReturned.dec()
         }
-        closed.waitUntilZero(timeout: ORDER_TIMEOUT / 2)
-        expectOrder(closed.count == 0, "GOAWAY processing waited for a submitted transport write")
+        receiveReturned.waitUntilZero(timeout: ORDER_TIMEOUT / 2)
+        expectOrder(receiveReturned.count == 0 && gate.isClosing(), "GOAWAY blocked the receiver on an in-flight write")
+        expectOrder(settled.count == 1 && !opened.load(), "GOAWAY settled before the in-flight write completed")
         receive.get()
     } finally {
         unblockTransport.dec()
     }
     send.get()
+    settled.waitUntilZero(timeout: ORDER_TIMEOUT)
+    expectOrder(settled.count == 0 && sawOpen.load(), "GOAWAY did not preserve the completed in-flight opening write")
 }
 
 private func sizeUpdates(frame: Array<Byte>): Array<Int64> {
@@ -198,6 +249,7 @@ private func settingsAckRollback(): Unit {
 main(): Int64 {
     let cases: Array<(String, () -> Unit)> = [
         ("goaway-before-submission", goawayBeforeSubmission),
+        ("goaway-before-socket-write", goawayBeforeSocketWrite),
         ("goaway-after-submission", goawayAfterSubmission),
         ("settings-ack-order", settingsAckOrder),
         ("settings-ack-rollback", settingsAckRollback)

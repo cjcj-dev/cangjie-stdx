@@ -550,7 +550,7 @@ class ClientStream {
         let (allowWrite, shouldPurge) = synchronized(statusLock) {
             match (status) {
                 case Idle =>
-                    if (engine.closing.load() || engine.isStreamRefused(streamId)) {
+                    if (engine.isClosing() || engine.isStreamRefused(streamId)) {
                         status = Closed
                         cancelled.store(true)
                         refusedByGoaway.store(true)
