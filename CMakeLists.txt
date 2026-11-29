@@ -99,9 +99,15 @@ if(MACOS)
     set(CMAKE_OSX_DEPLOYMENT_TARGET 12.0.0)
 endif()
 
+set(syntax_compiler_includes "")
 if(CANGJIE_INCLUDE)
-    foreach(include_path ${CANGJIE_INCLUDE})
-        include_directories(${include_path})
+    foreach(include_path IN LISTS CANGJIE_INCLUDE)
+        get_filename_component(include_root "${include_path}" ABSOLUTE BASE_DIR "${CMAKE_SOURCE_DIR}")
+        include_directories("${include_root}")
+        # Only compiler header roots get system-header treatment in the syntax bridge.
+        if(EXISTS "${include_root}/cangjie/AST/Node.h" AND EXISTS "${include_root}/cangjie/Parse/Parser.h")
+            list(APPEND syntax_compiler_includes "${include_root}")
+        endif()
     endforeach()
 endif()
 
