@@ -338,9 +338,11 @@ static void EnsureLoadedImpl(void);
 
 static void* TryDlopenOne(const char* path)
 {
+#if CANGJIE_OPENSSL_AUTO_WEAK_AVAILABLE
     if (&dlopen == NULL) {
         return NULL;
     }
+#endif
     return dlopen(path, RTLD_LAZY | RTLD_LOCAL);
 }
 
@@ -357,7 +359,12 @@ static void* TryDlopen(const char* const* candidates, size_t count)
 
 static void CloseHandle(void* handle)
 {
-    if (&dlclose != NULL && handle != NULL) {
+#if CANGJIE_OPENSSL_AUTO_WEAK_AVAILABLE
+    if (&dlclose == NULL) {
+        return;
+    }
+#endif
+    if (handle != NULL) {
         (void)dlclose(handle);
     }
 }
@@ -427,10 +434,6 @@ static const char * const g_mainImageAnchorSymbols[] = {
  */
 static bool MainImageBackendAvailable(void)
 {
-    if (&dlsym == NULL) {
-        return false;
-    }
-
     for (size_t i = 0; i < sizeof(g_mainImageAnchorSymbols) / sizeof(g_mainImageAnchorSymbols[0]); i++) {
         if (dlsym(RTLD_MAIN_ONLY, g_mainImageAnchorSymbols[i]) == NULL) {
             return false;
@@ -465,9 +468,11 @@ static void EnsureBackendSelected(void)
 static void* FindDlopenedFunction(const char* name)
 {
     void* func = NULL;
+#if CANGJIE_OPENSSL_AUTO_WEAK_AVAILABLE
     if (&dlsym == NULL) {
         return NULL;
     }
+#endif
 #if defined(CANGJIE_OPENSSL_RESOLVE_AUTO) && defined(RTLD_DEFAULT) && !defined(__APPLE__)
     /*
      * On ELF platforms, static OpenSSL can be linked into the main binary.
@@ -649,9 +654,6 @@ static void* FindFunction(const char* name)
     }
 #if defined(__APPLE__) && defined(CANGJIE_OPENSSL_RESOLVE_AUTO)
     if (g_backendMode == OPENSSL_BACKEND_MAIN_IMAGE) {
-        if (&dlsym == NULL) {
-            return NULL;
-        }
         /* Keep all lookups inside the main executable once that backend has been selected. */
         return dlsym(RTLD_MAIN_ONLY, name);
     }
@@ -683,11 +685,11 @@ __attribute__((destructor)) void CloseSymbolTable(void)
         (void)FreeLibrary(g_singletonHandleSsl);
     }
 #else
-    if (g_singletonHandleOwned && &dlclose != NULL && g_singletonHandle != NULL) {
-        (void)dlclose(g_singletonHandle);
+    if (g_singletonHandleOwned) {
+        CloseHandle(g_singletonHandle);
     }
-    if (g_singletonHandleSslOwned && &dlclose != NULL && g_singletonHandleSsl != NULL) {
-        (void)dlclose(g_singletonHandleSsl);
+    if (g_singletonHandleSslOwned) {
+        CloseHandle(g_singletonHandleSsl);
     }
 #endif
     g_singletonHandle = NULL;
