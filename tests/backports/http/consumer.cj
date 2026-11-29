@@ -1402,6 +1402,109 @@ func h2GoawayRefusedWriteAndH2Init(base: String, certPath: String, scenario: Str
     }
 }
 
+class FailingAfterHeadersBody <: InputStream {
+    public func read(_: Array<Byte>): Int64 {
+        check(readln() == "cancel", "h2-cancelled-in-bound-cancel-barrier")
+        throw HttpException("fixture cancel body")
+    }
+}
+
+class CancelledRstWriteTls <: TlsConnection {
+    private let armed = AtomicBool(true)
+    private let closeOnce = AtomicBool(false)
+    CancelledRstWriteTls(let delegate: TlsConnection, let entered: SyncCounter,
+        let closed: SyncCounter, let unblocked: SyncCounter, let unblockedByClose: AtomicBool) {}
+
+    public prop localAddress: SocketAddress { get() { delegate.localAddress } }
+    public prop remoteAddress: SocketAddress { get() { delegate.remoteAddress } }
+    public mut prop readTimeout: ?Duration {
+        get() { delegate.readTimeout }
+        set(v) { delegate.readTimeout = v }
+    }
+    public mut prop writeTimeout: ?Duration {
+        get() { delegate.writeTimeout }
+        set(v) { delegate.writeTimeout = v }
+    }
+    public prop handshakeResult: ?TlsHandshakeResult { get() { delegate.handshakeResult } }
+    public func handshake(timeout!: ?Duration): TlsHandshakeResult { delegate.handshake(timeout: timeout) }
+    public func read(bytes: Array<Byte>): Int64 { delegate.read(bytes) }
+    public func write(bytes: Array<Byte>): Unit {
+        if (bytes.size >= 9 && bytes[3] == 3 && bytes[5..9] == [0, 0, 0, 1] &&
+            armed.compareAndSwap(true, false)) {
+            say("CANCELLED_RST_WRITE_ENTERED")
+            entered.dec()
+            closed.waitUntilZero(timeout: 3 * Duration.second)
+            let byClose = closed.count == 0
+            unblockedByClose.store(byClose)
+            unblocked.dec()
+            if (byClose) {
+                throw SocketException("fixture transport closed")
+            }
+            throw SocketException("fixture rst write unblock timeout")
+        }
+        delegate.write(bytes)
+    }
+    public func isClosed(): Bool { delegate.isClosed() }
+    public func toString(): String { delegate.toString() }
+    public func close(): Unit {
+        if (!closeOnce.swap(true)) {
+            closed.dec()
+        }
+        delegate.close()
+    }
+}
+
+func h2GoawayCancelledInBoundWriteShutdown(base: String, certPath: String): Unit {
+    var cfg = TlsClientConfig()
+    cfg.supportedAlpnProtocols = ["h2"]
+    cfg.verifyMode = CustomCA(X509Certificate.decodeFromPem(readFile(certPath)).map({ c => c }))
+    let connectorCfg = cfg
+    let attempts = AtomicInt64(0)
+    let rstEntered = SyncCounter(1)
+    let firstClosed = SyncCounter(1)
+    let unblocked = SyncCounter(1)
+    let unblockedByClose = AtomicBool(false)
+    let client = ClientBuilder().noProxy().tlsConfig(cfg)
+        .readTimeout(8 * Duration.second).writeTimeout(8 * Duration.second)
+        .connector({ addr: SocketAddress =>
+            let i = attempts.fetchAdd(1)
+            let tcp = TcpSocket(addr)
+            tcp.connect()
+            let tls = TlsSocket.client(tcp, clientConfig: connectorCfg)
+            tls.handshake()
+            if (i == 0) {
+                return CancelledRstWriteTls(tls, rstEntered, firstClosed, unblocked, unblockedByClose)
+            }
+            tls
+        }).build()
+    try {
+        var cancelledErr = false
+        var timedOut = false
+        try {
+            let _ = body(client.send(h2Request(base + "/cancelled-in-bound").post()
+                .body(FailingAfterHeadersBody()).build()))
+        } catch (_: HttpTimeoutException) {
+            timedOut = true
+        } catch (e: HttpException) {
+            cancelledErr = e.message == "fixture cancel body"
+        }
+        rstEntered.waitUntilZero(timeout: 4 * Duration.second)
+        check(cancelledErr && !timedOut && rstEntered.count == 0,
+            "h2-goaway-cancelled-in-bound-rst-entered")
+        firstClosed.waitUntilZero(timeout: 900 * Duration.millisecond)
+        let closedFast = firstClosed.count == 0
+        if (closedFast) {
+            unblocked.waitUntilZero(timeout: 900 * Duration.millisecond)
+        }
+        check(closedFast && unblocked.count == 0 && unblockedByClose.load(),
+            "h2-goaway-cancelled-in-bound-write-triggers-shutdown")
+        check(body(client.send(h2Request(base + "/fresh").build())) == "fresh" && attempts.load() == 2,
+            "h2-goaway-cancelled-in-bound-write-fresh-conn")
+    } finally {
+        client.close()
+    }
+}
+
 func h2PoolLifecycle(base: String, certPath: String, scenario: String): Unit {
     var cfg = TlsClientConfig()
     cfg.supportedAlpnProtocols = ["h2"]
@@ -1930,6 +2033,8 @@ main(args: Array<String>): Int64 {
         h2PoolShutdownBoundaries(args[1], args[2], args[3], args[4])
     } else if (mode == "h2-client-goaway-refused-write-and-h2-init") {
         h2GoawayRefusedWriteAndH2Init(args[1], args[2], args[3])
+    } else if (mode == "h2-goaway-cancelled-in-bound-write-shutdown") {
+        h2GoawayCancelledInBoundWriteShutdown(args[1], args[2])
     } else if (mode.startsWith("h2-client-goaway-initial-")) {
         h2GoawayInitial(args[1], args[2], mode == "h2-client-goaway-initial-error",
             mode == "h2-client-goaway-initial-transport")

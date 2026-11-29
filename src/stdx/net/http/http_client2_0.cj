@@ -309,7 +309,8 @@ class HttpClientEngine2 {
     let conn: BufferedConn
     let quit: AtomicBool = AtomicBool(false)
     private let closeStarted = AtomicBool(false)
-    private let inFlightWriteStreamId = AtomicUInt32(0)
+    private let inFlightWriteLock = Mutex()
+    private var inFlightWriteStream: ?ClientStream = None
     let shutdownStarted = AtomicBool(false)
     private let onShutdown: (HttpClientEngine2) -> Unit
     // max stream id can be create in this connection, can be changed by goaway
@@ -529,11 +530,20 @@ class HttpClientEngine2 {
                     }
                     continue
                 }
-                inFlightWriteStreamId.store(frame.streamId)
+                let trackInFlight = !(frame is RstStreamFrame) && !activeStream.isCancelled()
+                if (trackInFlight) {
+                    synchronized(inFlightWriteLock) {
+                        inFlightWriteStream = Some(activeStream)
+                    }
+                }
                 let parseResult = try {
                     parseFrame(activeStream, frame, cacheMap, nextSendId)
                 } finally {
-                    inFlightWriteStreamId.store(0)
+                    if (trackInFlight) {
+                        synchronized(inFlightWriteLock) {
+                            inFlightWriteStream = None
+                        }
+                    }
                     closeWhenDrained()
                 }
                 if (!parseResult) {
@@ -714,6 +724,7 @@ class HttpClientEngine2 {
         synchronized(remoteWindowMonitor) {
             remoteWindowMonitor.notifyAll()
         }
+        closeWhenDrained()
     }
 
     func isStreamRefused(streamId: UInt32): Bool {
@@ -1002,11 +1013,16 @@ class HttpClientEngine2 {
         closeWhenDrained()
     }
 
-    // Allow shutdown to unblock a writer for a stream refused by GOAWAY.
+    // Allow shutdown to unblock a writer for a cancelled or GOAWAY-refused stream.
     private func isDrained(): Bool {
         if (activeStreamsSize() != 0) { return false }
-        let streamId = inFlightWriteStreamId.load()
-        streamId == 0 || isStreamRefused(streamId)
+        let stream = synchronized(inFlightWriteLock) {
+            inFlightWriteStream
+        }
+        match (stream) {
+            case None => true
+            case Some(s) => s.isCancelled() || isStreamRefused(s.streamId)
+        }
     }
 
     private func closeWhenDrained(): Unit {

@@ -1539,6 +1539,89 @@ def run_h2_goaway_refused_write_and_h2_init(binary: str, cert_path: str, key_pat
     assert not failures, "\n".join(failures)
 
 
+def run_h2_goaway_cancelled_in_bound_write_shutdown(binary: str, cert_path: str, key_path: str) -> None:
+    mode = "h2-goaway-cancelled-in-bound-write-shutdown"
+    h2_ctx = make_h2_server_ctx(cert_path, key_path)
+    with socket.create_server(("127.0.0.1", 0)) as server, ExitStack() as peers:
+        server.settimeout(8)
+        address = f"https://127.0.0.1:{server.getsockname()[1]}"
+        with subprocess.Popen([binary, mode, address, cert_path], stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as proc:
+            rst_entered = threading.Event()
+            output: list[str] = []
+
+            def read_output() -> None:
+                for line in proc.stdout:
+                    output.append(line)
+                    if line.strip() == "CANCELLED_RST_WRITE_ENTERED":
+                        rst_entered.set()
+
+            reader = threading.Thread(target=read_output, daemon=True)
+            reader.start()
+            peer_closed = False
+            fresh_served = False
+            try:
+                raw1, _ = server.accept()
+                peers.enter_context(raw1)
+                raw1.settimeout(8)
+                conn1 = peers.enter_context(h2_ctx.wrap_socket(raw1, server_side=True))
+                fixture_h2_start(conn1)
+                while True:
+                    kind, flags, sid, _ = recv_h2_frame(conn1)
+                    if kind == FRAME_HEADERS:
+                        assert sid == 1 and not (flags & FLAG_END_STREAM), (sid, flags)
+                        break
+                proc.stdin.write("cancel\n")
+                proc.stdin.flush()
+                assert rst_entered.wait(6), "cancelled RST_STREAM write never entered transport"
+                conn1.sendall(h2_frame(FRAME_GOAWAY, 0, 0, struct.pack("!II", 1, 0)))
+                conn1.settimeout(2)
+                try:
+                    while True:
+                        chunk = conn1.recv(4096)
+                        if not chunk:
+                            peer_closed = True
+                            break
+                except socket.timeout:
+                    peer_closed = False
+                except (EOFError, OSError, ssl.SSLError):
+                    peer_closed = True
+                try:
+                    conn1.close()
+                except OSError:
+                    pass
+                deadline = time.monotonic() + 5
+                while time.monotonic() < deadline and proc.poll() is None:
+                    if select.select([server], [], [], 0.05)[0]:
+                        raw2, _ = server.accept()
+                        peers.enter_context(raw2)
+                        raw2.settimeout(5)
+                        conn2 = peers.enter_context(h2_ctx.wrap_socket(raw2, server_side=True))
+                        fixture_h2_start(conn2)
+                        while True:
+                            kind, _, sid, _ = recv_h2_frame(conn2)
+                            if kind == FRAME_HEADERS:
+                                assert sid == 1, f"unexpected fresh stream: {sid}"
+                                fixture_h2_status(conn2, 1, b"fresh")
+                                fresh_served = True
+                                break
+                        break
+                proc.wait(timeout=10)
+                reader.join(timeout=3)
+                err = proc.stderr.read()
+                detail = f"peer_closed={peer_closed} fresh_served={fresh_served}"
+                assert proc.returncode == 0 and f"PASS {mode}\n" in output, (
+                    f"{mode}: consumer rc={proc.returncode}; {detail}; {''.join(output)}{err}"
+                )
+                assert peer_closed and fresh_served, f"{mode}: {detail}"
+                print(f"CONTROL {mode}=pass {detail}", flush=True)
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait(timeout=3)
+                reader.join(timeout=3)
+
+
 def run_h2_goaway_pool_rotation(binary: str, cert_path: str, key_path: str) -> None:
     mode = "h2-client-goaway-pool-rotation"
     ctx = make_h2_server_ctx(cert_path, key_path)
@@ -3347,6 +3430,8 @@ def main() -> int:
                  lambda: run_h2_pool_shutdown_boundaries(args.bin, cert_path, key_path)),
                 ("h2-client-goaway-refused-write-and-h2-init",
                  lambda: run_h2_goaway_refused_write_and_h2_init(args.bin, cert_path, key_path)),
+                ("h2-goaway-cancelled-in-bound-write-shutdown",
+                 lambda: run_h2_goaway_cancelled_in_bound_write_shutdown(args.bin, cert_path, key_path)),
                 ("h2-ws-close-frame-before-rst", lambda: run_h2_ws_close_frame_before_rst(args.bin, cert_path, key_path)),
                 ("h2-client-half-close-concurrent", lambda: run_h2_client_half_close_concurrent(args.bin, cert_path, key_path)),
                 ("h2-client-logger-throw-no-hole", lambda: run_h2_client_logger_throw_no_hole(args.bin, cert_path, key_path)),
