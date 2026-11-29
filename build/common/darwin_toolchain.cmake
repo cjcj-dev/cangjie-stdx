@@ -15,9 +15,9 @@ set(OTHER_FLAGS "-pipe -fno-common -fno-strict-aliasing -fPIC -fstack-protector-
 
 set(STRIP_FLAG "-s")
 
-set(EXTRA_C_FLAGS "-Wextra -Wno-implicit-function-declaration -Wno-unused-parameter -Wformat=2 -Wno-format-nonliteral -Wstrict-prototypes -Wframe-larger-than=100000 -Wvla -Wunused -Wnon-virtual-dtor -Wdelete-non-virtual-dtor -Woverloaded-virtual -Wfloat-equal")
-set(C_FLAGS "${WARNINGS_SETTINGS} ${C_OTHER_FLAGS} ${OTHER_FLAGS} ${EXTRA_C_FLAGS} -std=gnu11 -Wshadow")
-set(CPP_FLAGS "${WARNINGS_SETTINGS} ${CXX_OTHER_FLAGS} ${OTHER_FLAGS} ${EXTRA_C_FLAGS} -std=c++11 -Wswitch-default -Wcast-qual -Wcast-align")
+set(COMMON_WARNING_FLAGS "-Wextra -Wno-implicit-function-declaration -Wno-unused-parameter -Wformat=2 -Wno-format-nonliteral -Wframe-larger-than=100000 -Wvla -Wunused -Wfloat-equal")
+set(C_FLAGS "${WARNINGS_SETTINGS} ${C_OTHER_FLAGS} ${OTHER_FLAGS} ${COMMON_WARNING_FLAGS} -Wstrict-prototypes -std=gnu11 -Wshadow")
+set(CPP_FLAGS "${WARNINGS_SETTINGS} ${CXX_OTHER_FLAGS} ${OTHER_FLAGS} ${COMMON_WARNING_FLAGS} -Wnon-virtual-dtor -Wdelete-non-virtual-dtor -Woverloaded-virtual -std=c++11 -Wswitch-default -Wcast-qual -Wcast-align")
 
 set(CMAKE_C_FLAGS "${C_FLAGS}")
 set(CMAKE_C_FLAGS_RELWITHDEBINFO "-D_FORTIFY_SOURCE=2 -O2 -g")
