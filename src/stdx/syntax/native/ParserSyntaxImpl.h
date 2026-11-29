@@ -131,12 +131,12 @@ public:
 
 private:
     std::unique_ptr<Lexer> lexer;
-    std::string moduleName;
+    std::string moduleName{};
     bool calculateLineNum{false};
     // we store line number info from all tokens
     // pair<line num of the begin, line num of the end>
-    std::list<std::pair<unsigned, unsigned>> allTokensInOneFile;
-    std::vector<TokenKind> bracketsStack; /* A stack to help match brackets. */
+    std::list<std::pair<unsigned, unsigned>> allTokensInOneFile{};
+    std::vector<TokenKind> bracketsStack{}; /* A stack to help match brackets. */
     bool newlineSkipped{true};                  /**< Mark that a new line token has been skipped. */
     bool skipNL{true};                          /**< Skip new line token by default. */
     Position firstNLPosition{DEFAULT_POSITION}; /**< Record first nl position. */

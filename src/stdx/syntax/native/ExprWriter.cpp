@@ -661,9 +661,9 @@ flatbuffers::Offset<SyntaxFormat::Expr> NodeWriter::SerializeArrayExpr(AstExpr e
     return SyntaxFormat::CreateExpr(builder, base, SyntaxFormat::AnyExpr_ARRAY_EXPR, fbArrayExpr.Union());
 }
 
-flatbuffers::Offset<SyntaxFormat::Expr> NodeWriter::SerializeExpr(AstExpr expr)
+flatbuffers::Offset<SyntaxFormat::Expr> NodeWriter::SerializeExpr(AstExpr node)
 {
-    if (expr == nullptr) {
+    if (node == nullptr) {
         return flatbuffers::Offset<SyntaxFormat::Expr>();
     }
     static std::unordered_map<AST::ASTKind, std::function<SyntaxFormatExpr(NodeWriter & nw, AstExpr expr)>>
@@ -718,9 +718,9 @@ flatbuffers::Offset<SyntaxFormat::Expr> NodeWriter::SerializeExpr(AstExpr expr)
             {ASTKind::ARRAY_EXPR, [](NodeWriter& nw, AstExpr expr) { return nw.SerializeArrayExpr(expr); }},
         };
     // Match ReplaceExpr func.
-    auto serializeFunc = serializeExprMap.find(expr->astKind);
+    auto serializeFunc = serializeExprMap.find(node->astKind);
     if (serializeFunc != serializeExprMap.end()) {
-        return serializeFunc->second(*this, expr);
+        return serializeFunc->second(*this, node);
     }
     Errorln("Expr Not Supported in Syntax Yet\n");
     return flatbuffers::Offset<SyntaxFormat::Expr>();

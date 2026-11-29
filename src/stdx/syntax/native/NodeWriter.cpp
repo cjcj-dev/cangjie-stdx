@@ -277,9 +277,9 @@ flatbuffers::Offset<SyntaxFormat::MatchCaseOther> NodeWriter::SerializeMatchCase
     return SyntaxFormat::CreateMatchCaseOther(builder, mcNodeBase, fbExpr, &arrowPos, fbExprOrdecls);
 }
 
-flatbuffers::Offset<SyntaxFormat::Pattern> NodeWriter::SerializePattern(AstPattern pattern)
+flatbuffers::Offset<SyntaxFormat::Pattern> NodeWriter::SerializePattern(AstPattern node)
 {
-    if (pattern == nullptr) {
+    if (node == nullptr) {
         return flatbuffers::Offset<SyntaxFormat::Pattern>();
     }
     static std::unordered_map<AST::ASTKind, std::function<SyntaxFormatPattern(NodeWriter & nw, AstPattern pattern)>>
@@ -302,9 +302,9 @@ flatbuffers::Offset<SyntaxFormat::Pattern> NodeWriter::SerializePattern(AstPatte
             {ASTKind::WILDCARD_PATTERN,
                 [](NodeWriter& nw, AstPattern pattern) { return nw.SerializeWildcardPattern(pattern); }},
         };
-    auto serializeFunc = serializePatternMap.find(pattern->astKind);
+    auto serializeFunc = serializePatternMap.find(node->astKind);
     if (serializeFunc != serializePatternMap.end()) {
-        return serializeFunc->second(*this, pattern);
+        return serializeFunc->second(*this, node);
     }
     Errorln("Unkown Pattern in libast Serialization.");
     return flatbuffers::Offset<SyntaxFormat::Pattern>();
@@ -699,9 +699,9 @@ flatbuffers::Offset<SyntaxFormat::Type> NodeWriter::SerializeConstantType(AstTyp
     return SyntaxFormat::CreateType(builder, fbTypeBase, SyntaxFormat::AnyType_CONSTANT_TYPE, fbConstantType.Union());
 }
 
-flatbuffers::Offset<SyntaxFormat::Type> NodeWriter::SerializeType(AstType type)
+flatbuffers::Offset<SyntaxFormat::Type> NodeWriter::SerializeType(AstType node)
 {
-    if (type == nullptr) {
+    if (node == nullptr) {
         return flatbuffers::Offset<SyntaxFormat::Type>();
     }
     static std::unordered_map<AST::ASTKind, std::function<SyntaxFormatType(NodeWriter & nw, AstType type)>>
@@ -718,9 +718,9 @@ flatbuffers::Offset<SyntaxFormat::Type> NodeWriter::SerializeType(AstType type)
             {ASTKind::CONSTANT_TYPE, [](NodeWriter& nw, AstType type) { return nw.SerializeConstantType(type); }},
         };
     // Serialize Type.
-    auto serializeFunc = serializeTypeMap.find(type->astKind);
+    auto serializeFunc = serializeTypeMap.find(node->astKind);
     if (serializeFunc != serializeTypeMap.end()) {
-        return serializeFunc->second(*this, type);
+        return serializeFunc->second(*this, node);
     }
     Errorln("Type Not Supported in Syntax Yet\n");
     return flatbuffers::Offset<SyntaxFormat::Type>();
@@ -924,9 +924,9 @@ flatbuffers::Offset<SyntaxFormat::Decl> NodeWriter::SerializePrimaryCtorDecl(Ast
     return SyntaxFormat::CreateDecl(builder, fbBase, SyntaxFormat::AnyDecl_PRIMARY_CTOR_DECL, fbPrimaryCtorDecl.Union());
 }
 
-flatbuffers::Offset<SyntaxFormat::Decl> NodeWriter::SerializeDecl(AstDecl decl)
+flatbuffers::Offset<SyntaxFormat::Decl> NodeWriter::SerializeDecl(AstDecl node)
 {
-    if (decl == nullptr) {
+    if (node == nullptr) {
         return flatbuffers::Offset<SyntaxFormat::Decl>();
     }
     static std::unordered_map<AST::ASTKind, std::function<SyntaxFormatDecl(NodeWriter & nw, AstDecl decl)>>
@@ -951,9 +951,9 @@ flatbuffers::Offset<SyntaxFormat::Decl> NodeWriter::SerializeDecl(AstDecl decl)
                 [](NodeWriter& nw, AstDecl decl) { return nw.SerializeVarWithPatternDecl(decl); }},
         };
     // Serialize Decl.
-    auto serializeFunc = serializeDeclMap.find(decl->astKind);
+    auto serializeFunc = serializeDeclMap.find(node->astKind);
     if (serializeFunc != serializeDeclMap.end()) {
-        return serializeFunc->second(*this, decl);
+        return serializeFunc->second(*this, node);
     }
     Errorln("Decl Not Supported in Syntax Yet\n");
     return flatbuffers::Offset<SyntaxFormat::Decl>();

@@ -78,7 +78,7 @@ uint8_t* ExportDiags(const std::vector<DiagnosticInfo>& diags, flatbuffers::Flat
 
 class NodeWriter {
 public:
-    NodeWriter(Ptr<AST::Node> nodePtr) : nodePtr(nodePtr), builder(INITIAL_FILE_SIZE)
+    NodeWriter(Ptr<AST::Node> node) : nodePtr(node), builder(INITIAL_FILE_SIZE)
     {
     }
     ~NodeWriter()
@@ -87,7 +87,7 @@ public:
     uint8_t* ExportNode(SourceManager* sm); // uint8_t* -> unsafePtr in CangJie
     bool isUnsupported = false;
 private:
-    std::vector<uint8_t> bufferData;
+    std::vector<uint8_t> bufferData{};
     Ptr<AST::Node> nodePtr = nullptr; // nodePtr is the AST node to be serialized
     flatbuffers::Offset<SyntaxFormat::DeclBase> emptyDeclBase = flatbuffers::Offset<SyntaxFormat::DeclBase>();
     flatbuffers::Offset<SyntaxFormat::NodeBase> emptyNodeBase = flatbuffers::Offset<SyntaxFormat::NodeBase>();
