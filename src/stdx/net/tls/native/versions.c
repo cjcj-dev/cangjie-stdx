@@ -50,7 +50,7 @@ extern int CJ_TLS_DYN_SetProtoVersions(SSL_CTX* ctx, enum TlsProtoVersion min, e
         sslVersionMax = TLS1_3_VERSION;
     }
 
-    ret = DYN_SSL_CTX_set_min_proto_version(ctx, sslVersionMin, dynMsg);
+    ret = (int)DYN_SSL_CTX_set_min_proto_version(ctx, sslVersionMin, dynMsg);
     if (dynMsg && dynMsg->found == false) {
         return -1;
     }
@@ -58,7 +58,7 @@ extern int CJ_TLS_DYN_SetProtoVersions(SSL_CTX* ctx, enum TlsProtoVersion min, e
         return ret;
     }
 
-    ret = DYN_SSL_CTX_set_max_proto_version(ctx, sslVersionMax, dynMsg);
+    ret = (int)DYN_SSL_CTX_set_max_proto_version(ctx, sslVersionMax, dynMsg);
     if (dynMsg && dynMsg->found == false) {
         return -1;
     }

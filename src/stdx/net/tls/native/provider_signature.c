@@ -201,7 +201,7 @@ static int KeylessPssPrepareBuffers(size_t dbLen, size_t saltLen, unsigned char*
     return 1;
 }
 
-static int KeylessPssFillSalt(unsigned char* salt, size_t saltLen, DynMsg* dynMsg)
+static int KeylessPssFillSalt(unsigned char* salt, int saltLen, DynMsg* dynMsg)
 {
     if (saltLen == 0) {
         return 1;
@@ -337,7 +337,7 @@ static int EncodePss(unsigned char* em, size_t emLen, size_t em_bits, const unsi
     if (!KeylessPssPrepareBuffers(dbLen, saltSize, &salt, &db, &dbmask, dynMsg)) {
         goto done;
     }
-    if (!KeylessPssFillSalt(salt, saltSize, dynMsg)) {
+    if (!KeylessPssFillSalt(salt, saltLen, dynMsg)) {
         goto done;
     }
     if (!KeylessPssComputeDigest(hashMd, mhash, hashLen, salt, saltSize, digest, dynMsg)) {
