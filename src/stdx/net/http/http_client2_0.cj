@@ -115,18 +115,18 @@ class HttpClient2 <: HttpClient {
                 return v
             }
             let newEngine = createEngine(key, isToProxy)
-            let published = synchronized(engineLock) {
+            let (published, replaced) = synchronized(engineLock) {
                 if (client.isClosed.load() || newEngine.shutdownStarted.load()) {
-                    false
+                    (false, None<HttpClientEngine2>)
+                } else if (let Some(v) <- engines.add(key, newEngine) && !refEq(v, newEngine) && !v.quit.load()) {
+                    // The connector may have published another engine reentrantly.
+                    closingEngines.getIfAbsent(key, ArrayList<HttpClientEngine2>()).add(v)
+                    (true, Some(v))
                 } else {
-                    engines.add(key, newEngine)
-                    if (let Some(v) <- current && !v.quit.load()) {
-                        closingEngines.getIfAbsent(key, ArrayList<HttpClientEngine2>()).add(v)
-                    }
-                    true
+                    (true, None<HttpClientEngine2>)
                 }
             }
-            (newEngine, current, published)
+            (newEngine, replaced, published)
         }
         if (!accepted) {
             try { engine.shutdown() } catch (_: Exception) {}
@@ -309,6 +309,7 @@ class HttpClientEngine2 {
     let conn: BufferedConn
     let quit: AtomicBool = AtomicBool(false)
     private let closeStarted = AtomicBool(false)
+    private let inFlightWriteFrames = AtomicInt64(0)
     let shutdownStarted = AtomicBool(false)
     private let onShutdown: (HttpClientEngine2) -> Unit
     // max stream id can be create in this connection, can be changed by goaway
@@ -528,7 +529,12 @@ class HttpClientEngine2 {
                     }
                     continue
                 }
-                let parseResult = parseFrame(activeStream, frame, cacheMap, nextSendId)
+                inFlightWriteFrames.fetchAdd(1)
+                let parseResult = try {
+                    parseFrame(activeStream, frame, cacheMap, nextSendId)
+                } finally {
+                    if (inFlightWriteFrames.fetchSub(1) == 1) { closeWhenDrained() }
+                }
                 if (!parseResult) {
                     if (activeStream.isClosed() && !isPushStream(frame.streamId)) {
                         discardStreamCache(frame.streamId, readyFrames, cacheMap)
@@ -995,9 +1001,13 @@ class HttpClientEngine2 {
         closeWhenDrained()
     }
 
+    // The final stream can be removed before its END_STREAM is flushed.
+    private func isDrained(): Bool {
+        activeStreamsSize() == 0 && inFlightWriteFrames.load() == 0
+    }
+
     private func closeWhenDrained(): Unit {
-        if (isClosing() && !shutdownStarted.load() && activeStreamsSize() == 0) {
-            // Purge may run on the writer; let it finish the frame before GOAWAY.
+        if (isClosing() && !shutdownStarted.load() && isDrained()) {
             spawn { try { close(msg: "Connection drained.") } catch (_: Exception) {} }
         }
     }
@@ -1193,7 +1203,7 @@ class HttpClientEngine2 {
             stream.readTimer.cancel()
             stream.closeConn()
         }
-        if (activeStreamsSize() == 0) {
+        if (isDrained()) {
             shutdown()
             return
         }

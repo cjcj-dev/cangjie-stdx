@@ -1261,6 +1261,109 @@ def run_h2_pool_lifecycle(binary: str, cert_path: str, key_path: str) -> None:
     assert not failures, "\n".join(failures)
 
 
+def run_h2_pool_shutdown_boundaries(binary: str, cert_path: str, key_path: str) -> None:
+    mode = "h2-client-pool-shutdown-boundaries"
+    h2_ctx = make_h2_server_ctx(cert_path, key_path)
+    h1_ctx = make_h2_server_ctx(cert_path, key_path)
+    h1_ctx.set_alpn_protocols(["http/1.1"])
+
+    def run_scenario(scenario: str) -> None:
+        with socket.create_server(("127.0.0.1", 0)) as server, \
+                socket.create_server(("127.0.0.1", 0)) as plain, ExitStack() as peers:
+            server.settimeout(8)
+            plain.settimeout(8)
+            address = f"https://127.0.0.1:{server.getsockname()[1]}"
+            plain_address = f"http://127.0.0.1:{plain.getsockname()[1]}"
+
+            def accept(listener, ctx=None):
+                raw, _ = listener.accept()
+                peers.enter_context(raw)
+                raw.settimeout(8)
+                if ctx is not None:
+                    return peers.enter_context(ctx.wrap_socket(raw, server_side=True))
+                return raw
+
+            def request() -> tuple[ssl.SSLSocket, int]:
+                conn = accept(server, h2_ctx)
+                fixture_h2_start(conn)
+                while True:
+                    kind, flags, sid, _ = recv_h2_frame(conn)
+                    if kind == FRAME_HEADERS:
+                        assert sid == 1
+                        return conn, flags
+
+            def http1_response(conn: socket.socket, path: bytes) -> None:
+                headers = b""
+                while b"\r\n\r\n" not in headers:
+                    chunk = conn.recv(4096)
+                    assert chunk, f"missing HTTP/1.1 request for {path!r}"
+                    headers += chunk
+                assert headers.startswith(b"GET " + path + b" HTTP/1.1\r\n"), headers
+                conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+
+            with subprocess.Popen([binary, mode, address, cert_path, scenario, plain_address], stdin=subprocess.PIPE,
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as proc:
+                final_seen = fallback_seen = False
+                try:
+                    if scenario == "write":
+                        conn, flags = request()
+                        assert not flags & FLAG_END_STREAM
+                        conn.sendall(h2_frame(FRAME_GOAWAY, 0, 0, struct.pack("!II", 1, 0)))
+                        fixture_h2_status(conn, 1, b"kept")
+                        ping = bytes(8)
+                        conn.sendall(h2_frame(FRAME_PING, 0, 0, ping))
+                        while recv_h2_frame(conn) != (FRAME_PING, FLAG_ACK, 0, ping):
+                            pass
+                        proc.stdin.write("release\n")
+                        proc.stdin.flush()
+                        while True:
+                            try:
+                                kind, flags, sid, _ = recv_h2_frame(conn)
+                            except EOFError:
+                                break
+                            if kind == FRAME_HEADERS and sid == 1 and flags & FLAG_END_STREAM:
+                                final_seen = True
+                    elif scenario == "alpn":
+                        first = accept(server, h1_ctx)
+                        assert first.selected_alpn_protocol() == "http/1.1"
+                        assert first.recv(1) == b"", "HTTP leaked on the negotiating connection"
+                        deadline = time.monotonic() + 8
+                        while time.monotonic() < deadline:
+                            if select.select([server], [], [], 0.1)[0]:
+                                http1_response(accept(server, h1_ctx), b"/late")
+                                fallback_seen = True
+                                break
+                            if proc.poll() is not None:
+                                break
+                    elif scenario == "direct-h1":
+                        assert accept(plain).recv(1) == b"", "request leaked after direct H1 connector closed Client"
+                    elif scenario == "reentrant":
+                        fixture_h2_status(request()[0], 1, b"inner")
+                        fixture_h2_status(request()[0], 1, b"outer")
+                    elif scenario == "mixed":
+                        http1_response(accept(plain), b"/idle")
+                        fixture_h2_status(request()[0], 1, b"mixed")
+                    out, err = proc.communicate(timeout=14)
+                    detail = f"wire_end={final_seen} fallback_request={fallback_seen}"
+                    assert proc.returncode == 0 and f"PASS {mode}\n" in out, (
+                        f"{scenario}: consumer rc={proc.returncode}; {detail}; {out}{err}"
+                    )
+                    assert scenario != "write" or final_seen, "peer never saw the final END_STREAM"
+                    assert not fallback_seen, "HTTP/1.1 fallback reached wire after Client.close()"
+                    print(f"CONTROL {mode} {scenario}=pass {detail}", flush=True)
+                finally:
+                    if proc.poll() is None:
+                        proc.kill()
+
+    failures = []
+    for scenario in ("write", "alpn", "direct-h1", "reentrant", "mixed"):
+        try:
+            run_scenario(scenario)
+        except Exception as e:
+            failures.append(f"{scenario}: {e!r}" if not str(e) else str(e))
+    assert not failures, "\n".join(failures)
+
+
 def run_h2_goaway_pool_rotation(binary: str, cert_path: str, key_path: str) -> None:
     mode = "h2-client-goaway-pool-rotation"
     ctx = make_h2_server_ctx(cert_path, key_path)
@@ -3065,6 +3168,8 @@ def main() -> int:
                 ("h2-client-goaway-initial-transport", lambda: run_h2_goaway_initial(args.bin, cert_path, key_path, 0, True)),
                 ("h2-client-goaway-pool-rotation", lambda: run_h2_goaway_pool_rotation(args.bin, cert_path, key_path)),
                 ("h2-client-pool-lifecycle", lambda: run_h2_pool_lifecycle(args.bin, cert_path, key_path)),
+                ("h2-client-pool-shutdown-boundaries",
+                 lambda: run_h2_pool_shutdown_boundaries(args.bin, cert_path, key_path)),
                 ("h2-ws-close-frame-before-rst", lambda: run_h2_ws_close_frame_before_rst(args.bin, cert_path, key_path)),
                 ("h2-client-half-close-concurrent", lambda: run_h2_client_half_close_concurrent(args.bin, cert_path, key_path)),
                 ("h2-client-logger-throw-no-hole", lambda: run_h2_client_logger_throw_no_hole(args.bin, cert_path, key_path)),

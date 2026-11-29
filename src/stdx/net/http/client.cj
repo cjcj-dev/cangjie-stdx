@@ -492,8 +492,13 @@ public class Client { // cjlint-ignore !G.ENU.01
      */
     public func close(): Unit {
         if (!isClosed.swap(true)) {
-            client1_1?.close()
-            client2_0?.close()
+            let (h1, h2) = synchronized(singletonLock) { (client1_1, client2_0) }
+            var firstError: ?Exception = None
+            try { h1?.close() } catch (e: Exception) { firstError = e }
+            try { h2?.close() } catch (e: Exception) {
+                if (firstError.isNone()) { firstError = e }
+            }
+            if (let Some(e) <- firstError) { throw e }
         }
     }
 
@@ -598,6 +603,7 @@ public class Client { // cjlint-ignore !G.ENU.01
             }
             return client.request(req)
         } catch (e: NegotiateException) {
+            ensureOpen()
             if (req.headers.getFirst(":protocol").isSome()) {
                 throw HttpException("H2 upgrade failed: ALPN negotiation failed.")
             }
@@ -1036,34 +1042,28 @@ public class Client { // cjlint-ignore !G.ENU.01
         }
     }
 
+    private func ensureOpen(): Unit {
+        if (isClosed.load()) { throw HttpException("Client is already closed.") }
+    }
+
     private func getOrCreateH1(): HttpClient {
-        if (let Some(client) <- client1_1) {
-            return client
-        }
-
         synchronized(singletonLock) {
-            if (let Some(client) <- client1_1) {
-                return client
-            }
-
+            ensureOpen()
+            if (let Some(client) <- client1_1) { return client }
             let client = HttpClient1(this)
             client1_1 = client
-            return client
+            client
         }
     }
 
     private func getOrCreateH2(): HttpClient {
-        match (client2_0) {
-            case Some(client) => client
-            case None => synchronized(singletonLock) {
-                match (client2_0) {
-                    case Some(client) => client
-                    case None =>
-                        let client = HttpClient2(this)
-                        client2_0 = client
-                        client
-                }
-            }
+        synchronized(singletonLock) {
+            ensureOpen()
+            if (let Some(client) <- client2_0) { return client }
+            let client = HttpClient2(this)
+            ensureOpen()
+            client2_0 = client
+            client
         }
     }
 }

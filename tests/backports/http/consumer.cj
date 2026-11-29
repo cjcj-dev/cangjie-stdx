@@ -9,7 +9,7 @@ import std.collection.ArrayList
 import std.env.getStdOut
 import std.fs.*
 import std.io.*
-import std.net.{SocketAddress, TcpSocket}
+import std.net.{SocketAddress, StreamingSocket, TcpSocket}
 import std.runtime.*
 import std.sync.{AtomicBool, AtomicInt64, SyncCounter}
 import std.time.MonoTime
@@ -1018,9 +1018,16 @@ class GatedTrailerBody <: InputStream {
     }
 }
 
+class HeldEnd {
+    let entered = SyncCounter(1)
+    let earlyClose = AtomicBool(false)
+    let written = AtomicBool(false)
+}
+
 class PoolLifecycleTls <: TlsConnection {
     private let called = AtomicBool(false)
-    PoolLifecycleTls(let delegate: TlsConnection, let closed: SyncCounter, let fail: Bool) {}
+    PoolLifecycleTls(let delegate: TlsConnection, let closed: SyncCounter, let fail: Bool,
+        let held!: ?HeldEnd = None) {}
 
     public prop localAddress: SocketAddress { get() { delegate.localAddress } }
     public prop remoteAddress: SocketAddress { get() { delegate.remoteAddress } }
@@ -1035,7 +1042,22 @@ class PoolLifecycleTls <: TlsConnection {
     public prop handshakeResult: ?TlsHandshakeResult { get() { delegate.handshakeResult } }
     public func handshake(timeout!: ?Duration): TlsHandshakeResult { delegate.handshake(timeout: timeout) }
     public func read(bytes: Array<Byte>): Int64 { delegate.read(bytes) }
-    public func write(bytes: Array<Byte>): Unit { delegate.write(bytes) }
+    public func write(bytes: Array<Byte>): Unit {
+        if (let Some(gate) <- held && bytes.size >= 9 && bytes[3] == 1 && (bytes[4] & 1) == 1 &&
+            bytes[5..9] == [0, 0, 0, 1]) {
+            gate.entered.dec()
+            // Hold the actual flush past the engine's one-second close grace period.
+            closed.waitUntilZero(timeout: 3 * Duration.second)
+            if (closed.count == 0) {
+                gate.earlyClose.store(true)
+                return
+            }
+            delegate.write(bytes)
+            gate.written.store(true)
+        } else {
+            delegate.write(bytes)
+        }
+    }
     public func isClosed(): Bool { delegate.isClosed() }
     public func toString(): String { delegate.toString() }
     public func close(): Unit {
@@ -1049,6 +1071,115 @@ class PoolLifecycleTls <: TlsConnection {
 
 class PoolLifecycleOwner {
     var client: ?Client = None
+}
+
+class PoolLifecycleTcp <: StreamingSocket {
+    PoolLifecycleTcp(let delegate: TcpSocket, let closed: SyncCounter, let fail: Bool) {}
+
+    public prop localAddress: SocketAddress { get() { delegate.localAddress } }
+    public prop remoteAddress: SocketAddress { get() { delegate.remoteAddress } }
+    public mut prop readTimeout: ?Duration {
+        get() { delegate.readTimeout }
+        set(v) { delegate.readTimeout = v }
+    }
+    public mut prop writeTimeout: ?Duration {
+        get() { delegate.writeTimeout }
+        set(v) { delegate.writeTimeout = v }
+    }
+    public func read(bytes: Array<Byte>): Int64 { delegate.read(bytes) }
+    public func write(bytes: Array<Byte>): Unit { delegate.write(bytes) }
+    public func isClosed(): Bool { delegate.isClosed() }
+    public func toString(): String { delegate.toString() }
+    public func close(): Unit {
+        delegate.close()
+        closed.dec()
+        if (fail) { throw HttpException("fixture H1 close failure") }
+    }
+}
+
+func h2PoolShutdownBoundaries(base: String, certPath: String, scenario: String, plain: String): Unit {
+    var cfg = TlsClientConfig()
+    cfg.supportedAlpnProtocols = ["h2", "http/1.1"]
+    cfg.verifyMode = CustomCA(X509Certificate.decodeFromPem(readFile(certPath)).map({ c => c }))
+    let connectorCfg = cfg
+    let attempts = AtomicInt64(0)
+    let first = SyncCounter(1)
+    let second = SyncCounter(1)
+    let held = HeldEnd()
+    let owner = PoolLifecycleOwner()
+    let client = ClientBuilder().noProxy().tlsConfig(cfg)
+        .readTimeout(8 * Duration.second).writeTimeout(8 * Duration.second)
+        .connector({ addr: SocketAddress =>
+            let i = attempts.fetchAdd(1)
+            if (scenario == "reentrant" && i == 0) {
+                check(body(owner.client.getOrThrow().send(h2Request(base + "/inner").build())) == "inner",
+                    "h2-pool-reentrant-inner-response")
+            }
+            let tcp = TcpSocket(addr)
+            tcp.connect()
+            if (scenario == "alpn") {
+                if (i == 0) { owner.client.getOrThrow().close() }
+                return tcp
+            }
+            if ((scenario == "mixed" && i == 0) || scenario == "direct-h1") {
+                if (scenario == "direct-h1") { owner.client.getOrThrow().close() }
+                return PoolLifecycleTcp(tcp, first, scenario == "mixed")
+            }
+            let tls = TlsSocket.client(tcp, clientConfig: connectorCfg)
+            tls.handshake()
+            PoolLifecycleTls(tls, if (i == 0) { first } else { second }, false,
+                held: if (scenario == "write") { Some(held) } else { None })
+        }).build()
+    owner.client = Some(client)
+    try {
+        if (scenario == "write") {
+            let input = GatedTrailerBody()
+            let response = spawn {
+                body(client.send(h2Request(base + "/held").post().body(input).trailer("x-final", "yes").build()))
+            }
+            check(readln() == "release", "h2-pool-final-response-barrier")
+            input.release.dec()
+            held.entered.waitUntilZero(timeout: 5 * Duration.second)
+            check(held.entered.count == 0 && response.get(5 * Duration.second) == "kept",
+                "h2-pool-final-write-started")
+            first.waitUntilZero(timeout: 7 * Duration.second)
+            check(first.count == 0 && held.written.load() && !held.earlyClose.load(),
+                "h2-retire-final-write-before-close")
+        } else if (scenario == "alpn" || scenario == "direct-h1") {
+            var rejected = false
+            try {
+                if (scenario == "alpn") {
+                    // Auto protocol selection allows fallback after negotiation.
+                    client.send(HttpRequestBuilder().url(base + "/late").get().build())
+                } else {
+                    client.send(HttpRequestBuilder().version(Protocol.HTTP1_1).url(plain + "/late").get().build())
+                }
+            } catch (e: HttpException) {
+                rejected = if (scenario == "alpn") { e.message == "Client is already closed." } else { true }
+            }
+            if (scenario == "alpn") {
+                check(rejected && attempts.load() == 1, "h2-alpn-close-stops-fallback")
+            } else {
+                check(rejected && attempts.load() == 1 && first.count == 0, "h1-connector-close-stops-publish")
+            }
+        } else if (scenario == "reentrant") {
+            check(body(client.send(h2Request(base + "/outer").build())) == "outer" && attempts.load() == 2,
+                "h2-pool-reentrant-outer-response")
+            client.close()
+            second.waitUntilZero(timeout: 4 * Duration.second)
+            check(first.count == 0 && second.count == 0, "h2-reentrant-replaced-owned")
+        } else {
+            let http1 = client.send(HttpRequestBuilder().version(Protocol.HTTP1_1).url(plain + "/idle").get().build())
+            check(http1.status == 200 && body(http1) == "" && first.count == 1, "h1-pool-idle-kept")
+            check(body(client.send(h2Request(base + "/mixed").build())) == "mixed", "h2-pool-mixed-response")
+            var firstFailure = false
+            try { client.close() } catch (e: HttpException) { firstFailure = e.message == "fixture H1 close failure" }
+            check(firstFailure && first.count == 0, "h1-pool-close-fault-injected")
+            check(second.count == 0, "h2-mixed-close-reaches-h2")
+        }
+    } finally {
+        client.close()
+    }
 }
 
 func h2PoolLifecycle(base: String, certPath: String, scenario: String): Unit {
@@ -1575,6 +1706,8 @@ main(args: Array<String>): Int64 {
         h2GoawayPoolRotation(args[1], args[2])
     } else if (mode == "h2-client-pool-lifecycle") {
         h2PoolLifecycle(args[1], args[2], args[3])
+    } else if (mode == "h2-client-pool-shutdown-boundaries") {
+        h2PoolShutdownBoundaries(args[1], args[2], args[3], args[4])
     } else if (mode.startsWith("h2-client-goaway-initial-")) {
         h2GoawayInitial(args[1], args[2], mode == "h2-client-goaway-initial-error",
             mode == "h2-client-goaway-initial-transport")
