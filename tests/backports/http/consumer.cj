@@ -1402,6 +1402,104 @@ func h2GoawayRefusedWriteAndH2Init(base: String, certPath: String, scenario: Str
     }
 }
 
+// Scripted connector for one CONNECT. No TCP socket or wall-clock ordering:
+// hold the DATA callback until the reader either closes or asks for more input.
+class ResetDrainTransport <: TlsConnection {
+    private var step = 0
+    private var pending: Array<Byte> = []
+    private var offset = 0
+    private let headers = SyncCounter(1)
+    private let data = SyncCounter(1)
+    let decision = SyncCounter(1)
+    let releaseWrite = SyncCounter(1)
+    let outcome = AtomicInt64(0)
+    private let closed = AtomicBool(false)
+    private let goawayRead = AtomicBool(false)
+
+    var addr: ?SocketAddress = None
+
+    public prop localAddress: SocketAddress { get() { addr.getOrThrow() } }
+    public prop remoteAddress: SocketAddress { get() { addr.getOrThrow() } }
+    public mut prop readTimeout: ?Duration { get() { None } set(_) {} }
+    public mut prop writeTimeout: ?Duration { get() { None } set(_) {} }
+    public prop handshakeResult: ?TlsHandshakeResult { get() { None } }
+    public func handshake(timeout!: ?Duration): TlsHandshakeResult { throw Exception("already connected") }
+    public func isClosed(): Bool { closed.load() }
+    public func toString(): String { "ResetDrainTransport" }
+
+    private func record(result: Int64): Unit {
+        if (outcome.compareAndSwap(0, result)) { decision.dec() }
+    }
+
+    public func close(): Unit {
+        closed.store(true)
+        if (goawayRead.load()) { record(1) }
+    }
+
+    public func write(bytes: Array<Byte>): Unit {
+        if (bytes.size >= 9 && bytes[5..9] == [0, 0, 0, 1]) {
+            if (bytes[3] == 1) {
+                headers.dec()
+            } else if (bytes[3] == 0) {
+                data.dec()
+                releaseWrite.waitUntilZero(timeout: 5 * Duration.second)
+                if (releaseWrite.count != 0) { record(3) }
+            }
+        }
+    }
+
+    public func read(buf: Array<Byte>): Int64 {
+        if (offset >= pending.size) {
+            step++
+            pending = match (step) {
+                case 1 => [0, 0, 6, 4, 0, 0, 0, 0, 0, 0, 8, 0, 0, 0, 1] // SETTINGS(ENABLE_CONNECT_PROTOCOL=1)
+                case 2 =>
+                    headers.waitUntilZero(timeout: 5 * Duration.second)
+                    check(headers.count == 0, "connect-headers-written")
+                    [0, 0, 1, 1, 4, 0, 0, 0, 1, 0x88] // :status 200
+                case 3 =>
+                    data.waitUntilZero(timeout: 5 * Duration.second)
+                    check(data.count == 0, "connect-data-written")
+                    [0, 0, 4, 3, 0, 0, 0, 0, 1, 0, 0, 0, 8] // RST_STREAM(CANCEL)
+                case 4 =>
+                    goawayRead.store(true)
+                    [0, 0, 8, 7, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0] // GOAWAY(NO_ERROR, last=1)
+                case _ =>
+                    record(2) // another read after GOAWAY; capture before returning EOF
+                    return 0
+            }
+            offset = 0
+        }
+        let avail = pending.size - offset
+        let n = if (buf.size < avail) { buf.size } else { avail }
+        pending.copyTo(buf, offset, 0, n)
+        offset += n
+        n
+    }
+}
+
+func h2PeerResetDrain(): Unit {
+    let t = ResetDrainTransport()
+    var cfg = TlsClientConfig()
+    cfg.supportedAlpnProtocols = ["h2"]
+    let client = ClientBuilder().noProxy().tlsConfig(cfg).connector({ addr: SocketAddress =>
+        t.addr = Some(addr)
+        t
+    }).build()
+    try {
+        let (response, socket) = client.connect("https://127.0.0.1", version: HTTP2_0)
+        let tunnel = socket.getOrThrow()
+        check(response.status == 200 && !tunnel.isClosed(), "connect-before-peer-reset")
+        tunnel.write([0x61])
+        t.decision.waitUntilZero(timeout: 4 * Duration.second)
+        check(t.decision.count == 0 && tunnel.isClosed(), "peer-reset-processed")
+        check(t.outcome.load() == 1, "peer-reset-drains-before-write-returns")
+    } finally {
+        t.releaseWrite.dec()
+        client.close()
+    }
+}
+
 class FailingAfterHeadersBody <: InputStream {
     public func read(_: Array<Byte>): Int64 {
         check(readln() == "cancel", "h2-cancelled-in-bound-cancel-barrier")
@@ -2033,6 +2131,8 @@ main(args: Array<String>): Int64 {
         h2PoolShutdownBoundaries(args[1], args[2], args[3], args[4])
     } else if (mode == "h2-client-goaway-refused-write-and-h2-init") {
         h2GoawayRefusedWriteAndH2Init(args[1], args[2], args[3])
+    } else if (mode == "h2-goaway-peer-reset-drain") {
+        h2PeerResetDrain()
     } else if (mode == "h2-goaway-cancelled-in-bound-write-shutdown") {
         h2GoawayCancelledInBoundWriteShutdown(args[1], args[2])
     } else if (mode.startsWith("h2-client-goaway-initial-")) {

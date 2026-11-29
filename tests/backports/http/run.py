@@ -3430,6 +3430,7 @@ def main() -> int:
                  lambda: run_h2_pool_shutdown_boundaries(args.bin, cert_path, key_path)),
                 ("h2-client-goaway-refused-write-and-h2-init",
                  lambda: run_h2_goaway_refused_write_and_h2_init(args.bin, cert_path, key_path)),
+                ("h2-goaway-peer-reset-drain", lambda: run_consumer(args.bin, ["h2-goaway-peer-reset-drain"])),
                 ("h2-goaway-cancelled-in-bound-write-shutdown",
                  lambda: run_h2_goaway_cancelled_in_bound_write_shutdown(args.bin, cert_path, key_path)),
                 ("h2-ws-close-frame-before-rst", lambda: run_h2_ws_close_frame_before_rst(args.bin, cert_path, key_path)),

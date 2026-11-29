@@ -751,7 +751,10 @@ class ClientStream {
         synchronized(statusLock) {
             match (status) {
                 case Idle => throw HttpConnectionException(ProtocolError, "Received rstStream frame on idle stream.")
-                case _ => status = Closed
+                case _ =>
+                    // Publish the reset before purgeStream checks for pending writes.
+                    cancelled.store(true)
+                    status = Closed
             }
         }
         writeTimer.cancel()
