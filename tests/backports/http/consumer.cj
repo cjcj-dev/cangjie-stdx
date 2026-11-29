@@ -1073,6 +1073,62 @@ class PoolLifecycleOwner {
     var client: ?Client = None
 }
 
+// Independent, single-response connections. Leaving a body unread keeps its
+// connection in use; consuming it returns that connection to the idle list.
+class BatchCloseSocket <: StreamingSocket {
+    BatchCloseSocket(let addr: SocketAddress, let closeOrder: AtomicInt64, let first: Exception) {}
+    let calls = AtomicInt64(0)
+    private let reply = "HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\nx".toArray()
+    private var offset = 0
+
+    public prop localAddress: SocketAddress { get() { addr } }
+    public prop remoteAddress: SocketAddress { get() { addr } }
+    public mut prop readTimeout: ?Duration { get() { None } set(_) {} }
+    public mut prop writeTimeout: ?Duration { get() { None } set(_) {} }
+    public func isClosed(): Bool { calls.load() != 0 }
+    public func toString(): String { "BatchCloseSocket" }
+    public func read(buf: Array<Byte>): Int64 {
+        let n = min(buf.size, reply.size - offset)
+        reply.copyTo(buf, offset, 0, n)
+        offset += n
+        n
+    }
+    public func write(_: Array<Byte>): Unit {}
+    public func close(): Unit {
+        calls.fetchAdd(1)
+        match (closeOrder.fetchAdd(1)) {
+            case 0 => throw first
+            case 1 => throw Exception("later close failure")
+            case _ => ()
+        }
+    }
+}
+
+func h1BatchClose(): Unit {
+    let sockets = ArrayList<BatchCloseSocket>()
+    let order = AtomicInt64(0)
+    let first = HttpException("first close failure")
+    let client = ClientBuilder().noProxy().poolSize(3).connector({ addr: SocketAddress =>
+        let socket = BatchCloseSocket(addr, order, first)
+        sockets.add(socket)
+        socket
+    }).build()
+    for (port in [8001, 8002]) {
+        let req = HttpRequestBuilder().version(Protocol.HTTP1_1).url("http://127.0.0.1:${port}/").get().build()
+        let a = client.send(req)
+        let b = client.send(req)
+        let c = client.send(req)
+        check(c.status == 200 && body(a) == "x" && body(b) == "x", "two-idle-one-in-use")
+    }
+    check(sockets.size == 6 && order.load() == 0, "six-open-before-close")
+    let original = try { client.close(); false } catch (e: Exception) { refEq(e, first) }
+    check(original, "batch-close-propagates-first-error")
+    client.close()
+    for (socket in sockets) {
+        check(socket.calls.load() == 1, "batch-close-reaches-every-socket-once")
+    }
+}
+
 class PoolLifecycleTcp <: StreamingSocket {
     PoolLifecycleTcp(let delegate: TcpSocket, let closed: SyncCounter, let fail: Bool) {}
 
@@ -2248,6 +2304,8 @@ main(args: Array<String>): Int64 {
         h2PoolShutdownBoundaries(args[1], args[2], args[3], args[4])
     } else if (mode == "h2-client-goaway-refused-write-and-h2-init") {
         h2GoawayRefusedWriteAndH2Init(args[1], args[2], args[3])
+    } else if (mode == "h1-batch-close") {
+        h1BatchClose()
     } else if (mode == "h2-goaway-peer-reset-drain") {
         h2PeerResetDrain()
     } else if (mode == "h2-goaway-purged-peer-reset-drain") {

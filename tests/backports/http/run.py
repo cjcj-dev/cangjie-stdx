@@ -3368,6 +3368,8 @@ def main() -> int:
                 ("h2-trailers-response-filter", lambda: run_consumer(args.bin, ["h2-trailers-response-filter", h2_stdx_base, cert_path])),
                 ("h2-trailers-reject", lambda: run_consumer(args.bin, ["h2-trailers-reject", h2_stdx_base, cert_path])),
 
+                ("h1-batch-close", lambda: run_consumer(args.bin, ["h1-batch-close"])),
+
                 # #17 H1 pool wait/release/close
                 ("h1-pool-wait", lambda: run_consumer(args.bin, ["h1-pool-wait", h1_mock_base])),
                 ("h1-pool-close", lambda: run_consumer(args.bin, ["h1-pool-close", h1_mock_base])),

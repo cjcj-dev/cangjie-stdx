@@ -148,13 +148,23 @@ class HttpClient1 <: HttpClient {
         if (client.logger.enabled(LogLevel.TRACE)) {
             httpLogTrace(client.logger, "[HttpClient1#close] start to close")
         }
+        let pending = ArrayList<HttpEngine1>()
         synchronized(mapMtx) {
             isClosed = true
-            for ((_, engine) in h1EngineMap) {
-                engine.close()
+            for (engine in h1EngineMap.values()) {
+                pending.add(engine)
             }
             h1EngineMap.clear()
         }
+        var firstError: ?Exception = None
+        for (engine in pending) {
+            try {
+                engine.close()
+            } catch (e: Exception) {
+                if (firstError.isNone()) { firstError = e }
+            }
+        }
+        if (let Some(e) <- firstError) { throw e }
     }
 }
 
@@ -705,6 +715,7 @@ class HttpEngine1 {
 
     func close(): Unit {
         httpLogDebug(logger, "[HttpEngine1#close] close_begin_connNum: ${connNum.load()}")
+        var firstError: ?Exception = None
         for (index in 0..2) {
             synchronized(connLock[index]) {
                 // close connNode in pool; idle connections already stopped
@@ -712,7 +723,11 @@ class HttpEngine1 {
                 // and account for the idle count
                 var idleRemoved: Int64 = 0
                 while (let Some(connNode) <- connPool[index].prepop()) {
-                    connNode.close()
+                    try {
+                        connNode.close()
+                    } catch (e: Exception) {
+                        if (firstError.isNone()) { firstError = e }
+                    }
                     idleRemoved++
                 }
                 if (idleRemoved > 0) {
@@ -724,7 +739,12 @@ class HttpEngine1 {
                 // idempotent)
                 while (let Some(connNode) <- connInUse[index].prepop()) {
                     if (!connNode.isClosed.load()) {
-                        closeConn(connNode)
+                        try {
+                            connNode.close()
+                        } catch (e: Exception) {
+                            if (firstError.isNone()) { firstError = e }
+                        }
+                        connNum.fetchAdd(-1)
                     }
                     connNode.writeTimer.cancel()
                     connNode.readTimer.cancel()
@@ -734,6 +754,7 @@ class HttpEngine1 {
         }
         // wake up waiting requests so they can observe the closed state
         notifyConnAvail()
+        if (let Some(e) <- firstError) { throw e }
         httpLogDebug(logger, "[HttpEngine1#close] close_end_connNum: ${connNum.load()}")
     }
 }
