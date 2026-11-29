@@ -56,8 +56,8 @@ endif()
 set(LINK_FLAGS "")
 set(STRIP_FLAG "-s")
 
-set(COMMON_WARNING_FLAGS "-Wextra -Wno-implicit-function-declaration -Wno-unused-parameter -Wformat=2 -Wno-format-nonliteral -Wframe-larger-than=100000 -Wvla -Wunused -Wfloat-equal")
-set(C_FLAGS "${WARNINGS_SETTINGS} ${C_OTHER_FLAGS} ${OTHER_FLAGS} ${COMMON_WARNING_FLAGS} -Wstrict-prototypes -std=gnu11 -Wshadow")
+set(COMMON_WARNING_FLAGS "-Wextra -Wno-unused-parameter -Wformat=2 -Wno-format-nonliteral -Wframe-larger-than=100000 -Wvla -Wunused -Wfloat-equal")
+set(C_FLAGS "${WARNINGS_SETTINGS} ${C_OTHER_FLAGS} ${OTHER_FLAGS} ${COMMON_WARNING_FLAGS} -Wno-implicit-function-declaration -Wstrict-prototypes -std=gnu11 -Wshadow")
 set(CPP_FLAGS "${WARNINGS_SETTINGS} ${CXX_OTHER_FLAGS} ${OTHER_FLAGS} ${COMMON_WARNING_FLAGS} -Wnon-virtual-dtor -Wdelete-non-virtual-dtor -Woverloaded-virtual -std=c++11 -Wswitch-default -Wcast-qual -Wcast-align")
 
 set(CMAKE_C_FLAGS "${C_FLAGS}")
