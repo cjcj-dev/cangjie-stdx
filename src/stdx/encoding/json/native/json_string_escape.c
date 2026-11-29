@@ -106,8 +106,8 @@ int64_t CJ_JSON_WriteBufferAppendUint(uint8_t* buffer, const uint64_t num)
     int64_t index = 0, numStartPos = 0;
     uint64_t unum = num;
     do {
-        buffer[index++] = unum % 10 + '0'; // mod 10
-        unum /= 10;                        // mod 10
+        buffer[index++] = (uint8_t)('0' + unum % 10);
+        unum /= 10;
     } while (unum > 0);
 
     uint8_t temp;
