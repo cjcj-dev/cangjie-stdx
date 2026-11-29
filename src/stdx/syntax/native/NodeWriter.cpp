@@ -12,6 +12,12 @@
 
 #include "NodeWriter.h"
 
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Weffc++"
+#pragma GCC diagnostic ignored "-Wshadow"
+#pragma GCC diagnostic ignored "-Wpragmas"
+#endif
 #include "cangjie/AST/ASTCasting.h"
 #include "cangjie/AST/Node.h"
 #include "cangjie/AST/Utils.h"
@@ -19,8 +25,20 @@
 #include "cangjie/Basic/Match.h"
 #include "cangjie/Basic/Print.h"
 #include "cangjie/Basic/SourceManager.h"
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic pop
+#endif
 #include "flatbuffers/StdxSyntaxFormat_generated.h"
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Weffc++"
+#pragma GCC diagnostic ignored "-Wshadow"
+#pragma GCC diagnostic ignored "-Wpragmas"
+#endif
 #include "cangjie/Basic/DiagnosticEmitter.h"
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic pop
+#endif
 
 using namespace Cangjie;
 using namespace AST;

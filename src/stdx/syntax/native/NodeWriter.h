@@ -20,10 +20,19 @@
 #include <vector>
 
 #include "flatbuffers/StdxSyntaxFormat_generated.h"
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Weffc++"
+#pragma GCC diagnostic ignored "-Wshadow"
+#pragma GCC diagnostic ignored "-Wpragmas"
+#endif
 #include "cangjie/Basic/Print.h"
 #include "cangjie/Basic/SourceManager.h"
 #include "cangjie/AST/Node.h"
 #include "cangjie/Basic/DiagnosticEmitter.h"
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic pop
+#endif
 using namespace Cangjie;
 
 using AstNode = Ptr<const Cangjie::AST::Node>;

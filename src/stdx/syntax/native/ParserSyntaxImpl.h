@@ -15,7 +15,16 @@
 #ifndef CANGJIE_PARSER_SYNTAX_IMPL_H
 #define CANGJIE_PARSER_SYNTAX_IMPL_H
 
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Weffc++"
+#pragma GCC diagnostic ignored "-Wshadow"
+#pragma GCC diagnostic ignored "-Wpragmas"
+#endif
 #include "cangjie/Parse/Parser.h"
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic pop
+#endif
 
 using namespace Cangjie;
 using namespace Cangjie::AST;

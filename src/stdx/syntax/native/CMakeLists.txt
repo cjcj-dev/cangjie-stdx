@@ -97,7 +97,6 @@ endif()
 target_compile_options(${libname}-objs PRIVATE ${CMAKE_C_COVERAGE_FLAGS})
 # SDK headers and flatc output are external inputs to the syntax bridge.
 target_include_directories(${libname}-objs SYSTEM PRIVATE
-    ${syntax_compiler_includes}
     ${CANGJIE_INC_DIR}
     ${CMAKE_BINARY_DIR}/include
     ${FLATBUFFERS_INCLUDE_DIR})
