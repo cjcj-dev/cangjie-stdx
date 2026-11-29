@@ -562,7 +562,8 @@ function(add_cangjie_library target_name
             set(bc_cangjie_path ${CMAKE_SOURCE_DIR}/${target_dir}/${lowercase_build_type}/stdx)
         endif()
     else()
-        set(bc_depends ${resolved_depends} ${CANGJIELIB_SOURCE_DIR} ${target_name})
+        # The target orders the two compiles; the file inputs trigger incremental rebuilds.
+        set(bc_depends ${resolved_depends} ${source_files} ${CANGJIELIB_SOURCE_DIR} ${target_name})
         set(bc_cangjie_path ${CMAKE_BINARY_DIR}/modules/${output_cj_lib_dir})
     endif()
     # The postBuild bitcode target compiles against published modules. The in-build
