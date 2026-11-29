@@ -11,7 +11,7 @@
 #include <stdint.h>
 #include "utf8_fix.h"
 
-static inline __attribute__((always_inline)) uint8_t countl_one(uint8_t byte)
+static inline __attribute__((always_inline)) int countl_one(uint8_t byte)
 {
     // The result of __builtin_clz is undefined for 0.
     // Just return 8.
@@ -25,7 +25,7 @@ static inline __attribute__((always_inline)) uint8_t countl_one(uint8_t byte)
 // Forces a byte to be a valid UTF-8 continuation byte.
 static inline __attribute__((always_inline)) void ForceContinuationByte(uint8_t* byte)
 {
-    *byte = (*byte | (1u << 7u)) & ~(1u << 6u);
+    *byte = (*byte & 0x3f) | 0x80;
 }
 
 int64_t CJ_fix_to_utf8(uint8_t* data, int64_t data_len)
