@@ -16,7 +16,7 @@ import stdx.encoding.url.*
 import stdx.net.tls.common.*
 import stdx.log.*
 
-// Carries an unpublished engine across the handshake lock boundary.
+// Carries an unpublished engine and its original write error to the acquisition caller.
 private class InitialWriteFailure <: Exception {
     InitialWriteFailure(let engine: HttpClientEngine2, let original: Exception) {}
 }
@@ -28,6 +28,8 @@ class HttpClient2 <: HttpClient {
     let closingEngines = HashMap<ConnectMapKey, ArrayList<HttpClientEngine2>>(0)
     let engineLock = Mutex()
     private let connectLock = Mutex()
+    private let connectCond: Condition
+    private let inFlightConnects = HashMap<ConnectMapKey, Thread>()
     let connector: Connector
     let tlsConfig: TlsConfig
     let proxy: String
@@ -38,6 +40,7 @@ class HttpClient2 <: HttpClient {
     let writeTimeout: Duration
 
     init(client: Client) {
+        synchronized(connectLock) { connectCond = connectLock.condition() }
         this.client = client
         this.connector = client.connector
         this.readTimeout = client.readTimeout
@@ -67,6 +70,7 @@ class HttpClient2 <: HttpClient {
     }
 
     func close(): Unit {
+        synchronized(connectLock) { connectCond.notifyAll() }
         let pending = ArrayList<HttpClientEngine2>()
         synchronized(engineLock) {
             for (engine in engines.values()) {
@@ -118,15 +122,26 @@ class HttpClient2 <: HttpClient {
     }
 
     private func acquireInitializedEngine(key: ConnectMapKey, isToProxy: Bool): HttpClientEngine2 {
-        let (engine, previous, accepted) = synchronized(connectLock) {
-            let current = synchronized(engineLock) { engines.get(key) }
-            if (client.isClosed.load()) {
-                throw HttpException("Client is already closed.")
+        var isOwner = false
+        synchronized(connectLock) {
+            while (true) {
+                if (client.isClosed.load()) { throw HttpException("Client is already closed.") }
+                let current = synchronized(engineLock) { engines.get(key) }
+                if (let Some(v) <- current && !v.quit.load() && !v.isClosing() &&
+                    v.lastStreamId.load() < v.maxStreamId.load()) {
+                    return v
+                }
+                if (let Some(owner) <- inFlightConnects.get(key)) {
+                    if (refEq(owner, Thread.currentThread)) { break }
+                    connectCond.wait()
+                } else {
+                    inFlightConnects.add(key, Thread.currentThread)
+                    isOwner = true
+                    break
+                }
             }
-            if (let Some(v) <- current && !v.quit.load() && !v.isClosing() &&
-                v.lastStreamId.load() < v.maxStreamId.load()) {
-                return v
-            }
+        }
+        let (engine, previous, accepted) = try {
             let newEngine = createEngine(key, isToProxy)
             let (published, replaced) = synchronized(engineLock) {
                 if (client.isClosed.load() || newEngine.shutdownStarted.load()) {
@@ -140,6 +155,13 @@ class HttpClient2 <: HttpClient {
                 }
             }
             (newEngine, replaced, published)
+        } finally {
+            if (isOwner) {
+                synchronized(connectLock) {
+                    inFlightConnects.remove(key)
+                    connectCond.notifyAll()
+                }
+            }
         }
         if (!accepted) {
             try { engine.shutdown() } catch (_: Exception) {}

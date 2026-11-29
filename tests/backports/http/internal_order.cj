@@ -249,6 +249,7 @@ private func settingsAckRollback(): Unit {
 }
 
 private class PoolOrderSocket <: TlsConnection {
+    var onConnect: () -> Unit = { => () }
     var onWrite: () -> Unit = { => () }
     var onClose: () -> Unit = { => () }
     let goaway = SyncCounter(1)
@@ -298,23 +299,39 @@ private func availableToPeer(lock: Mutex): Bool {
     probe.get(ORDER_TIMEOUT)
 }
 
-private func prefaceCleanupLock(): Unit {
+private func prefaceCleanupLock(reentrant!: Bool = false): Unit {
     let socket = PoolOrderSocket()
-    let owner = ClientBuilder().noProxy().tlsConfig(TlsClientConfig()).connector({ _ => socket }).build()
+    let owner = ClientBuilder().noProxy().tlsConfig(TlsClientConfig()).connector({ _ =>
+        socket.onConnect()
+        socket
+    }).build()
     let pool = HttpClient2(owner)
+    let request = { => pool.request(HttpRequestBuilder().url("https://127.0.0.1").version(HTTP2_0).get().build()) }
+    let first = AtomicBool(true)
+    if (reentrant) {
+        socket.onConnect = { =>
+            if (first.compareAndSwap(true, false)) { request() }
+        }
+    }
     let failure = HttpException("fixture preface write")
     let closedOutside = AtomicBool(false)
-    socket.onWrite = { =>
-        expectOrder(!availableToPeer(pool.connectLock), "expected serialized handshake")
-        throw failure
+    let closes = AtomicInt64(0)
+    synchronized(pool.connectLock) {
+        expectOrder(!availableToPeer(pool.connectLock), "probe must detect a held mutex")
     }
-    socket.onClose = { => closedOutside.store(availableToPeer(pool.connectLock)) }
+    socket.onWrite = { => throw failure }
+    socket.onClose = { =>
+        closes.fetchAdd(1)
+        closedOutside.store(availableToPeer(pool.connectLock))
+    }
     try {
         let original = try {
-            pool.request(HttpRequestBuilder().url("https://127.0.0.1").version(HTTP2_0).get().build())
+            request()
             false
         } catch (e: Exception) { refEq(e, failure) }
         expectOrder(original, "write failure identity changed")
+        expectOrder(closes.load() == 1, "expected one transport close")
+        println("reentrant=${reentrant} close.tryLock=${closedOutside.load()}")
         expectOrder(closedOutside.load(), "preface cleanup must release connectLock")
     } finally {
         pool.close()
@@ -348,6 +365,11 @@ private func poolRetirementEviction(): Unit {
 }
 
 main(args: Array<String>): Int64 {
+    if (args.size == 1 && args[0] == "--reentrant-preface-lock") {
+        prefaceCleanupLock(reentrant: true)
+        println("PASS reentrant-preface-cleanup-lock")
+        return 0
+    }
     if (args.size == 1 && args[0] == "--preface-lock") {
         prefaceCleanupLock()
         println("PASS preface-cleanup-lock")
