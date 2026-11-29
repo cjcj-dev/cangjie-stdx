@@ -364,7 +364,44 @@ private func poolRetirementEviction(): Unit {
     }
 }
 
+// Sample the real admission state on a nested cold miss without blocking a peer.
+private func nestedColdRegistration(): Unit {
+    let socket = PoolOrderSocket()
+    let client = ClientBuilder().noProxy().tlsConfig(TlsClientConfig()).connector({ _ =>
+        socket.onConnect()
+        socket
+    }).build()
+    let pool = HttpClient2(client)
+    let probe = HttpException("registration sampled")
+    let depths = ArrayList<Int64>()
+    let request = { port: Int64 => pool.request(HttpRequestBuilder().url("https://127.0.0.1:${port}")
+        .version(HTTP2_0).get().build()) }
+    socket.onConnect = { =>
+        depths.add(synchronized(pool.connectLock) { pool.inFlightConnects.size })
+        if (depths.size == 1) { request(444) }
+        throw probe
+    }
+    try {
+        try {
+            request(443)
+        } catch (e: Exception) {
+            if (!refEq(e, probe)) { throw e }
+        }
+        expectOrder(depths.size == 2 && depths[0] == 1, "expected an outer owner and a nested connector")
+        expectOrder(synchronized(pool.connectLock) { pool.inFlightConnects.size == 0 }, "outer registration survived")
+        println("outer=${depths[0]} nested=${depths[1]}")
+        expectOrder(depths[1] == 1, "nested cold miss registered a second key")
+    } finally {
+        pool.close()
+    }
+}
+
 main(args: Array<String>): Int64 {
+    if (args.size == 1 && args[0] == "--nested-cold-registration") {
+        nestedColdRegistration()
+        println("PASS nested-cold-registration")
+        return 0
+    }
     if (args.size == 1 && args[0] == "--reentrant-preface-lock") {
         prefaceCleanupLock(reentrant: true)
         println("PASS reentrant-preface-cleanup-lock")

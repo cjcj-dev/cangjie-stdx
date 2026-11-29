@@ -131,8 +131,9 @@ class HttpClient2 <: HttpClient {
                     v.lastStreamId.load() < v.maxStreamId.load()) {
                     return v
                 }
-                if (let Some(owner) <- inFlightConnects.get(key)) {
-                    if (refEq(owner, Thread.currentThread)) { break }
+                // Only top-level callers register or wait; an owner cannot depend on another owner.
+                if (inFlightConnects.any({ _, owner => refEq(owner, Thread.currentThread) })) { break }
+                if (inFlightConnects.contains(key)) {
                     connectCond.wait()
                 } else {
                     inFlightConnects.add(key, Thread.currentThread)
