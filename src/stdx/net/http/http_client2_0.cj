@@ -309,7 +309,7 @@ class HttpClientEngine2 {
     let conn: BufferedConn
     let quit: AtomicBool = AtomicBool(false)
     private let closeStarted = AtomicBool(false)
-    private let inFlightWriteFrames = AtomicInt64(0)
+    private let inFlightWriteStreamId = AtomicUInt32(0)
     let shutdownStarted = AtomicBool(false)
     private let onShutdown: (HttpClientEngine2) -> Unit
     // max stream id can be create in this connection, can be changed by goaway
@@ -529,11 +529,12 @@ class HttpClientEngine2 {
                     }
                     continue
                 }
-                inFlightWriteFrames.fetchAdd(1)
+                inFlightWriteStreamId.store(frame.streamId)
                 let parseResult = try {
                     parseFrame(activeStream, frame, cacheMap, nextSendId)
                 } finally {
-                    if (inFlightWriteFrames.fetchSub(1) == 1) { closeWhenDrained() }
+                    inFlightWriteStreamId.store(0)
+                    closeWhenDrained()
                 }
                 if (!parseResult) {
                     if (activeStream.isClosed() && !isPushStream(frame.streamId)) {
@@ -1001,9 +1002,11 @@ class HttpClientEngine2 {
         closeWhenDrained()
     }
 
-    // The final stream can be removed before its END_STREAM is flushed.
+    // Allow shutdown to unblock a writer for a stream refused by GOAWAY.
     private func isDrained(): Bool {
-        activeStreamsSize() == 0 && inFlightWriteFrames.load() == 0
+        if (activeStreamsSize() != 0) { return false }
+        let streamId = inFlightWriteStreamId.load()
+        streamId == 0 || isStreamRefused(streamId)
     }
 
     private func closeWhenDrained(): Unit {

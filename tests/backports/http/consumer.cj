@@ -9,9 +9,9 @@ import std.collection.ArrayList
 import std.env.getStdOut
 import std.fs.*
 import std.io.*
-import std.net.{SocketAddress, StreamingSocket, TcpSocket}
+import std.net.{SocketAddress, SocketException, StreamingSocket, TcpSocket}
 import std.runtime.*
-import std.sync.{AtomicBool, AtomicInt64, SyncCounter}
+import std.sync.{AtomicBool, AtomicInt64, Mutex, SyncCounter}
 import std.time.MonoTime
 import stdx.crypto.keys.GeneralPrivateKey
 import stdx.crypto.kit.*
@@ -1182,6 +1182,226 @@ func h2PoolShutdownBoundaries(base: String, certPath: String, scenario: String, 
     }
 }
 
+class RefusedWriteTls <: TlsConnection {
+    private let armed = AtomicBool(true)
+    private let closeOnce = AtomicBool(false)
+    RefusedWriteTls(let delegate: TlsConnection, let closed: SyncCounter,
+        let unblocked: SyncCounter, let unblockedByClose: AtomicBool) {}
+
+    public prop localAddress: SocketAddress { get() { delegate.localAddress } }
+    public prop remoteAddress: SocketAddress { get() { delegate.remoteAddress } }
+    public mut prop readTimeout: ?Duration {
+        get() { delegate.readTimeout }
+        set(v) { delegate.readTimeout = v }
+    }
+    public mut prop writeTimeout: ?Duration {
+        get() { delegate.writeTimeout }
+        set(v) { delegate.writeTimeout = v }
+    }
+    public prop handshakeResult: ?TlsHandshakeResult { get() { delegate.handshakeResult } }
+    public func handshake(timeout!: ?Duration): TlsHandshakeResult { delegate.handshake(timeout: timeout) }
+    public func read(bytes: Array<Byte>): Int64 { delegate.read(bytes) }
+    public func write(bytes: Array<Byte>): Unit {
+        if (bytes.size >= 9 && bytes[3] == 0 && bytes[5..9] == [0, 0, 0, 1] &&
+            armed.compareAndSwap(true, false)) {
+            say("REFUSED_DATA_WRITE_ENTERED")
+            closed.waitUntilZero(timeout: 3 * Duration.second)
+            let byClose = closed.count == 0
+            unblockedByClose.store(byClose)
+            unblocked.dec()
+            if (byClose) {
+                throw SocketException("fixture transport closed")
+            }
+            throw SocketException("fixture write unblock timeout")
+        }
+        delegate.write(bytes)
+    }
+    public func isClosed(): Bool { delegate.isClosed() }
+    public func toString(): String { delegate.toString() }
+    public func close(): Unit {
+        if (!closeOnce.swap(true)) {
+            closed.dec()
+        }
+        delegate.close()
+    }
+}
+
+class InitLockOrderLogger <: Logger {
+    let logLock = Mutex()
+    let initEntered = SyncCounter(1)
+    let closerLocked = SyncCounter(1)
+    let closeLogs = AtomicInt64(0)
+    private let once = AtomicBool(true)
+    private var current = LogLevel.DEBUG
+
+    public mut prop level: LogLevel {
+        get() { current }
+        set(v) { current = v }
+    }
+
+    public func withAttrs(_: Array<Attr>): Logger { this }
+    public func isClosed(): Bool { false }
+    public func close(): Unit {}
+
+    public func log(record: LogRecord): Unit {
+        if (record.message.contains("[HttpClient2#init]") && once.compareAndSwap(true, false)) {
+            initEntered.dec()
+            closerLocked.waitUntilZero(timeout: 4 * Duration.second)
+            synchronized(logLock) {}
+            return
+        }
+        synchronized(logLock) {
+            if (record.message.contains("[HttpClient2#close]")) {
+                closeLogs.fetchAdd(1)
+            }
+        }
+    }
+}
+
+class InitReentrantLogger <: Logger {
+    let innerOk = AtomicBool(false)
+    let closeLogs = AtomicInt64(0)
+    private let once = AtomicBool(true)
+    private var current = LogLevel.DEBUG
+
+    InitReentrantLogger(let owner: PoolLifecycleOwner, let base: String) {}
+
+    public mut prop level: LogLevel {
+        get() { current }
+        set(v) { current = v }
+    }
+
+    public func withAttrs(_: Array<Attr>): Logger { this }
+    public func isClosed(): Bool { false }
+    public func close(): Unit {}
+
+    public func log(record: LogRecord): Unit {
+        if (record.message.contains("[HttpClient2#init]") && once.compareAndSwap(true, false)) {
+            let resp = owner.client.getOrThrow().send(h2Request(base + "/inner").build())
+            innerOk.store(body(resp) == "inner")
+        } else if (record.message.contains("[HttpClient2#close]")) {
+            closeLogs.fetchAdd(1)
+        }
+    }
+}
+
+func h2GoawayRefusedWriteAndH2Init(base: String, certPath: String, scenario: String): Unit {
+    var cfg = TlsClientConfig()
+    cfg.supportedAlpnProtocols = ["h2"]
+    cfg.verifyMode = CustomCA(X509Certificate.decodeFromPem(readFile(certPath)).map({ c => c }))
+    let connectorCfg = cfg
+    let attempts = AtomicInt64(0)
+    if (scenario == "refused-write") {
+        let firstClosed = SyncCounter(1)
+        let unblocked = SyncCounter(1)
+        let unblockedByClose = AtomicBool(false)
+        let client = ClientBuilder().noProxy().tlsConfig(cfg)
+            .readTimeout(8 * Duration.second).writeTimeout(8 * Duration.second)
+            .connector({ addr: SocketAddress =>
+                let i = attempts.fetchAdd(1)
+                let tcp = TcpSocket(addr)
+                tcp.connect()
+                let tls = TlsSocket.client(tcp, clientConfig: connectorCfg)
+                tls.handshake()
+                if (i == 0) {
+                    return RefusedWriteTls(tls, firstClosed, unblocked, unblockedByClose)
+                }
+                tls
+            }).build()
+        try {
+            var refused = false
+            var timedOut = false
+            try {
+                let _ = body(client.send(h2Request(base + "/refused-data").post().body("payload").build()))
+            } catch (_: HttpTimeoutException) {
+                timedOut = true
+            } catch (_: HttpException) {
+                refused = true
+            }
+            firstClosed.waitUntilZero(timeout: 900 * Duration.millisecond)
+            let closedFast = firstClosed.count == 0
+            if (closedFast) {
+                unblocked.waitUntilZero(timeout: 900 * Duration.millisecond)
+            }
+            check(refused && !timedOut && closedFast && unblocked.count == 0 && unblockedByClose.load(),
+                "h2-goaway-refused-write-triggers-shutdown")
+            check(body(client.send(h2Request(base + "/fresh").build())) == "fresh" && attempts.load() == 2,
+                "h2-goaway-refused-write-fresh-conn")
+        } finally {
+            client.close()
+        }
+    } else if (scenario == "init-close-no-deadlock") {
+        let logger = InitLockOrderLogger()
+        let client = ClientBuilder().noProxy().tlsConfig(cfg).logger(logger)
+            .readTimeout(5 * Duration.second).writeTimeout(5 * Duration.second)
+            .connector({ addr: SocketAddress =>
+                attempts.fetchAdd(1)
+                let tcp = TcpSocket(addr)
+                tcp.connect()
+                tcp
+            }).build()
+        try {
+            let closeFuture = spawn {
+                logger.initEntered.waitUntilZero(timeout: 4 * Duration.second)
+                synchronized(logger.logLock) {
+                    logger.closerLocked.dec()
+                    client.close()
+                }
+            }
+            let sendFuture = spawn {
+                try {
+                    let _ = client.send(h2Request(base + "/init-close").build())
+                    false
+                } catch (e: HttpException) {
+                    e.message == "Client is already closed."
+                }
+            }
+            var closeDone = false
+            var sendDone = false
+            var closedErr = false
+            try {
+                closeFuture.get(2 * Duration.second)
+                closeDone = true
+            } catch (_: TimeoutException) {}
+            try {
+                closedErr = sendFuture.get(2 * Duration.second)
+                sendDone = true
+            } catch (_: TimeoutException) {}
+            check(closeDone && sendDone && closedErr && attempts.load() == 0 && logger.closeLogs.load() == 1,
+                "h2-init-close-no-deadlock")
+        } finally {
+            client.close()
+        }
+    } else {
+        let owner = PoolLifecycleOwner()
+        let logger = InitReentrantLogger(owner, base)
+        let closed = [SyncCounter(1), SyncCounter(1)]
+        let client = ClientBuilder().noProxy().tlsConfig(cfg).logger(logger)
+            .readTimeout(5 * Duration.second).writeTimeout(5 * Duration.second)
+            .connector({ addr: SocketAddress =>
+                let i = attempts.fetchAdd(1)
+                let tcp = TcpSocket(addr)
+                tcp.connect()
+                let tls = TlsSocket.client(tcp, clientConfig: connectorCfg)
+                tls.handshake()
+                PoolLifecycleTls(tls, closed[if (i < 2) { i } else { 1 }], false)
+            }).build()
+        owner.client = Some(client)
+        try {
+            let outerResp = body(client.send(h2Request(base + "/outer").build()))
+            let preCloseAttempts = attempts.load()
+            let preCloseLogs = logger.closeLogs.load()
+            client.close()
+            closed[0].waitUntilZero(timeout: 2 * Duration.second)
+            check(logger.innerOk.load() && outerResp == "outer" && preCloseAttempts == 1 &&
+                preCloseLogs == 1 && closed[0].count == 0,
+                "h2-init-reentrant-preserves-inner-pool")
+        } finally {
+            client.close()
+        }
+    }
+}
+
 func h2PoolLifecycle(base: String, certPath: String, scenario: String): Unit {
     var cfg = TlsClientConfig()
     cfg.supportedAlpnProtocols = ["h2"]
@@ -1708,6 +1928,8 @@ main(args: Array<String>): Int64 {
         h2PoolLifecycle(args[1], args[2], args[3])
     } else if (mode == "h2-client-pool-shutdown-boundaries") {
         h2PoolShutdownBoundaries(args[1], args[2], args[3], args[4])
+    } else if (mode == "h2-client-goaway-refused-write-and-h2-init") {
+        h2GoawayRefusedWriteAndH2Init(args[1], args[2], args[3])
     } else if (mode.startsWith("h2-client-goaway-initial-")) {
         h2GoawayInitial(args[1], args[2], mode == "h2-client-goaway-initial-error",
             mode == "h2-client-goaway-initial-transport")

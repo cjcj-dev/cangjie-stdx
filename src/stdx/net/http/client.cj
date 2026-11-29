@@ -1060,11 +1060,20 @@ public class Client { // cjlint-ignore !G.ENU.01
         synchronized(singletonLock) {
             ensureOpen()
             if (let Some(client) <- client2_0) { return client }
-            let client = HttpClient2(this)
-            ensureOpen()
-            client2_0 = client
-            client
         }
+        // Construction can call the user logger, which may reenter the client.
+        let candidate = HttpClient2(this)
+        let selected = synchronized(singletonLock) {
+            if (isClosed.load()) {
+                None<HttpClient2>
+            } else {
+                if (client2_0.isNone()) { client2_0 = candidate }
+                client2_0
+            }
+        }
+        if (let Some(client) <- selected && refEq(client, candidate)) { return client }
+        try { candidate.close() } catch (_: Exception) {}
+        selected ?? throw HttpException("Client is already closed.")
     }
 }
 
