@@ -1,5 +1,4 @@
-// Independent f07c wire oracle. Only consume bytes emitted by schema_metadata.cj.
-// Use the normally installed N header; do not generate a schema for this test.
+// Use the stage 3 wire enum and generated schema to inspect bytes from schema_metadata.cj.
 #include "flatbuffers/StdxChirFormat_generated.h"
 #include <array>
 #include <fstream>
@@ -11,18 +10,19 @@
 #include "cangjie/CHIR/IR/AttributeInfo.h"
 namespace F = CHIRFormat;
 using A = Cangjie::CHIR::Attribute;
-static_assert(static_cast<unsigned>(A::JAVA_HAS_DEFAULT) == 35);
-static_assert(static_cast<unsigned>(A::PREVIOUSLY_DESERIALIZED) == 36);
-static_assert(static_cast<unsigned>(A::DOES_NOT_THROW) == 37);
-static_assert(static_cast<unsigned>(A::OBJ_C_EXPORT) == 38);
-static_assert(static_cast<unsigned>(A::MATCH_PATTERN) == 39);
-static_assert(static_cast<unsigned>(A::PLUGIN_ADDED) == 40);
+static_assert(static_cast<unsigned>(A::HAS_INITED_FIELD) == 35);
+static_assert(static_cast<unsigned>(A::JAVA_HAS_DEFAULT) == 36);
+static_assert(static_cast<unsigned>(A::PREVIOUSLY_DESERIALIZED) == 37);
+static_assert(static_cast<unsigned>(A::DOES_NOT_THROW) == 38);
+static_assert(static_cast<unsigned>(A::OBJ_C_EXPORT) == 39);
+static_assert(static_cast<unsigned>(A::MATCH_PATTERN) == 40);
+static_assert(static_cast<unsigned>(A::PLUGIN_ADDED) == 41);
 static constexpr uint64_t bit(A attr) { return uint64_t{1} << static_cast<unsigned>(attr); }
 static void require(bool ok, const char* message) {
     if (!ok) throw std::runtime_error(message);
 }
 static void suffixAttributes(const F::Base* base, uint64_t expected) {
-    require(base && (base->attributes() & (uint64_t{63} << 35)) == expected,
+    require(base && (base->attributes() & (uint64_t{127} << 35)) == expected,
         "CPP_METADATA_ATTRIBUTE_SUFFIX_BITS");
 }
 static std::vector<char> load(const char* path) {
@@ -79,6 +79,17 @@ struct Ids { uint32_t child; uint32_t implementation; };
 static Ids inspect(const F::CHIRPackage* p, bool remapped) {
     require(p->name()->str() == "schema_metadata", "metadata package control");
     const auto child = classByName(p, "Child"), parent = classByName(p, "Parent");
+    unsigned layouts = 0;
+    for (uint32_t i = 0; i < p->defs()->size(); ++i) {
+        if (p->defs_type()->Get(i) != F::CustomTypeDefElem_StructDef) continue;
+        const auto* layout = static_cast<const F::StructDef*>(p->defs()->Get(i));
+        const auto name = layout->base()->srcCodeIdentifier()->str();
+        const bool packed = name == "Packed";
+        require(packed || name == "DefaultLayout", "struct layout name");
+        require(layout->isPacked() == packed && layout->alignment() == (packed ? 16 : 0), "struct layout fields");
+        ++layouts;
+    }
+    require(layouts == 2, "struct layout count");
     const auto implementation = functionByName(p, "implementation");
     functionByName(p, "transport");
     if (remapped) functionByName(p, "padding");
@@ -95,6 +106,9 @@ static Ids inspect(const F::CHIRPackage* p, bool remapped) {
     suffixAttributes(parent.value->base()->base(), plugin | (remapped ? bit(A::PREVIOUSLY_DESERIALIZED) : 0));
     suffixAttributes(defaultMethod->base()->base()->base(), plugin | bit(A::DOES_NOT_THROW));
     suffixAttributes(child.value->base()->base(), plugin | bit(A::OBJ_C_EXPORT));
+    require(child.value->base()->instanceMemberVars()->Get(0)->attributes() == (plugin | bit(A::HAS_INITED_FIELD)),
+        "initialized-field attribute");
+    require(parent.value->base()->instanceMemberVars()->Get(0)->attributes() == plugin, "ordinary field control");
     const auto* pattern = valueAt<F::Function>(p, functionByName(p, "pattern"), F::ValueElem_Function);
     const auto* patternGroup = valueAt<F::BlockGroup>(p, pattern->body(), F::ValueElem_BlockGroup);
     require(patternGroup->blocks()->size() == 3, "pattern block count control");
@@ -142,8 +156,8 @@ static Ids inspect(const F::CHIRPackage* p, bool remapped) {
         require(generic == sharedGeneric && m->sigType() == sharedSig && m->originalType() == sharedOriginal,
             "shared vtable type references");
     }
-    // Fixed f07c enum labels, independent of stdx's writer/reader mapping table.
-    const std::array<F::IntrinsicKind, 21> expected = {
+    // Compiler schema labels, independent of stdx’s writer/reader mapping table.
+    const std::array<F::IntrinsicKind, 27> expected = {
         F::IntrinsicKind_IS_TUPLE, F::IntrinsicKind_IS_FUNCTION, F::IntrinsicKind_IS_ENUM,
         F::IntrinsicKind_IS_BOX, F::IntrinsicKind_GET_TYPE_ARGS, F::IntrinsicKind_GET_INSTANCE_FIELD_NAME,
         F::IntrinsicKind_GET_INSTANCE_FIELD_TYPE, F::IntrinsicKind_GET_INSTANCE_FIELD_ANNOTATIONS,
@@ -152,8 +166,10 @@ static Ids inspect(const F::CHIRPackage* p, bool remapped) {
         F::IntrinsicKind_GET_NUM_OF_FUNCTION_SIGNATURETYPES, F::IntrinsicKind_GET_FUNCTION_SIGNATURE_TYPES,
         F::IntrinsicKind_GET_NUM_OF_ENUM_CONSTRUCTOR_INFOS, F::IntrinsicKind_GET_ENUM_CONSTRUCTOR_INFO,
         F::IntrinsicKind_GET_ENUM_CONSTRUCTOR_NAME, F::IntrinsicKind_GET_ENUM_CONSTRUCTOR_INFO_FROM_ANY,
-        F::IntrinsicKind_GET_JSLAMBDA_ADDR, F::IntrinsicKind_EXCLUSIVE_SCOPE};
-    std::array<unsigned, 21> intrinsicCount{};
+        F::IntrinsicKind_GET_JSLAMBDA_ADDR, F::IntrinsicKind_EXCLUSIVE_SCOPE,
+        F::IntrinsicKind_CANONICALIZE_STRING_BACKING, F::IntrinsicKind_REFERENCE_INVOKE_FINALIZE, F::IntrinsicKind_REFERENCE_WAIT_PENDING,
+        F::IntrinsicKind_REFERENCE_RUNTIME_RUNNING, F::IntrinsicKind_REFERENCE_NANO_TIME, F::IntrinsicKind_REGISTER_FINALIZER};
+    std::array<unsigned, expected.size()> intrinsicCount{};
     std::array<unsigned, 4> lambdaCount{};
     for (uint32_t i = 0; i < p->exprs()->size(); ++i) {
         if (p->exprs_type()->Get(i) == F::ExpressionElem_IntrinsicBase) {

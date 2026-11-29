@@ -25,6 +25,8 @@ The **chir** (Cangjie High-level IR) package provides the type system and CHIR d
 - **Member-call ThisType** (`addRefIfFuncIsMutOrClass`);
 - **Overflow strategies** (`OverflowStrategy`), **operator categories** (`UnaryExprKind`, `BinaryExprKind`), **insertion positions** (`InsertPosition`), and **traversal behaviors** (`IRActionMode`, `TypeActionMode`).
 
+Serialized declaration attributes occupy one 64-bit word. The compiler SDK that produces the CHIR defines the bit positions; use a matching stdx.chir to read and write it. This version uses the `CR01` file identifier and rejects `CHIR` buffers from the older constructor ABI.
+
 ## API index
 
 ### Classes

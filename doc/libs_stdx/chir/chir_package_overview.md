@@ -25,6 +25,8 @@ chir（Cangjie High-level IR）包提供类型系统与 CHIR 声明表示，包�
 - **成员调用 ThisType**（`addRefIfFuncIsMutOrClass`）；
 - **溢出策略**（`OverflowStrategy`）、**运算类别**（`UnaryExprKind`、`BinaryExprKind`）、**插入位置**（`InsertPosition`）与**遍历行为**（`IRActionMode`、`TypeActionMode`）。
 
+序列化的声明属性占一个 64 位字。位号由生成此 CHIR 的编译器 SDK 定义；读取和写入应使用与之匹配的 stdx.chir。本版本使用 `CR01` 文件标识，不接受旧构造器 ABI 的 `CHIR` 缓冲区。
+
 ## API 列表
 
 ### 类

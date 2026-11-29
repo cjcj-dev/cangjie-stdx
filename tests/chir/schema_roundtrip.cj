@@ -35,6 +35,18 @@ main(args: Array<String>): Int64 {
     let (pointer, length) = serializePackage(pkg)
     let before = Array<UInt8>(length, {i => unsafe { pointer.read(i) }})
     emitBytes("CHIR_BYTES_BEFORE", before)
+    // Keep the payload intact; change only the identifier to the former constructor ABI.
+    let legacy = "CHIR".toArray()
+    var rejected = false
+    try {
+        for (i in 0..legacy.size) { unsafe { pointer.write(4 + i, legacy[i]) } }
+        deserializePackage(pointer, length)
+    } catch (e: CHIRException) {
+        rejected = e.message == "Expected CHIR file identifier CR01."
+    } finally {
+        for (i in 0..legacy.size) { unsafe { pointer.write(4 + i, before[4 + i]) } }
+    }
+    assert(rejected, "CHIR_LEGACY_IDENTIFIER_REJECTED")
     let decoded = deserializePackage(pointer, length)
     let decodedBranch = (decoded.functions[0].body.getOrThrow().entryBlock.exprs[0] as MultiBranch).getOrThrow()
     assert(decoded.name == "schema_contract", "independent package-name control")

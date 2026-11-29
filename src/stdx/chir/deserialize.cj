@@ -16,13 +16,22 @@ import std.fs.*
  * @param root Pointer to the first serialized byte; must not be null.
  * @param length Byte length of the buffer.
  * @return The populated `Package` instance.
- * @exception CHIRException when `root` is null.
+ * @exception CHIRException when `root` is null or the buffer lacks the expected file identifier.
  */
 public func deserializePackage(root: CPointer<UInt8>, length: Int64): Package {
     if (root.isNull()) {
         throw CHIRException("Cannot deserialize a package from a null root pointer.")
     }
+    if (length < 8) {
+        throw CHIRException("CHIR buffer is too short for its file identifier.")
+    }
     let pkgBuf = Array<UInt8>(length, {x: Int64 => unsafe { root.read(x) }})
+    let identifier = CHIR_FILE_IDENTIFIER.toArray()
+    for (i in 0..identifier.size) {
+        if (pkgBuf[4 + i] != identifier[i]) {
+            throw CHIRException("Expected CHIR file identifier ${CHIR_FILE_IDENTIFIER}.")
+        }
+    }
     let pkgFormat = CHIRFormat_CHIRPackage(pkgBuf, 0)
     return deserializePackage(pkgFormat)
 }
@@ -1406,8 +1415,13 @@ class CHIRDeserializerImpl {
             case CHIRFormat_IntrinsicKind.IntrinsicKind_GET_TYPE_FOR_TYPE_PARAMETER => IntrinsicKind.GetTypeForTypeParameter
             case CHIRFormat_IntrinsicKind.IntrinsicKind_IS_SUBTYPE_TYPES => IntrinsicKind.IsSubtypeTypes
             case CHIRFormat_IntrinsicKind.IntrinsicKind_EXCLUSIVE_SCOPE => IntrinsicKind.ExclusiveScope
+            case CHIRFormat_IntrinsicKind.IntrinsicKind_CANONICALIZE_STRING_BACKING => IntrinsicKind.CanonicalizeStringBacking
+            case CHIRFormat_IntrinsicKind.IntrinsicKind_REFERENCE_INVOKE_FINALIZE => IntrinsicKind.ReferenceInvokeFinalize
+            case CHIRFormat_IntrinsicKind.IntrinsicKind_REFERENCE_WAIT_PENDING => IntrinsicKind.ReferenceWaitPending
+            case CHIRFormat_IntrinsicKind.IntrinsicKind_REFERENCE_RUNTIME_RUNNING => IntrinsicKind.ReferenceRuntimeRunning
+            case CHIRFormat_IntrinsicKind.IntrinsicKind_REFERENCE_NANO_TIME => IntrinsicKind.ReferenceNanoTime
+            case CHIRFormat_IntrinsicKind.IntrinsicKind_REGISTER_FINALIZER => IntrinsicKind.RegisterFinalizer
 
-            case _ => throw IllegalArgumentException("Unsupported intrinsic kind '${EnumCHIRFormat_IntrinsicKindValues(kind)}'.")
         }
     }
 
@@ -2016,8 +2030,9 @@ class CHIRDeserializerImpl {
         let base = structDefFormat.GetBase().getOrThrow()
         configCustomTypeDef(base, structDef)
 
-        // Configure isCStruct
         structDef.isCStruct = structDefFormat.GetIsCStruct()
+        structDef.alignment = structDefFormat.GetAlignment()
+        structDef.isPacked = structDefFormat.GetIsPacked()
     }
 
     private func configClassDef(classDefFormat: CHIRFormat_ClassDef, classDef: ClassLikeDef) {

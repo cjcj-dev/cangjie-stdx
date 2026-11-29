@@ -64,6 +64,7 @@ internal enum Attribute <: ToString {
     JavaForeign |      ///< Mark whether it's java foreign declaration.
     JavaExport |        ///< Mark whether it's a declaration exported to java.
     ObjCForeign |     ///< Mark whether it's Objective-C foreign declaration.
+    HasInitedField | ///< Mark the field that records class instance initialization.
     JavaHasDefault | ///< Mark whether `@Java` foreign interface has default method.
     PreviouslyDeserialized | ///< Mark that deserialization occurs not in the newly created node, but in an existing one.
     DoesNotThrow | ///< Mark that the function does not throw any exceptions by construction.
@@ -113,13 +114,14 @@ internal enum Attribute <: ToString {
             case Deserialized           => "deserialized"
             case Initializer            => "initializer"
             case Unsafe                 => "unsafe"
-            case JavaForeign            => "javaForeign"
-            case JavaExport             => "javaExport"
-            case ObjCForeign            => "objCForeign"
+            case JavaForeign            => "javaMirror"
+            case JavaExport             => "javaImpl"
+            case ObjCForeign            => "objCMirror"
+            case HasInitedField         => "hasInitedField"
             case JavaHasDefault         => "javaHasDefault"
             case PreviouslyDeserialized => "previouslyDeserialized"
             case DoesNotThrow           => "doesNotThrow"
-            case ObjCExport             => "objCExport"
+            case ObjCExport             => "objCImpl"
             case MatchPattern           => "matchPattern"
             case PluginAdded            => "pluginAdded"
             case Demode                 => "demode"
@@ -165,7 +167,8 @@ internal enum Attribute <: ToString {
             case Unsafe                 => JavaForeign
             case JavaForeign            => JavaExport
             case JavaExport             => ObjCForeign
-            case ObjCForeign            => JavaHasDefault
+            case ObjCForeign            => HasInitedField
+            case HasInitedField         => JavaHasDefault
             case JavaHasDefault         => PreviouslyDeserialized
             case PreviouslyDeserialized => DoesNotThrow
             case DoesNotThrow           => ObjCExport
@@ -180,7 +183,7 @@ internal enum Attribute <: ToString {
 
     internal func toUInt64(): UInt64 {
         match (this) {
-            case AttrBegin              => 0  // just a placeholder
+            case AttrBegin              => ATTR_SIZE  // iteration sentinel, never a wire bit
             case Static                 => 0
             case Public                 => 1
             case Private                => 2
@@ -216,15 +219,16 @@ internal enum Attribute <: ToString {
             case JavaForeign            => 32
             case JavaExport             => 33
             case ObjCForeign            => 34
-            case JavaHasDefault         => 35
-            case PreviouslyDeserialized => 36
-            case DoesNotThrow           => 37
-            case ObjCExport             => 38
-            case MatchPattern           => 39
-            case PluginAdded            => 40
-            case Demode                 => 41
-            case Exclave                => 42
-            case AttrEnd                => ATTR_SIZE  // Invalid, return size to indicate error
+            case HasInitedField         => 35
+            case JavaHasDefault         => 36
+            case PreviouslyDeserialized => 37
+            case DoesNotThrow           => 38
+            case ObjCExport             => 39
+            case MatchPattern           => 40
+            case PluginAdded            => 41
+            case Demode                 => 42
+            case Exclave                => 43
+            case AttrEnd                => 44  // compiler ATTR_END: one past the last wire bit
         }
     }
 }
@@ -271,20 +275,15 @@ internal struct AttributeInfo <: ToString {
      * Set an attribute to enabled or disabled
      */
     internal mut func setAttr(attr: Attribute, enable: Bool): Unit {
+        let bitIndex = attr.toUInt64()
+        if (bitIndex >= Attribute.AttrEnd.toUInt64()) {
+            throw CHIRException("Invalid attribute index: ${bitIndex}.")
+        }
+        let mask = UInt64(1) << bitIndex
         if (enable) {
-            let bitIndex = attr.toUInt64()
-            if (bitIndex < ATTR_SIZE) {
-                _attributesInfo |= UInt64(1)  << bitIndex
-            } else {
-                throw CHIRException("Invalid attribute index: expected a value less than '${ATTR_SIZE}', got '${bitIndex}'.")
-            }
+            _attributesInfo |= mask
         } else {
-            let bitIndex = attr.toUInt64()
-            if (bitIndex < ATTR_SIZE) {
-                _attributesInfo &= !(UInt64(1) << bitIndex)
-            } else {
-                throw CHIRException("Invalid attribute index: expected a value less than '${ATTR_SIZE}', got '${bitIndex}'.")
-            }
+            _attributesInfo &= !mask
         }
     }
 
@@ -293,7 +292,7 @@ internal struct AttributeInfo <: ToString {
      */
     internal func testAttr(attr: Attribute): Bool {
         let bitIndex = attr.toUInt64()
-        if (bitIndex >= ATTR_SIZE) {
+        if (bitIndex >= Attribute.AttrEnd.toUInt64()) {
             return false
         }
         return (_attributesInfo & (UInt64(1) << bitIndex)) != 0

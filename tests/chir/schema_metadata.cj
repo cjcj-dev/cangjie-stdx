@@ -13,7 +13,9 @@ func metadataKinds(): Array<IntrinsicKind> {
         IntrinsicKind.GetNumOfFunctionSignatureTypes, IntrinsicKind.GetFunctionSignatureTypes,
         IntrinsicKind.GetNumOfEnumConstructorInfos, IntrinsicKind.GetEnumConstructorInfo,
         IntrinsicKind.GetEnumConstructorName, IntrinsicKind.GetEnumConstructorInfoFromAny,
-        IntrinsicKind.GetJsLambdaAddr, IntrinsicKind.ExclusiveScope]
+        IntrinsicKind.GetJsLambdaAddr, IntrinsicKind.ExclusiveScope,
+        IntrinsicKind.CanonicalizeStringBacking, IntrinsicKind.ReferenceInvokeFinalize, IntrinsicKind.ReferenceWaitPending,
+        IntrinsicKind.ReferenceRuntimeRunning, IntrinsicKind.ReferenceNanoTime, IntrinsicKind.RegisterFinalizer]
 }
 
 func metadataFunction(pkg: Package, name: String): Function {
@@ -29,18 +31,29 @@ func metadataClass(pkg: Package, name: String): ClassLikeDef {
 // These suffix bits are fixed by compiler 41b22350 / official 20261025 H.
 // Check positive AND absent attributes, not just a writer/reader echo.
 func checkSuffixAttributes(node: Base, expected: UInt64): Unit {
-    let attrs = [Attribute.JavaHasDefault, Attribute.PreviouslyDeserialized,
+    checkSuffixWord(node._attributes, expected)
+}
+
+func checkSuffixWord(flags: AttributeInfo, expected: UInt64): Unit {
+    let attrs = [Attribute.HasInitedField, Attribute.JavaHasDefault, Attribute.PreviouslyDeserialized,
         Attribute.DoesNotThrow, Attribute.ObjCExport, Attribute.MatchPattern, Attribute.PluginAdded]
-    assert((node._attributes.getRawAttrs() & (UInt64(63) << 35)) == expected,
+    assert((flags.getRawAttrs() & (UInt64(127) << 35)) == expected,
         "METADATA_ATTRIBUTE_SUFFIX_BITS")
     for (i in 0..attrs.size) {
-        assert(node._attributes.testAttr(attrs[i]) == ((expected & (UInt64(1) << (35 + i))) != 0),
+        assert(flags.testAttr(attrs[i]) == ((expected & (UInt64(1) << (35 + i))) != 0),
             "METADATA_ATTRIBUTE_SEMANTIC_${i}")
     }
 }
 
 func checkMetadata(pkg: Package, reused!: Bool = false): Unit {
     assert(pkg.name == "schema_metadata", "METADATA_PACKAGE_CONTROL")
+    assert(pkg.structDefs.size == 2, "METADATA_LAYOUT_COUNT")
+    for (layout in pkg.structDefs) {
+        let packed = layout.srcCodeName == "Packed"
+        assert(packed || layout.srcCodeName == "DefaultLayout", "METADATA_LAYOUT_CONTROL")
+        assert(layout.isPacked == packed, "METADATA_STRUCT_PACKED")
+        assert(layout.alignment == (if (packed) { 16 } else { 0 }), "METADATA_STRUCT_ALIGNMENT")
+    }
     let child = metadataClass(pkg, "Child")
     let parent = metadataClass(pkg, "Parent")
     let implementation = metadataFunction(pkg, "implementation")
@@ -49,16 +62,18 @@ func checkMetadata(pkg: Package, reused!: Bool = false): Unit {
     let original = FuncType.get([generic], generic)
     assert(child.instanceVars.size == 1 && parent.instanceVars.size == 1, "METADATA_MEMBER_CONTROL")
     println("METADATA_INDEPENDENT_CONTROLS_PASS")
-    let plugin = UInt64(1) << 40
+    let plugin = UInt64(1) << 41
     let defaults = metadataClass(pkg, "JavaDefaults")
     assert(!defaults.isClass() && defaults.methods.size == 1, "METADATA_JAVA_INTERFACE_CONTROL")
     assert(refEq(defaults.methods[0], metadataFunction(pkg, "defaultMethod")), "METADATA_DEFAULT_METHOD_REFERENCE")
-    checkSuffixAttributes(defaults, plugin | (UInt64(1) << 35))
-    checkSuffixAttributes(parent, plugin | (if (reused) { UInt64(1) << 36 } else { UInt64(0) }))
-    checkSuffixAttributes(metadataFunction(pkg, "defaultMethod"), plugin | (UInt64(1) << 37))
-    checkSuffixAttributes(child, plugin | (UInt64(1) << 38))
+    checkSuffixAttributes(defaults, plugin | (UInt64(1) << 36))
+    checkSuffixAttributes(parent, plugin | (if (reused) { UInt64(1) << 37 } else { UInt64(0) }))
+    checkSuffixAttributes(metadataFunction(pkg, "defaultMethod"), plugin | (UInt64(1) << 38))
+    checkSuffixAttributes(child, plugin | (UInt64(1) << 39))
+    checkSuffixWord(child.instanceVars[0]._attributes, plugin | (UInt64(1) << 35))
+    checkSuffixWord(parent.instanceVars[0]._attributes, plugin)
     let patternGroup = metadataFunction(pkg, "pattern").body.getOrThrow()
-    checkSuffixAttributes(patternGroup.entryBlock, plugin | (UInt64(1) << 39))
+    checkSuffixAttributes(patternGroup.entryBlock, plugin | (UInt64(1) << 40))
     let patternBranch = (patternGroup.entryBlock.exprs[0] as MultiBranch).getOrThrow()
     assert(patternBranch.caseValues[0] == UInt64(7), "METADATA_PATTERN_VALUE_CONTROL")
     // Canonical literal interning constructs a Value without PluginAdded.
@@ -97,7 +112,7 @@ func checkMetadata(pkg: Package, reused!: Bool = false): Unit {
         let lambda = (exprs[i] as Lambda).getOrThrow()
         assert(lambda.isLocalFunc == (i >= 2), "METADATA_LAMBDA_LOCAL")
         assert(lambda.isCompileTimeValue == (i % 2 == 1), "METADATA_LAMBDA_CONST")
-        assert(refEq(lambda.body.owner, lambda.result), "METADATA_LAMBDA_BODY_REFERENCE")
+        assert(refEq(lambda.body._ownerExpression.getOrThrow(), lambda), "METADATA_LAMBDA_BODY_REFERENCE")
     }
     let kinds = metadataKinds()
     for (i in 0..kinds.size) {
@@ -123,12 +138,17 @@ func emitMetadata(label: String, pkg: Package, reused!: Bool = false): Package {
 
 main(): Int64 {
     let pkg = Package("schema_metadata", AccessLevel.Public)
+    let packed = pkg.addStruct("Packed", "Packed")
+    packed.alignment = 16
+    packed.isPacked = true
+    pkg.addStruct("DefaultLayout", "DefaultLayout")
     // Child precedes Parent: vtable/superclass must resolve forward definition IDs.
     let child = pkg.addClass("Child", "Child", true)
     let parent = pkg.addClass("Parent", "Parent", true)
     let parentType = (parent.ty as ClassLikeType).getOrThrow()
     child.superClass = parentType
-    child.appendInstanceMemberVar("childField", IntType.getInt64())
+    let initialized = child.appendInstanceMemberVar("hasInited", BoolType.get())
+    initialized._attributes.setAttr(Attribute.HasInitedField, true)
     parent.appendInstanceMemberVar("parentField", BoolType.get())
     let unitSignature = FuncType.get(Array<Type>(), UnitType.get())
     // Compiler-origin FFI attributes belong to declarations, not vtable integers.

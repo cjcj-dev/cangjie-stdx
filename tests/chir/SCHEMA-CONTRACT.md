@@ -23,7 +23,7 @@ Do not rename PackageFormat, edit generated bindings, or disable CHIR.
 The 2026-10-25 integration retains the metadata contract below against compiler
 `41b22350b8eb5b0c8244704f906b7b8d3096eb9c`. Its schema and AttributeInfo.h match
 the installed host `1.3.0-alpha.20261025001053` after CRLF normalization. The
-canonical removal of HasInitedField and its real SDK attribute check remain.
+removal of HasInitedField applied to that native SDK.
 This source comparison does not qualify dynamic serialization. The older
 execution observations below retain their original inputs and scope.
 
@@ -111,7 +111,20 @@ public cjc compiling the CHIR package crashed in the installed runtime before
 field assertions. The fixed runtime input must be resolved by its owner before
 resuming these dynamic checks. No runtime/compiler/schema replacement, full stdx
 install, or platform qualification follows from the finite source checks.
-# 20261025 attribute suffix and native-call compatibility
+## cjcj stage 3 wire contract
+
+For cjcj `77d60f41`, stage 3 generates the installed CHIR attribute header
+from the low word of `AttributeIndex`. It differs from the native compiler
+header passed via `--include` and from the bootstrap SDK. There are 44 wire
+flags; `ATTR_END` (44) is a sentinel. The separate `attribute_word.cj` main
+checks each one-bit input, display name, traversal and write-back. The high
+compiler-only attributes are not part of the FlatBuffers uint64 field.
+
+The stage 3 schema identifies buffers with `CR01` (receiver-returning
+constructors). The roundtrip fixture checks that an otherwise identical
+`CHIR` buffer is rejected. The metadata fixture transports default and
+explicit struct layouts (`alignment`, `isPacked`) and the six appended
+self-hosted intrinsic kinds; the C++ reader checks both emitted buffers.
 
 `schema_metadata.cj` transports JavaHasDefault on an interface with a default
 method, DoesNotThrow on that method, ObjCExport on a class, MatchPattern on a
@@ -119,12 +132,12 @@ pattern-evaluation block (with unmarked case/default bodies), and PluginAdded
 from normal package/builder constructors. After decoding, the reused parent
 declaration carries PreviouslyDeserialized in the remapped graph. This checks
 the compiler-origin marker's transport, not the compiler's reuse decision or
-Java/Objective-C lowering. All six attributes are checked for both presence
-and absence, against bits 35–40, before and after serialization.
+Java/Objective-C lowering. The child’s initialization flag field also carries HasInitedField. All seven attributes are checked for both
+presence and absence, against bits 35–41, before and after serialization.
 
-The independent metadata reader includes the official H's
+The independent metadata reader includes the stage 3 SDK’s
 `cangjie/CHIR/IR/AttributeInfo.h`, asserts its fixed enum indices, and checks
-wire masks via that enum. Compile it using the same H include root as the
+wire masks via that enum. Compile it using the same stage 3 include root as the
 installed `flatbuffers/StdxChirFormat_generated.h`. The old 21 intrinsic tags,
 four Lambda cases, vtable metadata, and reference-remapping assertions remain.
 Both CJ fixtures call the canonical `@C freeSerializedMemory` in `unsafe`
@@ -132,12 +145,12 @@ context; they still release the shared serialization builder.
 
 The pattern's actual integer-literal operand comes from canonical literal
 interning, which does not set PluginAdded. The CJ semantic/raw-bit checks and
-independent wire reader check all six suffix bits absent on that operand before
+independent wire reader check all seven suffix bits absent on that operand before
 and after remapping, alongside the marked-node positive controls. The complete
 model check runs after remapping serialization/deserialization: the removed
 implementation root must be rediscovered through the vtable reference queue.
 
-If the qualified H omits `StdxChirFormat_generated.h`, generate that C++ header
-using H's normal flatc against the fixed compiler/H `StdxChirFormat.fbs` into a
-private include directory. Use H's FlatBuffers runtime and AttributeInfo headers.
+If the stage 3 SDK omits `StdxChirFormat_generated.h`, generate that C++ header
+using its normal flatc against its installed `StdxChirFormat.fbs` into a
+private include directory. Use matching FlatBuffers runtime and stage 3 AttributeInfo headers.
 Do not derive the independent oracle header from stdx's generated CJ bindings.
