@@ -93,6 +93,22 @@ def suite(dyn, root, modes):
             proc = run([nested, mode], root, env, check=False)
             if proc.returncode or f"ASSERT {mode} nested = true" not in proc.stdout.splitlines():
                 failed.append((mode, "nested"))
+    # Keep the reviewer's source unchanged. A second source file configures and
+    # reports the process switch before main, including for the demoted run.
+    public = root / "public"
+    compiled = run([cjc, fixtures / "public.cj", fixtures / "public_mode.cj", *args, "-o", public],
+                   root, env, check=False)
+    if compiled.returncode:
+        failed.append((root.name, "compile public"))
+    else:
+        binary_identity(public, root, env)
+        for mode in modes:
+            proc = run([public], root, dict(env, CONTRACT_TEST_MODE=mode), check=False)
+            before = "false" if mode == "off" else "true"
+            enabled = "true" if mode == "on" else "false"
+            expected = [f"mode={mode} before={before} enabled={enabled}", "body", "condition"]
+            if proc.returncode or proc.stdout.splitlines() != expected:
+                failed.append((mode, "public"))
     return failed
 
 

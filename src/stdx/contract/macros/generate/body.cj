@@ -120,10 +120,11 @@ public func genLoopInvariant(invariant: LoopInvariant): Tokens {
                 reportReservedIdentifier(definition.tokens, reserved)
             }
             // Native continue reaches the condition after finally; break skips it.
-            // Tuple elements evaluate left to right: run the gated checks, then use
-            // the original condition's value, outside the contract evaluation guard.
+            // Tuple elements evaluate left to right: run the gated checks, then
+            // evaluate the original condition once. An if condition supplies the Bool
+            // context needed to infer a generic call; a bare tuple element does not.
             let condition = expression.condition
-            expression.condition = parseExpr(quote(($(loopChecks), $(condition))[1]))
+            expression.condition = parseExpr(quote(($(loopChecks), if ($(condition)) { true } else { false })[1]))
             loop.toTokens()
         case _ =>
             // A non-loop shape here means the `in` clause of `loopInvariant` parsed into
