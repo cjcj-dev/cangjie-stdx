@@ -24,7 +24,9 @@ set(SAFE_EXE_LINK_FLAG "-pie")
 
 set(LINK_FLAGS_BUILD_ID "-Wl,--build-id=none")
 
-set(COMMON_WARNING_FLAGS "-Wextra -Wno-unused-parameter -Wformat=2 -Wno-format-nonliteral -Wframe-larger-than=100000 -Wvla -Wunused -Wconversion -Wno-shorten-64-to-32 -Wno-implicit-int-conversion -Wno-sign-conversion -Wno-string-conversion -Wfloat-equal")
+# Conversion policy for stdx sources, not the separately configured upstream zlib.
+set(STDX_CONVERSION_OPTIONS -Wconversion -Wno-shorten-64-to-32 -Wno-implicit-int-conversion -Wno-sign-conversion -Wno-string-conversion)
+set(COMMON_WARNING_FLAGS "-Wextra -Wno-unused-parameter -Wformat=2 -Wno-format-nonliteral -Wframe-larger-than=100000 -Wvla -Wunused -Wfloat-equal")
 set(C_FLAGS "${WARNINGS_SETTINGS} ${C_OTHER_FLAGS} ${OTHER_FLAGS} ${COMMON_WARNING_FLAGS} -Wno-implicit-function-declaration -Wstrict-prototypes -std=gnu11 -Wshadow")
 set(CPP_FLAGS "${WARNINGS_SETTINGS} ${CXX_OTHER_FLAGS} ${OTHER_FLAGS} ${COMMON_WARNING_FLAGS} -Wnon-virtual-dtor -Wdelete-non-virtual-dtor -Woverloaded-virtual -std=c++11 -Wswitch-default -Wcast-qual -Wcast-align -Wshadow")
 

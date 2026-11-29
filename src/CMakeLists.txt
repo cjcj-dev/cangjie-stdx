@@ -5,6 +5,7 @@
 #
 # See https://cangjie-lang.cn/pages/LICENSE for license information.
 
+add_compile_options(${STDX_CONVERSION_OPTIONS})
 include_directories(${CMAKE_CURRENT_SOURCE_DIR}/../third_party/boundscheck-v1.1.16/include)
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/../build/libs/")
 
