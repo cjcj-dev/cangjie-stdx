@@ -1,6 +1,7 @@
 """Run the public Linux macro regression: source envsetup.sh, then run.py INSTALL_PREFIX."""
 import hashlib
 import os
+import re
 from pathlib import Path
 import shlex
 import shutil
@@ -29,12 +30,20 @@ def identity(path):
     print(f"{hashlib.sha256(path.read_bytes()).hexdigest()}  {path}")
 
 
+def binary_identity(binary, cwd, env):
+    identity(binary)
+    loaded = run(["ldd", binary], cwd, env).stdout
+    for name in ("libstdx.contract.runtime.so", "libcangjie-runtime.so", "libboundscheck.so"):
+        path = re.search(rf"^\s*{re.escape(name)} => (/.*?) \(0x", loaded, re.MULTILINE)
+        if path is None:
+            raise RuntimeError(f"ldd did not resolve {name} for {binary}")
+        identity(Path(path[1]))
+
+
 def suite(dyn, root, modes):
     sdk = Path(os.environ["CANGJIE_HOME"])
     cjc = sdk / "bin/cjc"
-    for path in (cjc, dyn / "lib-macro_stdx.contract.macros.so", dyn / "libstdx.contract.runtime.so",
-                 *(sdk / "runtime/lib/linux_x86_64_cjnative" / lib
-                   for lib in ("libcangjie-runtime.so", "libboundscheck.so"))):
+    for path in (cjc, dyn / "lib-macro_stdx.contract.macros.so", dyn / "libstdx.contract.macros.generate.bc"):
         identity(path)
     lib = root / "lib"
     writer = root / "parent-meta"
@@ -61,16 +70,29 @@ def suite(dyn, root, modes):
         rejection="parent contract metadata is unavailable")
     run([cjc, fixtures / "shadow.cj", *args], root, package("shadow", root / "shadow-meta"),
         rejection="contract variable `cached` is shadowed by a local declaration")
+    run([cjc, fixtures / "reserved.cj", *args], root, env,
+        rejection="`_contract_do_while_first_iteration` is reserved for generated code")
     run(consume, root, package("consumer", root / "child-meta", *copies))
     binary = root / "consumer"
-    identity(binary)
-    run(["ldd", binary], root, env)
+    binary_identity(binary, root, env)
     failed = []
     for mode in modes:
         for case in ("continue", "break", "primary", "property", "shadow", "inherit"):
             proc = run([binary, mode, case], root, env, check=False)
             if proc.returncode or f"ASSERT {mode} {case} = true" not in proc.stdout.splitlines():
                 failed.append((mode, case))
+    # Compile separately: failure to expand nested loops must not hide sibling cases.
+    nested = root / "nested"
+    compiled = run([cjc, fixtures / "nested.cj", *args, "-o", nested], root, env, check=False)
+    print(f"ASSERT compile {root.name}/nested = {compiled.returncode == 0}")
+    if compiled.returncode:
+        failed.append((root.name, "compile nested"))
+    else:
+        binary_identity(nested, root, env)
+        for mode in modes:
+            proc = run([nested, mode], root, env, check=False)
+            if proc.returncode or f"ASSERT {mode} nested = true" not in proc.stdout.splitlines():
+                failed.append((mode, "nested"))
     return failed
 
 

@@ -9,8 +9,7 @@
 package stdx.contract.macros.generate
 
 import stdx.contract.macros.syntax.{AssertBlock, GhostBlock, LoopInvariant}
-import stdx.contract.macros.tokens.trimNewLine
-import std.ast.{Block, DiagReportLevel, DoWhileExpr, ForInExpr, ToTokens, Token, TokenKind, Tokens, WhileExpr, diagReport, parseExpr}
+import std.ast.{ DiagReportLevel, DoWhileExpr, ForInExpr, ToTokens, TokenKind, Tokens, WhileExpr, diagReport, parseExpr}
 
 private func emitContractBlock(body: Tokens): Tokens {
     quote(if (_contract_gateEnabled()) { $(body) })
@@ -113,41 +112,19 @@ public func genLoopInvariant(invariant: LoopInvariant): Tokens {
             expression.block.nodes.add(parseExpr(loopChecks), at: 0)
             loop.toTokens()
         case expression: DoWhileExpr =>
-            // Check after each body execution and before the condition is evaluated,
-            // including when the body leaves through `continue`. A `continue` runs the
-            // `finally` blocks it leaves first, and those may update the state the
-            // invariant observes, so the check must follow them: a check appended to the
-            // body or inserted at the `continue` site would run too early and read stale
-            // state. Rewrite the loop as `while (true)` whose top runs the checks and
-            // then the original condition before the body; `break`/`return`/`throw` still
-            // leave without a check. The one-iteration outer `do-while` keeps the helper
-            // flag scoped to this expansion. The body statements are spliced directly into
-            // the loop block with explicit separators: a bare `{ ... }` here would parse as
-            // a lambda literal, and a nested loop would capture the body's `break`/`continue`.
-            let condition = trimNewLine(expression.condition.toTokens())
-            let body = loopBodyTokens(expression.block)
-            let bodyStatements = Tokens()
-            bodyStatements.append(Token(TokenKind.NL)).append(body).append(Token(TokenKind.NL))
-            // The flag is a plain local binding: a user identifier with the same name in an
-            // enclosing block or declared as a member would be shadowed inside the loop,
-            // silently rebinding the condition, body, or invariant expressions. The name is
-            // reserved, so reject it instead of accepting a different meaning.
-            reportReservedIdentifier(loop.toTokens(), "_contract_do_while_first_iteration")
+            // Keep the public reserved-name diagnostic, but introduce no local binding:
+            // the enclosing macro will see the tokens emitted by every nested expansion.
+            let reserved = "_contract_do_while_first_iteration"
+            reportReservedIdentifier(loop.toTokens(), reserved)
             for (definition in invariant.definitions) {
-                reportReservedIdentifier(definition.tokens, "_contract_do_while_first_iteration")
+                reportReservedIdentifier(definition.tokens, reserved)
             }
-            quote(do {
-                var _contract_do_while_first_iteration = true
-                while (true) {
-                    if (_contract_do_while_first_iteration) {
-                        _contract_do_while_first_iteration = false
-                    } else {
-                        $(loopChecks)
-                        if (!($(condition))) { break }
-                    }
-                    $(bodyStatements)
-                }
-            } while (false))
+            // Native continue reaches the condition after finally; break skips it.
+            // Tuple elements evaluate left to right: run the gated checks, then use
+            // the original condition's value, outside the contract evaluation guard.
+            let condition = expression.condition
+            expression.condition = parseExpr(quote(($(loopChecks), $(condition))[1]))
+            loop.toTokens()
         case _ =>
             // A non-loop shape here means the `in` clause of `loopInvariant` parsed into
             // something unexpected; report it instead of raising an unreadable macro crash.
@@ -158,18 +135,7 @@ public func genLoopInvariant(invariant: LoopInvariant): Tokens {
     }
 }
 
-/// The inner tokens of a loop body block: outer braces stripped when present,
-/// surrounding separators trimmed.
-func loopBodyTokens(block: Block): Tokens {
-    let raw = trimNewLine(block.toTokens())
-    if (raw.size >= 2 && raw[0].kind == LCURL && raw[raw.size - 1].kind == RCURL) {
-        return trimNewLine(raw[1..raw.size - 1])
-    }
-    raw
-}
-
-/// Reject a reserved generated identifier in user-written tokens. The expansion introduces a
-/// local binding with that name, so any reference here would change meaning silently.
+/// Preserve the diagnostic for an explicit use of the reserved do-while name.
 func reportReservedIdentifier(tokens: Tokens, name: String): Unit {
     for (token in tokens) {
         if (token.kind == TokenKind.IDENTIFIER && token.value == name) {
