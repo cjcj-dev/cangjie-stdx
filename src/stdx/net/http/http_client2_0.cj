@@ -832,7 +832,13 @@ class HttpClientEngine2 {
     }
 
     private func processStream(frame: Frame): Unit {
-        let stream: ClientStream = match (getStream(frame)) {
+        var target = getStream(frame)
+        if (target.isNone() && frame is RstStreamFrame) {
+            // The final DATA may have removed its stream before the transport write returns.
+            let pending = synchronized(inFlightWriteLock) { inFlightWriteStream }
+            if (let Some(s) <- pending && s.streamId == frame.streamId) { target = pending }
+        }
+        let stream: ClientStream = match (target) {
             case Some(v) => v
             // receive frame from purged streams or shutdown frame ,ignore
             case None =>

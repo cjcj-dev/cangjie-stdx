@@ -1402,21 +1402,52 @@ func h2GoawayRefusedWriteAndH2Init(base: String, certPath: String, scenario: Str
     }
 }
 
-// Scripted connector for one CONNECT. No TCP socket or wall-clock ordering:
+class GatedEmptyBody <: InputStream {
+    private let gate: SyncCounter
+    init(gate: SyncCounter) { this.gate = gate }
+    public func read(_: Array<Byte>): Int64 {
+        gate.waitUntilZero(timeout: 5 * Duration.second)
+        check(gate.count == 0, "purged-body-gate-opened")
+        0
+    }
+}
+
+// Scripted connector for one CONNECT or POST. No TCP socket or wall-clock ordering:
 // hold the DATA callback until the reader either closes or asks for more input.
 class ResetDrainTransport <: TlsConnection {
     private var step = 0
     private var pending: Array<Byte> = []
     private var offset = 0
+    private let warmupHeaders = SyncCounter(1)
     private let headers = SyncCounter(1)
     private let data = SyncCounter(1)
     let decision = SyncCounter(1)
-    let releaseWrite = SyncCounter(1)
+    let closedEvent = SyncCounter(1)
+    private let releaseWrite = SyncCounter(1)
+    private let releaseRead = SyncCounter(1)
     let outcome = AtomicInt64(0)
     private let closed = AtomicBool(false)
+    private let closedSignaled = AtomicBool(false)
+    private let writeReleased = AtomicBool(false)
+    private let readReleased = AtomicBool(false)
+    private let gateOpened = AtomicBool(false)
     private let goawayRead = AtomicBool(false)
+    private let targetStream: Byte
+    private let rstStream: Byte
+    private let endStreamResp: Bool
+    private let bodyGate: ?SyncCounter
+    private let holdAfterGoaway: Bool
 
     var addr: ?SocketAddress = None
+
+    init(targetStream!: Byte = 1, rstStream!: Byte = 1, endStreamResp!: Bool = false,
+        bodyGate!: ?SyncCounter = None, holdAfterGoaway!: Bool = false) {
+        this.targetStream = targetStream
+        this.rstStream = rstStream
+        this.endStreamResp = endStreamResp
+        this.bodyGate = bodyGate
+        this.holdAfterGoaway = holdAfterGoaway
+    }
 
     public prop localAddress: SocketAddress { get() { addr.getOrThrow() } }
     public prop remoteAddress: SocketAddress { get() { addr.getOrThrow() } }
@@ -1427,6 +1458,20 @@ class ResetDrainTransport <: TlsConnection {
     public func isClosed(): Bool { closed.load() }
     public func toString(): String { "ResetDrainTransport" }
 
+    func openBodyGate(): Unit {
+        if (let Some(g) <- bodyGate) {
+            if (gateOpened.compareAndSwap(false, true)) { g.dec() }
+        }
+    }
+
+    func unblockWrite(): Unit {
+        if (writeReleased.compareAndSwap(false, true)) { releaseWrite.dec() }
+    }
+
+    func unblockRead(): Unit {
+        if (readReleased.compareAndSwap(false, true)) { releaseRead.dec() }
+    }
+
     private func record(result: Int64): Unit {
         if (outcome.compareAndSwap(0, result)) { decision.dec() }
     }
@@ -1434,16 +1479,24 @@ class ResetDrainTransport <: TlsConnection {
     public func close(): Unit {
         closed.store(true)
         if (goawayRead.load()) { record(1) }
+        if (closedSignaled.compareAndSwap(false, true)) { closedEvent.dec() }
     }
 
     public func write(bytes: Array<Byte>): Unit {
-        if (bytes.size >= 9 && bytes[5..9] == [0, 0, 0, 1]) {
-            if (bytes[3] == 1) {
-                headers.dec()
-            } else if (bytes[3] == 0) {
-                data.dec()
-                releaseWrite.waitUntilZero(timeout: 5 * Duration.second)
-                if (releaseWrite.count != 0) { record(3) }
+        if (bytes.size >= 9) {
+            if (targetStream == 3 && bytes[5..9] == [0, 0, 0, 1] && bytes[3] == 1) {
+                warmupHeaders.dec()
+            } else if (bytes[5..9] == [0, 0, 0, targetStream]) {
+                if (bytes[3] == 1) {
+                    headers.dec()
+                } else if (bytes[3] == 0) {
+                    if (endStreamResp) {
+                        check((bytes[4] & 1) == 1, "purged-final-data-end-stream")
+                    }
+                    data.dec()
+                    releaseWrite.waitUntilZero(timeout: 5 * Duration.second)
+                    if (releaseWrite.count != 0) { record(3) }
+                }
             }
         }
     }
@@ -1451,21 +1504,37 @@ class ResetDrainTransport <: TlsConnection {
     public func read(buf: Array<Byte>): Int64 {
         if (offset >= pending.size) {
             step++
+            if (step == 2 && targetStream == 1) { step++ }
+            if (step == 4 && rstStream == 0) {
+                openBodyGate()
+                data.waitUntilZero(timeout: 5 * Duration.second)
+                check(data.count == 0, "connect-data-written")
+                step++
+            }
             pending = match (step) {
                 case 1 => [0, 0, 6, 4, 0, 0, 0, 0, 0, 0, 8, 0, 0, 0, 1] // SETTINGS(ENABLE_CONNECT_PROTOCOL=1)
                 case 2 =>
+                    warmupHeaders.waitUntilZero(timeout: 5 * Duration.second)
+                    check(warmupHeaders.count == 0, "warmup-headers-written")
+                    [0, 0, 1, 1, 5, 0, 0, 0, 1, 0x88] // stream 1 :status 200 END_HEADERS|END_STREAM
+                case 3 =>
                     headers.waitUntilZero(timeout: 5 * Duration.second)
                     check(headers.count == 0, "connect-headers-written")
-                    [0, 0, 1, 1, 4, 0, 0, 0, 1, 0x88] // :status 200
-                case 3 =>
+                    let flags: Byte = if (endStreamResp) { 5 } else { 4 }
+                    [0, 0, 1, 1, flags, 0, 0, 0, targetStream, 0x88] // :status 200
+                case 4 =>
+                    openBodyGate()
                     data.waitUntilZero(timeout: 5 * Duration.second)
                     check(data.count == 0, "connect-data-written")
-                    [0, 0, 4, 3, 0, 0, 0, 0, 1, 0, 0, 0, 8] // RST_STREAM(CANCEL)
-                case 4 =>
+                    [0, 0, 4, 3, 0, 0, 0, 0, rstStream, 0, 0, 0, 8] // RST_STREAM(CANCEL)
+                case 5 =>
                     goawayRead.store(true)
-                    [0, 0, 8, 7, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0] // GOAWAY(NO_ERROR, last=1)
+                    [0, 0, 8, 7, 0, 0, 0, 0, 0, 0, 0, 0, targetStream, 0, 0, 0, 0] // GOAWAY(NO_ERROR, last=targetStream)
                 case _ =>
                     record(2) // another read after GOAWAY; capture before returning EOF
+                    if (holdAfterGoaway) {
+                        releaseRead.waitUntilZero(timeout: 5 * Duration.second)
+                    }
                     return 0
             }
             offset = 0
@@ -1495,9 +1564,57 @@ func h2PeerResetDrain(): Unit {
         check(t.decision.count == 0 && tunnel.isClosed(), "peer-reset-processed")
         check(t.outcome.load() == 1, "peer-reset-drains-before-write-returns")
     } finally {
-        t.releaseWrite.dec()
+        t.unblockWrite()
         client.close()
     }
+}
+
+func runPurgedResetDrainCase(targetStream: Byte, rstStream: Byte, expectEarlyClose: Bool, label: String): Unit {
+    let gate = SyncCounter(1)
+    let t = ResetDrainTransport(
+        targetStream: targetStream,
+        rstStream: rstStream,
+        endStreamResp: true,
+        bodyGate: Some(gate),
+        holdAfterGoaway: !expectEarlyClose
+    )
+    var cfg = TlsClientConfig()
+    cfg.supportedAlpnProtocols = ["h2"]
+    let client = ClientBuilder().noProxy().tlsConfig(cfg).connector({ addr: SocketAddress =>
+        t.addr = Some(addr)
+        t
+    }).build()
+    try {
+        if (targetStream == 3) {
+            let warmup = client.send(h2Request("https://127.0.0.1/warmup").build())
+            check(warmup.status == 200, label + "-warmup")
+        }
+        let resp = client.send(h2Request("https://127.0.0.1/target").post().body(GatedEmptyBody(gate)).build())
+        check(resp.status == 200, label + "-response")
+        t.decision.waitUntilZero(timeout: 4 * Duration.second)
+        check(t.decision.count == 0, label + "-decided")
+        if (expectEarlyClose) {
+            check(t.outcome.load() == 1 && t.isClosed(), label)
+        } else {
+            check(t.outcome.load() == 2 && !t.isClosed(), label + "-keeps-write-flush")
+            t.unblockWrite()
+            t.closedEvent.waitUntilZero(timeout: 4 * Duration.second)
+            check(t.closedEvent.count == 0 && t.isClosed(), label + "-drains-after-write")
+        }
+    } finally {
+        t.openBodyGate()
+        t.unblockWrite()
+        t.unblockRead()
+        client.close()
+    }
+}
+
+func h2PurgedPeerResetDrain(): Unit {
+    runPurgedResetDrainCase(3, 1, false, "purged-other-stream-reset")
+    runPurgedResetDrainCase(1, 0, false, "purged-no-reset")
+    say("CONTROL h2-goaway-purged-peer-reset-drain other-rst=pass no-rst=pass")
+    runPurgedResetDrainCase(1, 1, true, "purged-peer-reset-drains-before-write-returns")
+    say("CONTROL h2-goaway-purged-peer-reset-drain same-rst=pass")
 }
 
 class FailingAfterHeadersBody <: InputStream {
@@ -2133,6 +2250,8 @@ main(args: Array<String>): Int64 {
         h2GoawayRefusedWriteAndH2Init(args[1], args[2], args[3])
     } else if (mode == "h2-goaway-peer-reset-drain") {
         h2PeerResetDrain()
+    } else if (mode == "h2-goaway-purged-peer-reset-drain") {
+        h2PurgedPeerResetDrain()
     } else if (mode == "h2-goaway-cancelled-in-bound-write-shutdown") {
         h2GoawayCancelledInBoundWriteShutdown(args[1], args[2])
     } else if (mode.startsWith("h2-client-goaway-initial-")) {

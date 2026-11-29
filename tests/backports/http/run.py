@@ -3431,6 +3431,7 @@ def main() -> int:
                 ("h2-client-goaway-refused-write-and-h2-init",
                  lambda: run_h2_goaway_refused_write_and_h2_init(args.bin, cert_path, key_path)),
                 ("h2-goaway-peer-reset-drain", lambda: run_consumer(args.bin, ["h2-goaway-peer-reset-drain"])),
+                ("h2-goaway-purged-peer-reset-drain", lambda: run_h2_goaway_purged_peer_reset_drain(args.bin)),
                 ("h2-goaway-cancelled-in-bound-write-shutdown",
                  lambda: run_h2_goaway_cancelled_in_bound_write_shutdown(args.bin, cert_path, key_path)),
                 ("h2-ws-close-frame-before-rst", lambda: run_h2_ws_close_frame_before_rst(args.bin, cert_path, key_path)),
@@ -3472,6 +3473,13 @@ def main() -> int:
                     failed += 1
             print(f"SUMMARY passed={passed} failed={failed} total={passed + failed}", flush=True)
             return 0 if failed == 0 else 1
+
+
+def run_h2_goaway_purged_peer_reset_drain(binary: str) -> None:
+    out = run_consumer(binary, ["h2-goaway-purged-peer-reset-drain"])
+    for line in out.splitlines():
+        if line.startswith("CONTROL "):
+            print(line, flush=True)
 
 
 def _assert_contains(data: bytes, *needles: bytes) -> None:
