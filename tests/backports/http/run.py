@@ -1186,6 +1186,81 @@ def run_h2_application_close(binary: str, cert_path: str, key_path: str, push: b
         print(f"CONTROL {mode} resets={resets} following={completed}", flush=True)
 
 
+def run_h2_pool_lifecycle(binary: str, cert_path: str, key_path: str) -> None:
+    mode = "h2-client-pool-lifecycle"
+    ctx = make_h2_server_ctx(cert_path, key_path)
+
+    def run_scenario(scenario: str) -> None:
+        with socket.create_server(("127.0.0.1", 0)) as server, ExitStack() as peers:
+            server.settimeout(7)
+            address = f"https://127.0.0.1:{server.getsockname()[1]}"
+
+            def accept() -> ssl.SSLSocket:
+                raw, _ = server.accept()
+                raw.settimeout(7)
+                return peers.enter_context(ctx.wrap_socket(raw, server_side=True))
+
+            def request() -> ssl.SSLSocket:
+                conn = accept()
+                fixture_h2_start(conn)
+                while True:
+                    kind, _, sid, _ = recv_h2_frame(conn)
+                    if kind == FRAME_HEADERS:
+                        assert sid == 1, f"first stream on fresh connection: {sid}"
+                        return conn
+
+            def retire(conn: ssl.SSLSocket, prefix: bytes) -> None:
+                fixture_h2_status(conn, 1)
+                conn.sendall(h2_frame(FRAME_GOAWAY, 0, 0, struct.pack("!II", 1, 0))
+                             + h2_frame(FRAME_DATA, 0, 1, prefix))
+
+            with subprocess.Popen([binary, mode, address, cert_path, scenario], stdout=subprocess.PIPE,
+                                  stderr=subprocess.PIPE, text=True) as proc:
+                late_headers = False
+                try:
+                    if scenario == "connector-close":
+                        conn = accept()
+                        assert recv_exact(conn, len(H2_PREFACE)) == H2_PREFACE
+                        kind, flags, sid, _ = recv_h2_frame(conn)
+                        assert (kind, flags, sid) == (FRAME_SETTINGS, 0, 0)
+                        conn.sendall(h2_frame(FRAME_SETTINGS, 0, 0) + h2_frame(FRAME_SETTINGS, FLAG_ACK, 0))
+                        while True:
+                            try:
+                                kind, _, sid, _ = recv_h2_frame(conn)
+                            except EOFError:
+                                break
+                            if kind == FRAME_HEADERS:
+                                late_headers = True
+                                fixture_h2_status(conn, sid, b"late")
+                                break
+                    else:
+                        first = request()
+                        retire(first, b"k")
+                        second = request()
+                        if scenario == "drain":
+                            fixture_h2_status(second, 1, b"next")
+                            first.sendall(h2_frame(FRAME_DATA, FLAG_END_STREAM, 1, b"ept"))
+                        else:
+                            retire(second, b"s")
+                            fixture_h2_status(request(), 1, b"next")
+                    out, err = proc.communicate(timeout=13)
+                    assert proc.returncode == 0 and f"PASS {mode}\n" in out and not late_headers, (
+                        f"{scenario}: consumer rc={proc.returncode}; late_headers={late_headers}; {out}{err}"
+                    )
+                finally:
+                    if proc.poll() is None:
+                        proc.kill()
+
+    failures = []
+    for scenario in ("drain", "close-many", "connector-close"):
+        try:
+            run_scenario(scenario)
+            print(f"CONTROL {mode} {scenario}=pass", flush=True)
+        except Exception as e:
+            failures.append(str(e))
+    assert not failures, "\n".join(failures)
+
+
 def run_h2_goaway_pool_rotation(binary: str, cert_path: str, key_path: str) -> None:
     mode = "h2-client-goaway-pool-rotation"
     ctx = make_h2_server_ctx(cert_path, key_path)
@@ -2989,6 +3064,7 @@ def main() -> int:
                 ("h2-client-goaway-initial-error", lambda: run_h2_goaway_initial(args.bin, cert_path, key_path, 2)),
                 ("h2-client-goaway-initial-transport", lambda: run_h2_goaway_initial(args.bin, cert_path, key_path, 0, True)),
                 ("h2-client-goaway-pool-rotation", lambda: run_h2_goaway_pool_rotation(args.bin, cert_path, key_path)),
+                ("h2-client-pool-lifecycle", lambda: run_h2_pool_lifecycle(args.bin, cert_path, key_path)),
                 ("h2-ws-close-frame-before-rst", lambda: run_h2_ws_close_frame_before_rst(args.bin, cert_path, key_path)),
                 ("h2-client-half-close-concurrent", lambda: run_h2_client_half_close_concurrent(args.bin, cert_path, key_path)),
                 ("h2-client-logger-throw-no-hole", lambda: run_h2_client_logger_throw_no_hole(args.bin, cert_path, key_path)),

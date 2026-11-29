@@ -22,6 +22,7 @@ class HttpClient2 <: HttpClient {
     // store closing connections
     let closingEngines = HashMap<ConnectMapKey, ArrayList<HttpClientEngine2>>(0)
     let engineLock = Mutex()
+    private let connectLock = Mutex()
     let connector: Connector
     let tlsConfig: TlsConfig
     let proxy: String
@@ -61,18 +62,28 @@ class HttpClient2 <: HttpClient {
     }
 
     func close(): Unit {
+        let pending = ArrayList<HttpClientEngine2>()
         synchronized(engineLock) {
             for (engine in engines.values()) {
-                engine.close()
+                pending.add(engine)
             }
             engines.clear()
             for (retiring in closingEngines.values()) {
                 for (engine in retiring) {
-                    engine.close()
+                    pending.add(engine)
                 }
             }
             closingEngines.clear()
         }
+        var firstError: ?Exception = None
+        for (engine in pending) {
+            try {
+                engine.close()
+            } catch (e: Exception) {
+                if (firstError.isNone()) { firstError = e }
+            }
+        }
+        if (let Some(e) <- firstError) { throw e }
         httpLogDebug(logger, "[HttpClient2#close] client closed")
     }
 
@@ -89,48 +100,54 @@ class HttpClient2 <: HttpClient {
             case false => ConnectMapKey(targetAddrPort, None<AddrPort>)
             case true => ConnectMapKey(targetAddrPort, proxyAddrPort)
         }
-        let drained = ArrayList<HttpClientEngine2>()
-        let httpEngine = synchronized(engineLock) {
+        return acquireEngine(connnectKey, isToProxy).request(req)
+    }
+
+    private func acquireEngine(key: ConnectMapKey, isToProxy: Bool): HttpClientEngine2 {
+        // Serialize handshakes as before; shutdown and pool eviction never take this lock.
+        let (engine, previous, accepted) = synchronized(connectLock) {
+            let current = synchronized(engineLock) { engines.get(key) }
             if (client.isClosed.load()) {
                 throw HttpException("Client is already closed.")
             }
-            let current = engines.get(connnectKey)
-            let engine = if (let Some(v) <- current && !v.quit.load() && !v.isClosing() &&
+            if (let Some(v) <- current && !v.quit.load() && !v.isClosing() &&
                 v.lastStreamId.load() < v.maxStreamId.load()) {
-                v
-            } else {
-                httpLogDebug(logger, "[HttpClient2#request] start engine to ${connnectKey}")
-                // Keep the current engine in place until the replacement succeeds.
-                // Under engineLock each displaced engine can be retired only once.
-                let newHttpEngine = createEngine(connnectKey, isToProxy)
-                engines.add(connnectKey, newHttpEngine)
-                if (let Some(v) <- current && !v.quit.load()) {
-                    closingEngines.getIfAbsent(connnectKey, ArrayList<HttpClientEngine2>()).add(v)
-                }
-                newHttpEngine
+                return v
             }
-            if (let Some(retiring) <- closingEngines.get(connnectKey)) {
-                var i = retiring.size
-                while (i > 0) {
-                    i--
-                    let retired = retiring[i]
-                    if (retired.quit.load()) {
-                        retiring.remove(at: i)
-                    } else if (retired.activeStreamsSize() == 0) {
-                        drained.add(retiring.remove(at: i))
+            let newEngine = createEngine(key, isToProxy)
+            let published = synchronized(engineLock) {
+                if (client.isClosed.load() || newEngine.shutdownStarted.load()) {
+                    false
+                } else {
+                    engines.add(key, newEngine)
+                    if (let Some(v) <- current && !v.quit.load()) {
+                        closingEngines.getIfAbsent(key, ArrayList<HttpClientEngine2>()).add(v)
                     }
-                }
-                if (retiring.isEmpty()) {
-                    closingEngines.remove(connnectKey)
+                    true
                 }
             }
-            engine
+            (newEngine, current, published)
         }
-        for (engine in drained) {
-            engine.close()
+        if (!accepted) {
+            try { engine.shutdown() } catch (_: Exception) {}
+            throw HttpException(if (client.isClosed.load()) { "Client is already closed." } else { "Connection closed." })
         }
+        previous?.retire()
+        return engine
+    }
 
-        return httpEngine.request(req)
+    private func removeEngine(key: ConnectMapKey, engine: HttpClientEngine2): Unit {
+        synchronized(engineLock) {
+            if (let Some(current) <- engines.get(key) && refEq(current, engine)) {
+                engines.remove(key)
+            }
+            if (let Some(retiring) <- closingEngines.get(key)) {
+                retiring.removeIf({ v => refEq(v, engine) })
+                if (retiring.isEmpty()) {
+                    closingEngines.remove(key)
+                }
+            }
+        }
     }
 
     public func connect(req: HttpRequest): (HttpResponse, ?StreamingSocket) {
@@ -164,12 +181,13 @@ class HttpClient2 <: HttpClient {
             case false => connector(sa)
             case true => getTunnelConnector(key.addrPort)
         }
+        let onShutdown = { engine: HttpClientEngine2 => removeEngine(key, engine) }
         // alpnProtocolsList have been checked before HttpClient2 initial, no need to check again
         if (let Some(conn) <- (tmpConn as TlsConnection)) {
             if (logger.enabled(LogLevel.DEBUG)) {
                 httpLogDebug(logger, "[HttpClient2#createEngine] Reused existing TLS connection.")
             }
-            return HttpClientEngine2(conn, localSettings, logger, readTimeout, writeTimeout)
+            return HttpClientEngine2(conn, localSettings, logger, readTimeout, writeTimeout, onShutdown)
         }
         let tlsConn: TlsConnection
         try {
@@ -197,7 +215,7 @@ class HttpClient2 <: HttpClient {
             tlsConn.close()
             throw NegotiateException()
         }
-        return HttpClientEngine2(tlsConn, localSettings, logger, readTimeout, writeTimeout)
+        return HttpClientEngine2(tlsConn, localSettings, logger, readTimeout, writeTimeout, onShutdown)
     }
 
     func getTunnelConnector(addrPort: AddrPort): StreamingSocket {
@@ -290,6 +308,9 @@ func writeClientGlobalFrame(frame: Frame, writer: BufferedWriter, encoder: Encod
 class HttpClientEngine2 {
     let conn: BufferedConn
     let quit: AtomicBool = AtomicBool(false)
+    private let closeStarted = AtomicBool(false)
+    let shutdownStarted = AtomicBool(false)
+    private let onShutdown: (HttpClientEngine2) -> Unit
     // max stream id can be create in this connection, can be changed by goaway
     let maxStreamId: AtomicUInt32 = AtomicUInt32(MAX_STREAM_ID)
 
@@ -334,7 +355,7 @@ class HttpClientEngine2 {
     let writeTimeout: Duration
 
     init(socket: StreamingSocket, settings: Map<UInt16, UInt32>, logger: Logger, readTimeout: Duration,
-        writeTimeout: Duration) {
+        writeTimeout: Duration, onShutdown: (HttpClientEngine2) -> Unit) {
         this.conn = BufferedConn(socket)
         this.conn.logger = logger
         this.fieldsWriter = FieldsWriter(conn.bufferedWriter)
@@ -344,6 +365,7 @@ class HttpClientEngine2 {
         this.decoder = Decoder(encoder, name: "HttpClientEngine2", _logger: logger)
         this.readTimeout = readTimeout
         this.writeTimeout = writeTimeout
+        this.onShutdown = onShutdown
 
         // init SETTINGS_HEADER_TABLE_SIZE by user config
         decoder.setHeaderTableSizeLimit(Int64(localSettings[SettingsHeaderTableSize.code]))
@@ -968,7 +990,20 @@ class HttpClientEngine2 {
         close(msg: "Connection terminated by client.")
     }
 
+    func retire(): Unit {
+        initialWriteGate.stopAdmission()
+        closeWhenDrained()
+    }
+
+    private func closeWhenDrained(): Unit {
+        if (isClosing() && !shutdownStarted.load() && activeStreamsSize() == 0) {
+            // Purge may run on the writer; let it finish the frame before GOAWAY.
+            spawn { try { close(msg: "Connection drained.") } catch (_: Exception) {} }
+        }
+    }
+
     private func close(code!: H2Error = NoError, msg!: ?String = None) {
+        if (shutdownStarted.load() || !closeStarted.compareAndSwap(false, true)) { return }
         try {
             httpLogDebug(logger,
                 "[HttpClientEngine2#close] HTTP/2 Client closed, error code is ${code.code} , msg is ${msg ?? ""}")
@@ -980,19 +1015,29 @@ class HttpClientEngine2 {
         shutdown()
     }
 
-    private func shutdown(): Unit {
+    func shutdown(): Unit {
+        initialWriteGate.stopAdmission()
+        // Claim cleanup while preserving the original writer handoff before quit.
+        if (!shutdownStarted.compareAndSwap(false, true)) { return }
         try {
             httpLogTrace(logger, "[HttpClientEngine2#shutdown] Shutdown.")
         } catch (_: Exception) {
         }
-        initialWriteGate.stopAdmission()
         quit.store(true)
         // close queue in case queue block at receive
         settingsWaitingQueue.close()
         pingWaitingqueue.close()
         outputQueue.close()
-        // close connection
-        conn.close()
+        onShutdown(this)
+        try {
+            // Teardown must reach the transport even when the user logger throws.
+            conn.socket.close()
+        } finally {
+            closeStreams()
+        }
+    }
+
+    private func closeStreams(): Unit {
         let activeStreams = ArrayList<ClientStream>()
         synchronized(streamsLock) {
             for ((_, stream) in streams) {
@@ -1030,6 +1075,7 @@ class HttpClientEngine2 {
             } catch (_: Exception) {
                 // Best-effort cleanup logging must not abort stream teardown or skip-marker delivery.
             }
+            closeWhenDrained()
         }
     }
 

@@ -1018,6 +1018,91 @@ class GatedTrailerBody <: InputStream {
     }
 }
 
+class PoolLifecycleTls <: TlsConnection {
+    private let called = AtomicBool(false)
+    PoolLifecycleTls(let delegate: TlsConnection, let closed: SyncCounter, let fail: Bool) {}
+
+    public prop localAddress: SocketAddress { get() { delegate.localAddress } }
+    public prop remoteAddress: SocketAddress { get() { delegate.remoteAddress } }
+    public mut prop readTimeout: ?Duration {
+        get() { delegate.readTimeout }
+        set(v) { delegate.readTimeout = v }
+    }
+    public mut prop writeTimeout: ?Duration {
+        get() { delegate.writeTimeout }
+        set(v) { delegate.writeTimeout = v }
+    }
+    public prop handshakeResult: ?TlsHandshakeResult { get() { delegate.handshakeResult } }
+    public func handshake(timeout!: ?Duration): TlsHandshakeResult { delegate.handshake(timeout: timeout) }
+    public func read(bytes: Array<Byte>): Int64 { delegate.read(bytes) }
+    public func write(bytes: Array<Byte>): Unit { delegate.write(bytes) }
+    public func isClosed(): Bool { delegate.isClosed() }
+    public func toString(): String { delegate.toString() }
+    public func close(): Unit {
+        delegate.close()
+        if (!called.swap(true)) {
+            closed.dec()
+            if (fail) { throw HttpException("fixture close failure") }
+        }
+    }
+}
+
+class PoolLifecycleOwner {
+    var client: ?Client = None
+}
+
+func h2PoolLifecycle(base: String, certPath: String, scenario: String): Unit {
+    var cfg = TlsClientConfig()
+    cfg.supportedAlpnProtocols = ["h2"]
+    cfg.verifyMode = CustomCA(X509Certificate.decodeFromPem(readFile(certPath)).map({ c => c }))
+    let connectorCfg = cfg
+    let attempts = AtomicInt64(0)
+    let closed = [SyncCounter(1), SyncCounter(1), SyncCounter(1)]
+    let owner = PoolLifecycleOwner()
+    let client = ClientBuilder().noProxy().tlsConfig(cfg)
+        .readTimeout(5 * Duration.second).writeTimeout(5 * Duration.second)
+        .connector({ addr: SocketAddress =>
+            let i = attempts.fetchAdd(1)
+            let tcp = TcpSocket(addr)
+            tcp.connect()
+            let tls = TlsSocket.client(tcp, clientConfig: connectorCfg)
+            tls.handshake()
+            if (scenario == "connector-close") { owner.client.getOrThrow().close() }
+            PoolLifecycleTls(tls, closed[i], scenario == "close-many" && i == 2)
+        }).build()
+    owner.client = Some(client)
+    try {
+        if (scenario == "connector-close") {
+            var rejected = false
+            try {
+                client.send(h2Request(base + "/late").build())
+            } catch (e: HttpException) {
+                rejected = e.message == "Client is already closed."
+            }
+            check(rejected && closed[0].count == 0 && attempts.load() == 1, "h2-pool-connector-close-rejected")
+            return
+        }
+        let first = client.send(h2Request(base + "/first").build())
+        let marker = Array<Byte>(1, repeat: 0)
+        check(first.body.read(marker) == 1 && marker[0] == b'k', "h2-pool-first-goaway-processed")
+        let second = client.send(h2Request(base + "/second").build())
+        if (scenario == "drain") {
+            check(body(second) == "next" && body(first) == "ept", "h2-pool-drain-responses")
+            closed[0].waitUntilZero(timeout: 4 * Duration.second)
+            check(closed[0].count == 0 && closed[1].count == 1, "h2-pool-retired-auto-close")
+        } else {
+            check(second.body.read(marker) == 1 && marker[0] == b's', "h2-pool-second-goaway-processed")
+            check(body(client.send(h2Request(base + "/next").build())) == "next", "h2-pool-close-many-current")
+            var sawFailure = false
+            try { client.close() } catch (e: HttpException) { sawFailure = e.message == "fixture close failure" }
+            check(sawFailure && closed[2].count == 0, "h2-pool-close-many-fault-injected")
+            check(closed[0].count == 0 && closed[1].count == 0, "h2-pool-close-many-kept-going")
+        }
+    } finally {
+        client.close()
+    }
+}
+
 func h2GoawayPoolRotation(base: String, certPath: String): Unit {
     var cfg = TlsClientConfig()
     cfg.supportedAlpnProtocols = ["h2"]
@@ -1488,6 +1573,8 @@ main(args: Array<String>): Int64 {
         h2ClientGoawayIdleNoOpen(args[1], args[2])
     } else if (mode == "h2-client-goaway-pool-rotation") {
         h2GoawayPoolRotation(args[1], args[2])
+    } else if (mode == "h2-client-pool-lifecycle") {
+        h2PoolLifecycle(args[1], args[2], args[3])
     } else if (mode.startsWith("h2-client-goaway-initial-")) {
         h2GoawayInitial(args[1], args[2], mode == "h2-client-goaway-initial-error",
             mode == "h2-client-goaway-initial-transport")

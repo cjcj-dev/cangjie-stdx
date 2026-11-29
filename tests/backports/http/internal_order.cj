@@ -4,6 +4,8 @@ package stdx.net.http
 import std.collection.*
 import std.net.*
 import std.sync.*
+import stdx.net.tls.TlsClientConfig
+import stdx.net.tls.common.*
 
 private let ORDER_TIMEOUT = 5 * Duration.second
 
@@ -246,7 +248,73 @@ private func settingsAckRollback(): Unit {
     expectOrder(decoded.size == 1 && decoded[0] == field[0], "refused first block polluted the HPACK index")
 }
 
-main(): Int64 {
+private class PoolOrderSocket <: TlsConnection {
+    let goaway = SyncCounter(1)
+    let processed = SyncCounter(1)
+    let closed = SyncCounter(1)
+    private let input: Array<Byte> = [
+        0, 0, 0, 4, 0, 0, 0, 0, 0, // SETTINGS
+        0, 0, 8, 7, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0 // GOAWAY(1, NO_ERROR)
+    ]
+    private var offset = 0
+
+    public prop localAddress: SocketAddress { get() { throw Exception("no local address") } }
+    public prop remoteAddress: SocketAddress { get() { throw Exception("no remote address") } }
+    public mut prop readTimeout: ?Duration { get() { None } set(v) {} }
+    public mut prop writeTimeout: ?Duration { get() { None } set(v) {} }
+    public prop handshakeResult: ?TlsHandshakeResult { get() { None } }
+    public func handshake(timeout!: ?Duration): TlsHandshakeResult { throw Exception("already connected") }
+    public func write(_: Array<Byte>): Unit {}
+    public func close(): Unit { closed.dec() }
+    public func isClosed(): Bool { closed.count == 0 }
+    public func toString(): String { "PoolOrderSocket" }
+    public func read(bytes: Array<Byte>): Int64 {
+        if (offset == input.size) {
+            processed.dec()
+            closed.waitUntilZero(timeout: ORDER_TIMEOUT)
+            return 0
+        }
+        if (offset == 9) { goaway.waitUntilZero(timeout: ORDER_TIMEOUT) }
+        let end = if (offset < 9) { 9 } else { input.size }
+        let count = min(bytes.size, end - offset)
+        for (i in 0..count) { bytes[i] = input[offset + i] }
+        offset += count
+        count
+    }
+}
+
+private func poolRetirementEviction(): Unit {
+    let socket = PoolOrderSocket()
+    let owner = ClientBuilder().noProxy().tlsConfig(TlsClientConfig()).connector({ _ => socket }).build()
+    let pool = HttpClient2(owner)
+    let key = ConnectMapKey(AddrPort("127.0.0.1", 443), None)
+    let engine = pool.createEngine(key, false)
+    let admitted = ClientStream(1, engine)
+    admitted.markOpenedOnWire()
+    engine.activeClientStreamNum.store(1)
+    engine.streams.add(1, admitted)
+    pool.closingEngines.getIfAbsent(key, ArrayList<HttpClientEngine2>()).add(engine)
+    socket.goaway.dec()
+    try {
+        socket.processed.waitUntilZero(timeout: ORDER_TIMEOUT)
+        expectOrder(socket.processed.count == 0 && engine.isClosing() && engine.activeStreamsSize() == 1,
+            "GOAWAY must preserve the admitted stream before purge")
+        engine.purgeStream(1)
+        socket.closed.waitUntilZero(timeout: ORDER_TIMEOUT)
+        expectOrder(socket.closed.count == 0, "retired transport did not close when its last stream drained")
+        expectOrder(synchronized(pool.engineLock) { !pool.closingEngines.contains(key) },
+            "pool still retains the stopped engine")
+    } finally {
+        pool.close()
+    }
+}
+
+main(args: Array<String>): Int64 {
+    if (args.size == 1 && args[0] == "--pool-eviction") {
+        poolRetirementEviction()
+        println("PASS pool-retirement-eviction")
+        return 0
+    }
     let cases: Array<(String, () -> Unit)> = [
         ("goaway-before-submission", goawayBeforeSubmission),
         ("goaway-before-socket-write", goawayBeforeSocketWrite),
