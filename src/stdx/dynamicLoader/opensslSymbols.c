@@ -287,6 +287,7 @@ CANGJIE_PRAGMA_WEAK(CRYPTO_free)
 CANGJIE_PRAGMA_WEAK(CRYPTO_secure_malloc)
 CANGJIE_PRAGMA_WEAK(CRYPTO_secure_zalloc)
 CANGJIE_PRAGMA_WEAK(CRYPTO_secure_free)
+CANGJIE_PRAGMA_WEAK(BN_clear)
 CANGJIE_PRAGMA_WEAK(BN_num_bits)
 CANGJIE_PRAGMA_WEAK(SSL_CTX_ctrl)
 CANGJIE_PRAGMA_WEAK(SSL_ctrl)
@@ -955,6 +956,15 @@ int DYN_EVP_PKEY_CTX_set1_id(EVP_PKEY_CTX* ctx, void* id, size_t len, DynMsg* dy
     typedef int (*SSLFunc)(EVP_PKEY_CTX*, const void*, int);
     FINDFUNCTION(dynMsg, EVP_PKEY_CTX_set1_id, 0)
     return func(ctx, id, (int)len);
+}
+
+/* The FFI has an integer status; OpenSSL's BN_clear itself returns void. */
+int DYN_BN_clear(BIGNUM* bn, DynMsg* dynMsg)
+{
+    typedef void (*SSLFunc)(BIGNUM*);
+    FINDFUNCTION(dynMsg, BN_clear, 0)
+    func(bn);
+    return 1;
 }
 
 long DYN_SSL_CTX_set_tlsext_servername_callback(SSL_CTX* ctx, int (*cb)(void* s, int* al, void* arg), DynMsg* dynMsg)
