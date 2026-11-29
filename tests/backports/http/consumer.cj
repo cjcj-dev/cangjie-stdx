@@ -1470,6 +1470,61 @@ class GatedEmptyBody <: InputStream {
 
 // Scripted connector for one CONNECT or POST. No TCP socket or wall-clock ordering:
 // hold the DATA callback until the reader either closes or asks for more input.
+class PrefaceWriteSocket <: TlsConnection {
+    PrefaceWriteSocket(let addr: SocketAddress, let failAt: Int64, let failure: Exception) {}
+    var writes = 0
+    var closes = 0
+    public prop localAddress: SocketAddress { get() { addr } }
+    public prop remoteAddress: SocketAddress { get() { addr } }
+    public mut prop readTimeout: ?Duration { get() { None } set(_) {} }
+    public mut prop writeTimeout: ?Duration { get() { None } set(_) {} }
+    public prop handshakeResult: ?TlsHandshakeResult { get() { None } }
+    public func handshake(timeout!: ?Duration): TlsHandshakeResult { throw Exception("already connected") }
+    public func isClosed(): Bool { closes != 0 }
+    public func toString(): String { "PrefaceWriteSocket" }
+    public func read(_: Array<Byte>): Int64 { throw Exception("unexpected read during failed writes") }
+    public func write(bytes: Array<Byte>): Unit {
+        writes++
+        if (writes == 1) {
+            check(bytes == "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n".toArray(), "expected-preface")
+        } else {
+            check(bytes.size >= 9 && bytes[3] == 4, "expected-initial-settings")
+        }
+        if (writes == failAt) { throw failure }
+    }
+    public func close(): Unit {
+        closes++
+        throw Exception("secondary transport close failure")
+    }
+}
+
+func h2PrefaceWriteCleanup(): Unit {
+    let failure = HttpException("initial write failure")
+    let sockets = ArrayList<PrefaceWriteSocket>()
+    var cfg = TlsClientConfig()
+    cfg.supportedAlpnProtocols = ["h2"]
+    let client = ClientBuilder().noProxy().tlsConfig(cfg).connector({ addr: SocketAddress =>
+        let socket = PrefaceWriteSocket(addr, sockets.size + 1, failure)
+        sockets.add(socket)
+        socket
+    }).build()
+    try {
+        for (writeNumber in 1..=2) {
+            let original = try {
+                client.send(h2Request("https://127.0.0.1").build())
+                false
+            } catch (e: Exception) {
+                refEq(e, failure)
+            }
+            check(original && sockets.size == writeNumber, "preface-preserves-write-error")
+            let socket = sockets[writeNumber - 1]
+            check(socket.writes == writeNumber && socket.closes == 1, "preface-failure-closes-transport")
+        }
+    } finally {
+        client.close()
+    }
+}
+
 class ResetDrainTransport <: TlsConnection {
     private var step = 0
     private var pending: Array<Byte> = []
@@ -2304,6 +2359,8 @@ main(args: Array<String>): Int64 {
         h2PoolShutdownBoundaries(args[1], args[2], args[3], args[4])
     } else if (mode == "h2-client-goaway-refused-write-and-h2-init") {
         h2GoawayRefusedWriteAndH2Init(args[1], args[2], args[3])
+    } else if (mode == "h2-preface-write-cleanup") {
+        h2PrefaceWriteCleanup()
     } else if (mode == "h1-batch-close") {
         h1BatchClose()
     } else if (mode == "h2-goaway-peer-reset-drain") {

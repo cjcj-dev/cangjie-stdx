@@ -381,8 +381,15 @@ class HttpClientEngine2 {
     }
 
     private func exchangePreface(conn: BufferedConn): Unit {
-        conn.write(PREFACE)
-        SettingsFrame(localSettings).writeTo(conn.bufferedWriter)
+        try {
+            conn.write(PREFACE)
+            SettingsFrame(localSettings).writeTo(conn.bufferedWriter)
+        } catch (e: Exception) {
+            // The sender already owns the output queue, but this engine has
+            // not been published. Wake the sender and close the transport.
+            try { shutdown() } catch (_: Exception) {}
+            throw e
+        }
         settingsWaitingQueue.enqueue(
             (None, Timer.once(Duration.minute) {=> close(code: SettingsTimeout, msg: "settings timeout!")}))
         // receive initial setting
