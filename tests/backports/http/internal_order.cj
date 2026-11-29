@@ -249,6 +249,8 @@ private func settingsAckRollback(): Unit {
 }
 
 private class PoolOrderSocket <: TlsConnection {
+    var onWrite: () -> Unit = { => () }
+    var onClose: () -> Unit = { => () }
     let goaway = SyncCounter(1)
     let processed = SyncCounter(1)
     let closed = SyncCounter(1)
@@ -264,8 +266,8 @@ private class PoolOrderSocket <: TlsConnection {
     public mut prop writeTimeout: ?Duration { get() { None } set(v) {} }
     public prop handshakeResult: ?TlsHandshakeResult { get() { None } }
     public func handshake(timeout!: ?Duration): TlsHandshakeResult { throw Exception("already connected") }
-    public func write(_: Array<Byte>): Unit {}
-    public func close(): Unit { closed.dec() }
+    public func write(_: Array<Byte>): Unit { onWrite() }
+    public func close(): Unit { closed.dec(); onClose() }
     public func isClosed(): Bool { closed.count == 0 }
     public func toString(): String { "PoolOrderSocket" }
     public func read(bytes: Array<Byte>): Int64 {
@@ -280,6 +282,42 @@ private class PoolOrderSocket <: TlsConnection {
         for (i in 0..count) { bytes[i] = input[offset + i] }
         offset += count
         count
+    }
+}
+
+// Inspect ownership from another task without waiting to acquire the mutex.
+private func availableToPeer(lock: Mutex): Bool {
+    let probe = spawn {
+        if (lock.tryLock()) {
+            lock.unlock()
+            true
+        } else {
+            false
+        }
+    }
+    probe.get(ORDER_TIMEOUT)
+}
+
+private func prefaceCleanupLock(): Unit {
+    let socket = PoolOrderSocket()
+    let owner = ClientBuilder().noProxy().tlsConfig(TlsClientConfig()).connector({ _ => socket }).build()
+    let pool = HttpClient2(owner)
+    let failure = HttpException("fixture preface write")
+    let closedOutside = AtomicBool(false)
+    socket.onWrite = { =>
+        expectOrder(!availableToPeer(pool.connectLock), "expected serialized handshake")
+        throw failure
+    }
+    socket.onClose = { => closedOutside.store(availableToPeer(pool.connectLock)) }
+    try {
+        let original = try {
+            pool.request(HttpRequestBuilder().url("https://127.0.0.1").version(HTTP2_0).get().build())
+            false
+        } catch (e: Exception) { refEq(e, failure) }
+        expectOrder(original, "write failure identity changed")
+        expectOrder(closedOutside.load(), "preface cleanup must release connectLock")
+    } finally {
+        pool.close()
     }
 }
 
@@ -310,6 +348,11 @@ private func poolRetirementEviction(): Unit {
 }
 
 main(args: Array<String>): Int64 {
+    if (args.size == 1 && args[0] == "--preface-lock") {
+        prefaceCleanupLock()
+        println("PASS preface-cleanup-lock")
+        return 0
+    }
     if (args.size == 1 && args[0] == "--pool-eviction") {
         poolRetirementEviction()
         println("PASS pool-retirement-eviction")

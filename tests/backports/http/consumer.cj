@@ -1525,6 +1525,32 @@ func h2PrefaceWriteCleanup(): Unit {
     }
 }
 
+// A failed first handshake must leave the same address available to a fresh task.
+func h2PrefaceRetry(base: String, certPath: String): Unit {
+    var cfg = TlsClientConfig()
+    cfg.supportedAlpnProtocols = ["h2"]
+    cfg.verifyMode = CustomCA(X509Certificate.decodeFromPem(readFile(certPath)).map({ c => c }))
+    let attempts = AtomicInt64(0)
+    let failure = HttpException("first preface refused")
+    let client = ClientBuilder().noProxy().tlsConfig(cfg).connector({ addr: SocketAddress =>
+        if (attempts.fetchAdd(1) == 0) { return PrefaceWriteSocket(addr, 1, failure) }
+        let tcp = TcpSocket(addr)
+        tcp.connect()
+        tcp
+    }).build()
+    try {
+        let original = try {
+            client.send(h2Request(base + "/plain").build())
+            false
+        } catch (e: Exception) { refEq(e, failure) }
+        check(original, "retry-original-write-error")
+        let retry = spawn { body(client.send(h2Request(base + "/plain").build())) }
+        check(retry.get(5 * Duration.second) == "ok" && attempts.load() == 2, "retry-fresh-h2-engine")
+    } finally {
+        client.close()
+    }
+}
+
 class ResetDrainTransport <: TlsConnection {
     private var step = 0
     private var pending: Array<Byte> = []
@@ -2359,6 +2385,8 @@ main(args: Array<String>): Int64 {
         h2PoolShutdownBoundaries(args[1], args[2], args[3], args[4])
     } else if (mode == "h2-client-goaway-refused-write-and-h2-init") {
         h2GoawayRefusedWriteAndH2Init(args[1], args[2], args[3])
+    } else if (mode == "h2-preface-retry") {
+        h2PrefaceRetry(args[1], args[2])
     } else if (mode == "h2-preface-write-cleanup") {
         h2PrefaceWriteCleanup()
     } else if (mode == "h1-batch-close") {

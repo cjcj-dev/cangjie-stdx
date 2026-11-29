@@ -16,6 +16,11 @@ import stdx.encoding.url.*
 import stdx.net.tls.common.*
 import stdx.log.*
 
+// Carries an unpublished engine across the handshake lock boundary.
+private class InitialWriteFailure <: Exception {
+    InitialWriteFailure(let engine: HttpClientEngine2, let original: Exception) {}
+}
+
 class HttpClient2 <: HttpClient {
     // store all connections, key is domain or host:port
     let engines = HashMap<ConnectMapKey, HttpClientEngine2>()
@@ -104,7 +109,15 @@ class HttpClient2 <: HttpClient {
     }
 
     private func acquireEngine(key: ConnectMapKey, isToProxy: Bool): HttpClientEngine2 {
-        // Serialize handshakes as before; shutdown and pool eviction never take this lock.
+        try {
+            return acquireInitializedEngine(key, isToProxy)
+        } catch (failure: InitialWriteFailure) {
+            try { failure.engine.shutdown() } catch (_: Exception) {}
+            throw failure.original
+        }
+    }
+
+    private func acquireInitializedEngine(key: ConnectMapKey, isToProxy: Bool): HttpClientEngine2 {
         let (engine, previous, accepted) = synchronized(connectLock) {
             let current = synchronized(engineLock) { engines.get(key) }
             if (client.isClosed.load()) {
@@ -385,10 +398,7 @@ class HttpClientEngine2 {
             conn.write(PREFACE)
             SettingsFrame(localSettings).writeTo(conn.bufferedWriter)
         } catch (e: Exception) {
-            // The sender already owns the output queue, but this engine has
-            // not been published. Wake the sender and close the transport.
-            try { shutdown() } catch (_: Exception) {}
-            throw e
+            throw InitialWriteFailure(this, e)
         }
         settingsWaitingQueue.enqueue(
             (None, Timer.once(Duration.minute) {=> close(code: SettingsTimeout, msg: "settings timeout!")}))

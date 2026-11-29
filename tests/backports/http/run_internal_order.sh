@@ -7,7 +7,8 @@ out=${2:?path to write the internal consumer ELF}
 temp=$(mktemp -d)
 trap 'rm -rf -- "$temp"' EXIT
 for source in "$repo"/src/stdx/net/http/*.cj "$repo"/tests/backports/http/internal_order.cj; do
-    sed 's/^package stdx\.net\.http$/package http_order_test/' "$source" > "$temp/${source##*/}"
+    # Expose only the handshake mutex in this private copy for the ownership probe.
+    sed -e 's/^    private let connectLock =/    let connectLock =/' -e 's/^package stdx\.net\.http$/package http_order_test/' "$source" > "$temp/${source##*/}"
 done
 cjc -p "$temp" --import-path "$dyn" -L "$dyn" \
     -lstdx.net.tls -lstdx.net.tls.common -lstdx.crypto.x509 -lstdx.crypto.keys \
