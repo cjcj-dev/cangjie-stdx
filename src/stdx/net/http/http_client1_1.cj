@@ -360,10 +360,6 @@ class HttpEngine1 {
         logger = client.logger
     }
 
-    private func isIdempotentMethod(method: String): Bool {
-        return ["GET", "HEAD", "OPTIONS", "PUT", "DELETE", "TRACE"].contains(method.toAsciiUpper()) 
-    }
-
     /**
      * Requests exceeding the per-server connection limit (poolSize) wait for
      * a free connection instead of being rejected. The waiting phase is not

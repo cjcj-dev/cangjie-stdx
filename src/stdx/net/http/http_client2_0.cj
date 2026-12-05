@@ -101,10 +101,10 @@ class HttpClient2 <: HttpClient {
     }
 
     public func request(req: HttpRequest): HttpResponse {
-        return requestImpl(req, retryOnDeadConn: true)
+        return requestImpl(req, retryAvailable: true)
     }
 
-    private func requestImpl(req: HttpRequest, retryOnDeadConn!: Bool): HttpResponse {
+    private func requestImpl(req: HttpRequest, retryAvailable!: Bool): HttpResponse {
         // get engine, check engine status(rebuild if stream overflow or exception ocurred)
         if (req.url.scheme != "https") {
             throw HttpException("HTTP/2 requires HTTPS scheme.")
@@ -121,16 +121,16 @@ class HttpClient2 <: HttpClient {
         try {
             return engine.request(req)
         } catch (e: EngineClosingException) {
-            if (!retryOnDeadConn) { throw HttpException("Connection closed.") }
+            if (!retryAvailable) { throw HttpException("Connection closed.") }
         } catch (e: HttpException | SocketException | ConnectionException | TlsException) {
-            if (!retryOnDeadConn || !reused || engine.receivedGoaway.load() ||
+            if (!retryAvailable || !reused || engine.receivedGoaway.load() ||
                 !(engine.quit.load() || engine.conn.isClosed()) ||
-                !["GET", "HEAD", "OPTIONS", "PUT", "DELETE", "TRACE"].contains(req.method.toAsciiUpper())) {
+                !isIdempotentMethod(req.method)) {
                 throw e
             }
             engine.shutdown()
         }
-        return requestImpl(req, retryOnDeadConn: false)
+        return requestImpl(req, retryAvailable: false)
     }
 
     private func acquireEngine(key: ConnectMapKey, isToProxy: Bool): (HttpClientEngine2, Bool) {
@@ -1068,11 +1068,14 @@ class HttpClientEngine2 {
     private func send(request: HttpRequest): ClientStream {
         let streamId: UInt32
         let stream: ClientStream
+        // The transport may call back into the client. Check it before taking
+        // the stream lock. No request bytes have been submitted at this point.
+        if (conn.isClosed()) {
+            shutdown()
+            throw EngineClosingException()
+        }
         synchronized(streamsLock) {
-            if (isClosing() && !quit.load()) { throw EngineClosingException() }
-            if (quit.load() || conn.isClosed()) {
-                throw HttpException("Connection closed.") // client should start a new connection
-            }
+            if (isClosing() || quit.load()) { throw EngineClosingException() }
             let currentLast = lastStreamId.load()
             let nextId: UInt32 = if (currentLast == 0) {
                 1
@@ -1080,7 +1083,7 @@ class HttpClientEngine2 {
                 currentLast + 2
             }
             if (nextId > maxStreamId.load() || nextId > MAX_STREAM_ID) {
-                throw HttpException("Connection closed.")
+                throw EngineClosingException()
             }
             // throw to user thread, doesn't affect existing thread
             let maxConcurrent = remoteSettings[SettingsMaxConcurrentStreams.code]

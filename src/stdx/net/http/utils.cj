@@ -919,3 +919,7 @@ func sanitizeForLog(data: Array<UInt8>, maxLen!: Int64 = DEFAULT_LOG_LENTH): Str
     }
     return sanitized
 }
+
+func isIdempotentMethod(method: String): Bool {
+    return ["GET", "HEAD", "OPTIONS", "PUT", "DELETE", "TRACE"].contains(method.toAsciiUpper())
+}
