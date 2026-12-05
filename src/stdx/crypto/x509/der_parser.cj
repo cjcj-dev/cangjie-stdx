@@ -40,11 +40,13 @@ struct DerParser {
     mut func parseNextDerField(depth: Int64): DerField {
         let ty = parseDerType()
         let length = Int64(parseDerLength())
+        let start = offset
+        let size = body.size
         let content: Array<Byte> = if (length > 0) {
-            if (offset + length > body.size) {
-                throw X509Exception("Failed to parse DER: content length '${length}' from offset '${offset}' exceeds body size '${body.size}'.")
+            if (length > size - start) {
+                throw X509Exception("Failed to parse DER: content length '${length}' from offset '${start}' exceeds body size '${size}'.")
             }
-            body[offset..offset + length]
+            body[start..start + length]
         } else {
             []
         }
@@ -56,8 +58,10 @@ struct DerParser {
     mut func skipDerField(): DerType {
         let ty = parseDerType()
         let length = Int64(parseDerLength())
-        if (offset + length > body.size) {
-            throw X509Exception("Failed to parse DER: field length '${length}' from offset '${offset}' exceeds body size '${body.size}'.")
+        let start = offset
+        let size = body.size
+        if (length > size - start) {
+            throw X509Exception("Failed to parse DER: field length '${length}' from offset '${start}' exceeds body size '${size}'.")
         }
         offset += length
 
@@ -133,8 +137,9 @@ struct DerParser {
             result = (result << 8) | Int64(body[offset])
             offset++
         }
-        if (result > body.size) {
-            throw X509Exception("Failed to parse DER: length '${result}' exceeds body size '${body.size}'.")
+        let size = body.size
+        if (result > size) {
+            throw X509Exception("Failed to parse DER: length '${result}' exceeds body size '${size}'.")
         }
         if (result < 128) {
             throw X509Exception("Failed to parse DER: length '${result}' should use short form encoding.")
