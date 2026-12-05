@@ -879,7 +879,7 @@ exclave func parseJsonObject(parser: JsonParser @local!): JsonObject @local! {
 exclave func parseJsonArray(parser: JsonParser @local!): JsonArray @local! {
     parser.offset++
     skipWhiteSpace(parser)
-    let arr = JsonArray(INITIAL_JSON_ARRAY_CAPACITY) @local!
+    var arr: JsonArray @local! = JsonArray(INITIAL_JSON_ARRAY_CAPACITY) @local!
     var first = true
     while (requireCurrentByte(parser) != b']') {
         if (first) {
@@ -891,7 +891,7 @@ exclave func parseJsonArray(parser: JsonParser @local!): JsonArray @local! {
         }
         let item = parseJson(parser)
         skipWhiteSpace(parser)
-        arr.add(item)
+        arr = arr.add(item)
     }
     parser.offset++
     arr
