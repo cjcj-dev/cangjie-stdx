@@ -322,6 +322,60 @@ func parseProxyAuth(url: URL): ?String {
     return auth
 }
 
+func resolveProxyAuth(request: HttpRequest, proxy: String): String {
+    if (let Some(auth) <- parseProxyAuth(URL.parse(proxy))) {
+        return auth
+    }
+    return request.headers.getFirst("Proxy-Authorization") ?? ""
+}
+
+// serialize a request for debug logging with sensitive credential fields
+// masked, so that logs never contain caller-provided authentication values.
+// the output structure matches HttpRequest.toString, only the values of
+// sensitive header fields are replaced by "****"
+func requestForLog(req: HttpRequest): String {
+    let sensitiveLogHeaders: Array<String> = ["authorization", "proxy-authorization", "cookie"]
+    let str = StringBuilder()
+    if (req.method == "CONNECT") {
+        let host = req.url.hostName
+        let port = req.url.port
+        if (!port.isEmpty()) {
+            str.append("${req.method} ${host}:${port} ${req.version.toString()}")
+        } else {
+            str.append("${req.method} ${host} ${req.version.toString()}")
+        }
+    } else {
+        str.append("${req.method} ${req.url.path} ${req.version.toString()}")
+    }
+    str.append("\r\n")
+    let headersForLog = req.headers.clone()
+    for (name in sensitiveLogHeaders) {
+        if (headersForLog.getFirst(name).isSome()) {
+            headersForLog.set(name, "****")
+        }
+    }
+    str.append(headersForLog.toString())
+    match (req.bodySize) {
+        case Some(0) => ()
+        case Some(s) => str.append("body size: ${s}\r\n")
+        case None => str.append("unknown body size\r\n")
+    }
+    str.append(req._trailers?.toString() ?? "")
+    return str.toString()
+}
+
+// Strip userinfo from a proxy URL before writing it into a log, so that embedded
+// credentials (e.g. "http://user:pass@proxy:8080") are not persisted into logs.
+// "host" keeps IPv6 brackets and omits the port when absent.
+func safeProxyUrl(proxy: String): String {
+    try {
+        let url = URL.parse(proxy)
+        return "${url.scheme}://${url.host}"
+    } catch (_) {
+        return "<proxy>"
+    }
+}
+
 /*
  * Prepare a TLS client config for a handshake that targets `hostName`.
  *
@@ -821,6 +875,31 @@ func max(a: UInt32, b: UInt32): UInt32 {
         return a
     }
     return b
+}
+
+// builds the message for a failed proxy CONNECT handshake: carries the
+// proxy's status code, reason phrase, and all Proxy-Authenticate challenges
+// (RFC 7235) when present, so callers can diagnose proxy failures or retry
+// with credentials; also closes the response to release its underlying
+// connection (the close error is logged and swallowed so it never overrides
+// the target exception).
+// shared by the H1 and H2 httpsProxy tunnel paths.
+func proxyConnectErrorMessage(resp: HttpResponse, logger: Logger): String {
+    let msg = StringBuilder()
+    msg.append("proxy CONNECT failed: ${resp.status}")
+    if (let Some(reason) <- STATUS_TEXT.get(resp.status)) {
+        msg.append(" ${reason}")
+    }
+    if (!resp.headers.get("proxy-authenticate").isEmpty()) {
+        msg.append(", proxy-authenticate: ")
+        msg.append(String.join(resp.headers.get("proxy-authenticate").toArray(), delimiter: ", "))
+    }
+    try {
+        resp.close()
+    } catch (e: Exception) {
+        httpLogWarn(logger, "[proxyConnectErrorMessage] failed to close the CONNECT error response: ${e}")
+    }
+    return msg.toString()
 }
 
 func sanitizeForLog(data: Array<UInt8>, maxLen!: Int64 = DEFAULT_LOG_LENTH): String {

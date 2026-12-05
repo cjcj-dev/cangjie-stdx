@@ -89,6 +89,25 @@ const INITIAL_MAX_CONCURRENT_STREAMS = 100u32
 const DEFAULT_MAX_CONCURRENT_STREAMS = 1000u32
 // default header list size
 const DEFAULT_MAX_HEADER_LIST_SIZE = 8192u32
+/*
+ * SETTINGS_MAX_HEADER_LIST_SIZE bounds the size of the DECODED header list
+ * (RFC 9113, section 6.5.2). The compressed field block on the wire can only
+ * exceed the decoded size through HPACK Huffman expansion (codes up to 30 bits,
+ * at most 30/8 = 3.75x) plus per-field framing overhead (~5 bytes per field),
+ * so 4x is an envelope which never rejects a field block that would decode
+ * within the configured limit, while keeping the pre-decode buffering bounded.
+ */
+const MAX_HEADER_BLOCK_WIRE_FACTOR: Int64 = 4
+/*
+ * Absolute upper bound for the wire bytes of a single field block (HEADERS +
+ * CONTINUATION), independent of maxHeaderListSize. It bounds the pre-decode
+ * buffering even when maxHeaderListSize is unlimited (UInt32.Max), which keeps
+ * the CONTINUATION accumulation attack (an unending header block that never
+ * sets END_HEADERS) within cap * SettingsMaxConcurrentStreams memory. 256KiB
+ * is far above any realistic compressed field block, so it does not reject
+ * responses that earlier versions accepted.
+ */
+const MAX_HEADER_BLOCK_WIRE_CAP: Int64 = 256 * 1024
 // default max header count (security: prevent header count attack)
 const DEFAULT_MAX_HEADER_COUNT = 100
 // default body size limit is 2M
@@ -105,6 +124,24 @@ let MAX_STREAM_POOL_CAPACITY = 100
 // num of arrays of every provided size, arrays are used to convey frame payloads
 let MAX_ARRAY_POOL_CAPACITY = 8192
 let ARRAY_POOL_THRESHOLD = 100
+
+// capacity of the record of recently closed stream ids, used to distinguish a reused
+// closed stream from a stream id that has never been created (RFC 9113 5.1, 5.1.1)
+const RECENT_CLOSED_ID_CAPACITY = 1024 // cjlint-ignore !G.VAR.02 : shared by the h2 server state machine
+
+// minimum interval between two RST_STREAM(STREAM_CLOSED) replies on closed streams,
+// limiting the reply rate under a malicious peer (memory DoS protection)
+let CLOSED_RST_MIN_INTERVAL = Duration.millisecond * 200 // cjlint-ignore !G.VAR.02 : shared by the h2 server state machine
+
+// upper bound of CONTINUATION frames of one fields block, together with the accumulated
+// block size limit (SettingsMaxHeaderListSize) it bounds the memory of a single
+// connection when a peer never sends END_HEADERS (RFC 9113 4.3)
+const MAX_CONTINUATION_FRAMES = 128 // cjlint-ignore !G.VAR.02 : shared by the h2 server state machine
+
+// hard cap of the adaptive CONTINUATION frame count limit: without it a huge
+// SettingsMaxHeaderListSize would inflate the limit to millions of frames, letting a
+// peer spin the connection read loop with tiny CONTINUATION frames (CPU exhaustion)
+const MAX_CONTINUATION_FRAMES_HARD_CAP = 65536 // cjlint-ignore !G.VAR.02 : shared by the h2 server state machine
 
 // read write buffer size
 const WRITE_CHUNK_SIZE = 4096

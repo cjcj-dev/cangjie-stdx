@@ -68,7 +68,7 @@ Type: UInt32
 public prop httpProxy: String
 ```
 
-Functionality: Gets the client's HTTP proxy. By default uses the system environment variable `http_proxy`. Represented as a string in the format: `"http://host:port"`, e.g., `"http://192.168.1.1:80"`.
+Functionality: Gets the client's HTTP proxy, which applies only to requests whose target URL uses the `http` scheme; when [httpsProxy](#prop-httpsproxy) is not configured, `https` targets connect directly and do not fall back to this proxy. By default uses the system environment variable `http_proxy`. Represented as a string in the format: `"http://host:port"`, e.g., `"http://192.168.1.1:80"`.
 
 Type: String
 
@@ -78,7 +78,7 @@ Type: String
 public prop httpsProxy: String
 ```
 
-Functionality: Gets the client's HTTPS proxy. By default uses the system environment variable `https_proxy`. Represented as a string in the format: `"http://host:port"`, e.g., `"http://192.168.1.1:443"`.
+Functionality: Gets the client's HTTPS proxy, which applies only to requests whose target URL uses the `https` scheme (including HTTP/2 over TLS); when [httpProxy](#prop-httpproxy) is not configured, `http` targets connect directly and do not fall back to this proxy. By default uses the system environment variable `https_proxy`. Represented as a string in the format: `"http://host:port"`, e.g., `"http://192.168.1.1:443"`.
 
 Type: String
 
@@ -131,6 +131,8 @@ public prop maxHeaderListSize: UInt32
 Functionality: Gets the maximum HTTP/2 header size supported by the client. This size refers to the maximum allowed total length of all header fields in the response headers, including the length of field names (name), field values (value), and the pseudo-header overhead automatically added for each field (typically 32 bytes per field, which includes the pseudo-header information added by the HTTP/2 protocol itself). By default, this maximum length is set to UInt32.Max.
 
 This configuration only applies to the receiving direction (i.e., the response headers received by the client). The server advertises the sending limit through the HTTP/2 SETTINGS_MAX_HEADER_LIST_SIZE setting. The client checks the request header block and the trailer block separately and throws an HttpException if either block exceeds the limit.
+
+In addition, to defend against memory exhaustion caused by maliciously crafted header blocks, the client also enforces an independent limit on the HPACK-encoded byte count of a header block before decoding: when the cumulative encoded size of a header block (from the HEADERS frame through all CONTINUATION frames) exceeds min(maxHeaderListSize × 4, 256 KiB), the connection is closed (ENHANCE_YOUR_CALM). Because this limit takes the smaller of the two values, a single header block cannot exceed 256 KiB of encoded bytes even if this configuration keeps its default UInt32.Max; this hard limit cannot be adjusted through this configuration.
 
 Type: UInt32
 
@@ -453,6 +455,7 @@ Function: General request function that sends [HttpRequest](http_package_classes
 > - HTTP/1.1 defaults to a maximum of 10 connections to the same server. The response body must be read by calling `body.read(buf: Array<Byte>)`. The connection can only be reused by the client object after the body is fully read; otherwise, new connections will be created for requests to the same server. If the connection limit is exceeded when creating a new connection, [HttpException](http_package_exceptions.md#class-httpexception) will be thrown.
 > - The body.read function returns 0 after the body is fully read. If the connection is interrupted during reading, [ConnectionException](http_package_exceptions.md#class-connectionexception) will be thrown.
 > - For HTTP/1.1 upgrade requests, receiving a 101 response indicates a protocol switch, and this connection is no longer managed by the client.
+> - For HTTP/2, sending a request body is subject to the peer's flow control: when the peer's flow-control window is 0 (for example, the peer advertises SETTINGS_INITIAL_WINDOW_SIZE as 0 and has not sent a WINDOW_UPDATE yet) or the window is exhausted, the client blocks waiting for the peer to send a WINDOW_UPDATE before sending more data; the request body is never dropped or truncated. If the window does not open within the write timeout, the request ends with [HttpTimeoutException](http_package_exceptions.md#class-httptimeoutexception). An empty request body is not subject to this blocking: a zero-length DATA frame consumes no flow-control credit, so when the stream is already at EOF the empty DATA frame is sent immediately to finish the request. Note that the blocking holds the calling thread: with the default write timeout (15 seconds) or any other finite value, the blocking is released normally; if the write timeout is set to Duration.Max (in which case no write-timeout timer is created), a malicious or misbehaving peer (for example, one that never opens the window) may keep the client blocked indefinitely, which is a DoS risk. Configure a reasonable write timeout for your scenario.
 > - The notes for the following convenience request functions are the same as for send.
 
 Parameters:
@@ -635,7 +638,7 @@ Return Value:
 public func httpProxy(addr: String): ClientBuilder
 ```
 
-Function: Set the client's HTTP proxy. By default, it uses the value of the system environment variable `http_proxy`.
+Function: Set the client's HTTP proxy, which applies only to requests whose target URL uses the `http` scheme; when [httpsProxy](#func-httpsproxystring) is not configured, `https` targets connect directly and do not fall back to this proxy. By default, it uses the value of the system environment variable `http_proxy`.
 
 Parameters:
 
@@ -651,7 +654,7 @@ Return Value:
 public func httpsProxy(addr: String): ClientBuilder
 ```
 
-Function: Set the client's HTTPS proxy. By default, it uses the value of the system environment variable `https_proxy`.
+Function: Set the client's HTTPS proxy, which applies only to requests whose target URL uses the `https` scheme (including HTTP/2 over TLS); when [httpProxy](#func-httpproxystring) is not configured, `http` targets connect directly and do not fall back to this proxy. By default, it uses the value of the system environment variable `https_proxy`. When accessing an HTTPS target through this proxy, if the proxy replies to the CONNECT tunnel request with a non-2xx status code, the thrown HttpException carries the proxy's status code, reason phrase, and the Proxy-Authenticate header (if present).
 
 Parameters:
 
@@ -735,6 +738,8 @@ Function: Get the maximum header size supported by the client's HTTP/2. This siz
 
 This configuration only applies to the receiving direction (i.e., the response headers received by the client). The server advertises the sending limit through the HTTP/2 SETTINGS_MAX_HEADER_LIST_SIZE setting. The client checks the request header block and the trailer block separately and throws an HttpException if either block exceeds the limit.
 
+In addition, to defend against memory exhaustion caused by maliciously crafted header blocks, the client also enforces an independent limit on the HPACK-encoded byte count of a header block before decoding: when the cumulative encoded size of a header block (from the HEADERS frame through all CONTINUATION frames) exceeds min(maxHeaderListSize × 4, 256 KiB), the connection is closed (ENHANCE_YOUR_CALM). Because this limit takes the smaller of the two values, a single header block cannot exceed 256 KiB of encoded bytes even if this configuration keeps its default UInt32.Max; this hard limit cannot be adjusted through this configuration.
+
 Parameters:
 
 - size: UInt32 - The maximum length of HTTP/2 response headers that the client can receive.
@@ -799,7 +804,7 @@ Return Value:
 public func tlsConfig(config: TlsConfig): ClientBuilder
 ```
 
-Function: Set the TLS layer configuration. By default, it is not configured. When serverName is not specified in the TLS client configuration, the client uses the host name from the request URL as the SNI and verifies the server certificate against it; the TLS handshake fails if the host name is empty.
+Function: Set the TLS layer configuration. By default, it is not configured. When serverName is not specified in the TLS client configuration, the client uses the host name from the request URL as the SNI and verifies the server certificate against it; according to RFC 6066 section 3, no SNI is sent when the URL host is an IP literal, and a host name with trailing dots has the dots stripped before being sent as the SNI; the TLS handshake fails if the host name is empty.
 
 Parameters:
 
@@ -2049,7 +2054,9 @@ Function：If the user no longer needs the unread body data, they can call this 
 
 > **Note：**
 >
-> There is no need to call this API to release resources again if the user has already read the body.
+> - There is no need to call this API to release resources again if the user has already read the body.
+> - In HTTP/1.1, when the body has been fully read, the underlying connection has already been returned to the Client's connection pool for reuse by subsequent requests of the same Client; calling this API again does not close that connection, and the isClosed() method on the Resource view of this response's body still returns true after this call.
+> - The lifecycle of the underlying connection is managed by the Client, and the same connection may be reused by multiple responses in sequence: calling this API on a response whose body has been fully read does not close the underlying connection, so it does not change the isClosed() result of the body Resource of other responses that have shared this connection; if the caller's body has not been fully read, calling this API closes the underlying connection, and the isClosed() method on the body Resource of other responses that have shared this connection then returns true; the same applies when the connection is actually closed for other reasons (such as client.close() or idle timeout).
 
 ### func toString()
 
@@ -2753,6 +2760,8 @@ Functionality: Gets the maximum HTTP/2 header size supported by the server. This
 
 The server advertises this value to clients through the HTTP/2 SETTINGS_MAX_HEADER_LIST_SIZE setting. The client checks the request header block and the trailer block separately and throws an HttpException if either block exceeds this value.
 
+In addition, to defend against memory exhaustion caused by maliciously crafted header blocks, the server also enforces an independent limit on the HPACK-encoded byte count of a header block before decoding: when the cumulative encoded size of a header block (from the HEADERS frame through all CONTINUATION frames) exceeds min(maxHeaderListSize × 4, 256 KiB) (32768 bytes under the default configuration), the connection is closed (ENHANCE_YOUR_CALM). The 256 KiB part of this hard limit cannot be adjusted through this configuration.
+
 Type: UInt32
 
 ### prop maxRequestBodySize
@@ -2811,7 +2820,7 @@ Type: Duration
 public prop readTimeout: Duration
 ```
 
-Functionality: Gets the server-set timeout for reading the entire request. It is recommended to configure this explicitly in production. If left unlimited by default, slow requests may hold server connections and resources for a long time, increasing the risk of slow-request attacks.
+Functionality: Gets the server-set timeout for reading the entire request. It is recommended to configure this explicitly in production. If left unlimited by default, slow requests may hold server connections and resources for a long time, increasing the risk of slow-request attacks. For a successfully upgraded stream (WebSocket upgrade or CONNECT tunnel), this request-level timeout is cancelled once the upgrade succeeds and no longer constrains the subsequent session; applications requiring a bounded session lifetime should manage session-level timeouts on their own and close the session explicitly.
 
 Type: Duration
 
@@ -2841,7 +2850,7 @@ Type: [TransportConfig](http_package_structs.md#struct-transportconfig)
 public prop writeTimeout: Duration
 ```
 
-Function: Get the server's configured write response timeout duration. It is recommended to configure this explicitly in production. If left unlimited by default, slow reads or writes may hold server connections and resources for a long time, increasing the risk of slow-connection attacks.
+Function: Get the server's configured write response timeout duration. It is recommended to configure this explicitly in production. If left unlimited by default, slow reads or writes may hold server connections and resources for a long time, increasing the risk of slow-connection attacks. For a successfully upgraded stream (WebSocket upgrade or CONNECT tunnel), this request-level timeout is cancelled once the upgrade succeeds and no longer constrains the subsequent session; applications requiring a bounded session lifetime should manage session-level timeouts on their own and close the session explicitly.
 
 Type: Duration
 
@@ -2947,7 +2956,8 @@ h2 Request Validation and Processing:
 - CONNECT method is only supported in [WebSocket](http_package_classes.md#class-websocket) upgrade scenarios, otherwise closes stream;
 - Pseudo-headers must include ":method", ":scheme", ":path". ":method" value must consist of token characters, ":scheme" must be "https", ":path" cannot be empty, otherwise closes stream;
 - Trailer entry names declared in the "trailer" header are kept, undeclared entries are no longer automatically removed, but fields forbidden by HTTP semantics are still ignored;
-- Request headers size cannot exceed maxHeaderListSize, otherwise closes connection.
+- Request headers size cannot exceed maxHeaderListSize, otherwise closes connection;
+- The cumulative HPACK-encoded size of a request header block (from the HEADERS frame through all CONTINUATION frames) cannot exceed min(maxHeaderListSize × 4, 256 KiB), otherwise closes connection (ENHANCE_YOUR_CALM).
 
 h2 Response Validation and Processing:
 
@@ -3294,6 +3304,8 @@ Function: Sets the maximum HTTP/2 header size supported by the server. This size
 
 The server advertises this value to clients through the HTTP/2 SETTINGS_MAX_HEADER_LIST_SIZE setting. The client checks the request header block and the trailer block separately and throws an HttpException if either block exceeds this value.
 
+In addition, to defend against memory exhaustion caused by maliciously crafted header blocks, the server also enforces an independent limit on the HPACK-encoded byte count of a header block before decoding: when the cumulative encoded size of a header block (from the HEADERS frame through all CONTINUATION frames) exceeds min(maxHeaderListSize × 4, 256 KiB) (32768 bytes under the default configuration), the connection is closed (ENHANCE_YOUR_CALM). The 256 KiB part of this hard limit cannot be adjusted through this configuration.
+
 Parameters:
 
 - size: UInt32 - Maximum header length the server can receive.
@@ -3609,6 +3621,7 @@ The `read` function returns a [WebSocketFrame](http_package_classes.md#class-web
 > **Note:**
 >
 > - Data frames (Text, Binary) can be fragmented. Users must call `read` multiple times to receive all fragments (referred to as receiving a complete message) and concatenate the payloads in order. Text frame payloads are UTF-8 encoded. After receiving a complete message, users can convert the concatenated payload to a string using `String.fromUtf8`. Binary frame payloads are application-specific. After receiving a complete message, users pass the concatenated payload to the upper-layer application.
+> - Upon receiving a Ping frame, users must call writePongFrame to respond with a Pong frame carrying identical payload data. RFC 6455 5.5.2 requires an endpoint to respond to a Ping; failing to respond may cause the peer to close the connection on heartbeat timeout.
 > - Control frames (Close, Ping, Pong) cannot be fragmented.
 > - Control frames cannot be fragmented but can be interleaved between fragmented data frames. Fragmented data frames cannot be interleaved with other data frames. If interleaved fragments are received, treat as an error.
 > - Clients must receive masked frames; servers must receive unmasked frames. Otherwise, the underlying connection is closed, and an exception is thrown.

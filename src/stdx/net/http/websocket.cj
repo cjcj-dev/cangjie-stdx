@@ -591,9 +591,24 @@ public class WebSocket {
      * RFC 6455 7.1.7.
      */
     private func failTheWebSocketConnection(status: UInt16, message: String) {
-        // send a Close frame and close connection
-        writeCloseFrame(status: status)
-        closeConn()
+        try {
+            // send a Close frame and close connection
+            writeCloseFrame(status: status)
+            // draining the receive buffer before closing is required: closing
+            // a TCP connection with unread data pending makes the kernel send
+            // a RST, which discards the Close frame written above, so the peer
+            // would never read it.
+            // RFC 6455 7.1.1.
+            // the drain is best-effort: whatever happens while draining, the
+            // connection teardown below must not be skipped.
+            try {
+                conn.drainForClose()
+            } catch (_: Exception) {
+                ()
+            }
+        } finally {
+            closeConn()
+        }
         // throw WebSocketException
         throw WebSocketException("WebSocket connection failed: ${message}.")
     }
@@ -658,6 +673,9 @@ public class WebSocket {
                     replyUpgradeResponse2(httpConn, subProtocol, responseHeader)
                     let websocketConn = WebSocketConn2(httpConn)
                     ctx.upgraded = true
+                    // mark the successful upgrade: the stream is hijacked by the WebSocket
+                    // session and must stay alive after the handler returns (issue 1102)
+                    httpConn.connectUpgraded = true
                     WebSocket(websocketConn, subProtocol, false)
                 case _ => throw WebSocketException(
                     "Unsupported connection type: only HTTP/1.1 or HTTP/2.0 to WebSocket upgrade is supported.")

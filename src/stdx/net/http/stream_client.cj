@@ -56,6 +56,13 @@ class ClientStream {
     var readTimer = HttpTimer.empty
     var writeTimer = HttpTimer.empty
     var timeout: ?HttpTimeoutException = None
+    // error code of the RST_STREAM that terminated this stream, surfaced to
+    // whoever is blocked reading the response instead of a bare "closed".
+    // resetCode keeps the peer's numeric code: known codes map onto resetError,
+    // while extension codes fall back to InternalError and would otherwise be
+    // reported as code 2 in the message.
+    var resetError: ?H2Error = None
+    var resetCode: ?UInt32 = None
 
     init(streamId: UInt32, engine: HttpClientEngine2) {
         this.streamId = streamId
@@ -224,20 +231,103 @@ class ClientStream {
     }
 
     private func writeNormalBody(body: InputStream, hasTrailer: Bool): Unit {
+        // A previous send attempt on the same request (a transparent retry on
+        // a fresh engine after the pooled connection died) may have consumed
+        // part of the stream. HttpBufferedBody caches every chunk read so far:
+        // replay the cached bytes before consuming the remaining stream,
+        // mirroring the H1 writeBodyByCT/writeBodyByChunk behavior, so the
+        // retried request carries the complete body instead of a truncated one.
+        replayBufferedBody(body)
+        // RFC 9113 section 6.9.1: a peer may advertise SETTINGS_INITIAL_WINDOW_SIZE of 0,
+        // and until it grants credit no body byte can be sent. Probe the body with a
+        // one-byte read (the probe buffer is never empty: an empty-buffer read has
+        // implementation-defined behavior - custom streams may return 0 or throw, and
+        // filling streams such as BufferedInputStream would block on a zero-size read).
+        // On EOF the body is empty: no DATA frame is needed at all (a zero-length DATA
+        // frame consumes no flow-control credit) - finish here with an empty DATA frame
+        // carrying END_STREAM when there is no trailer; with a trailer the caller writes
+        // it carrying the END_STREAM flag. Otherwise keep the first byte, block until the
+        // peer opens the window, and merge it into the first full-size frame so a
+        // zero-window start does not emit a standalone 1-byte DATA frame. The loop keeps
+        // the original window-following read size, so producers which only supply
+        // window-worth of data per round and then wait for it to be consumed still make
+        // progress; frames are views of freshly allocated per-read buffers and are queued
+        // by reference, so they never alias a buffer that is written again.
+        // The probe also covers the replay above: the replayed cache may end
+        // exactly on a stream window boundary (e.g. cache size == the server's
+        // initial window), leaving remoteWindow at 0 here, and a zero-length
+        // read below would otherwise make body.read return 0 and silently
+        // truncate the remaining body.
         var maxFrameSize = min(Int64(engine.remoteSettings[SettingsMaxFrameSize.code]), remoteWindow.load())
-        while (true) {
-            let buf = Array<UInt8>(maxFrameSize, repeat: 0)
-            let len = body.read(buf)
+        var firstByteToWrite: ?UInt8 = None
+        if (maxFrameSize <= 0) {
+            let probe = Array<UInt8>(1, repeat: 0)
+            let len = body.read(probe)
             if (len <= 0) {
-                break
+                if (!hasTrailer) {
+                    engineConn?.writeBody("".toArray(), true)
+                }
+                return
             }
+            firstByteToWrite = probe[0]
+            maxFrameSize = blockForWindowUpdate()
+        }
+        writeBodyFrames(body, hasTrailer, maxFrameSize, firstByte: firstByteToWrite)
+    }
+
+    private func replayBufferedBody(body: InputStream): Unit {
+        if (let Some(bb) <- (body as HttpBufferedBody)) {
+            let cached = bb.bytes
+            var index = 0
+            while (index < cached.size) {
+                if (isClosed() || (engineConn?.isClosed() ?? false)) {
+                    return
+                }
+                var chunkCap = min(Int64(engine.remoteSettings[SettingsMaxFrameSize.code]),
+                    remoteWindow.load())
+                if (chunkCap <= 0) {
+                    chunkCap = min(blockForWindowUpdate(),
+                        Int64(engine.remoteSettings[SettingsMaxFrameSize.code]))
+                    if (chunkCap <= 0) {
+                        continue
+                    }
+                }
+                let chunkLen = min(chunkCap, Int64(cached.size) - index)
+                engineConn?.writeBody(cached[index..index + chunkLen], false)
+                index += chunkLen
+            }
+        }
+    }
+
+    private func writeBodyFrames(body: InputStream, hasTrailer: Bool, frameSize: Int64,
+        firstByte!: ?UInt8 = None): Unit {
+        var maxFrameSize = frameSize
+        var firstByteToWrite = firstByte
+        while (true) {
             if (isClosed() || (engineConn?.isClosed() ?? false)) {
                 return
             }
+            let buf = Array<UInt8>(maxFrameSize, repeat: 0)
+            let len = match (firstByteToWrite) {
+                case Some(v) =>
+                    buf[0] = v
+                    firstByteToWrite = None
+                    // a 1-byte window credit makes buf[1..] empty; the stored byte is
+                    // then the whole frame and merging would read into an empty buffer
+                    if (maxFrameSize > 1) {
+                        body.read(buf[1..]) + 1
+                    } else {
+                        1
+                    }
+                case None => body.read(buf)
+            }
+            if (len <= 0) {
+                break
+            }
             engineConn?.writeBody(buf[0..len], false)
             maxFrameSize = min(Int64(engine.remoteSettings[SettingsMaxFrameSize.code]), remoteWindow.load())
-            if (maxFrameSize == 0) {
-                maxFrameSize = min(blockForWindowUpdate(), buf.size)
+            if (maxFrameSize <= 0) {
+                maxFrameSize = blockForWindowUpdate()
             }
         }
         if (!hasTrailer) {
@@ -308,6 +398,12 @@ class ClientStream {
 
         for ((k, v) in req.headers.map) {
             if (H2_EXCLUDE_HEADERS.contains(k.toString())) {
+                continue
+            }
+            // the h2 connection goes through a CONNECT tunnel, so the
+            // request targets the origin server directly: proxy credentials
+            // must not be forwarded (RFC 9110 11.7.1)
+            if (engine.isToProxy && k == Str("proxy-authorization")) {
                 continue
             }
             // we don't send content-length header
@@ -391,11 +487,15 @@ class ClientStream {
         }
         let req = request.getOrThrow()
         let isConnect = (req.method == "CONNECT" && status > 199 && status < 300)
+        // evaluated up front: a pure header check, but calling it inside the
+        // match pattern below would put a function call on the right side of
+        // an operator (G.EXP.03)
+        let websocket = isWebsocket()
         if (isConnect) {
             readTimer.cancel()
         }
         let body: InputStream = match {
-            case isConnect && !isWebsocket() => engineConn.getOrThrow()
+            case isConnect && !websocket => engineConn.getOrThrow()
             case req.method != "HEAD" && hasBody && !continuation => Http2ClientBodyProvider(engineConn.getOrThrow(),
                 isConnect)
             case !isConnect && !continuation && getStatus() != Closed => Http2ClientEmptyResponseBody(this)
@@ -620,6 +720,9 @@ class ClientStream {
         }
         writeTimer.cancel()
         readTimer.cancel()
+        // any frame enqueued between the abandon (close) and the input queue
+        // close is stranded; re-credit the connection window for its data
+        creditUnconsumedData()
         engine.purgeStream(streamId)
         closeConn()
         return prevStatus
@@ -672,11 +775,36 @@ class ClientStream {
         if (shouldPurge) {
             engine.purgeStream(streamId)
         }
-        if (localWindow.load() < 5 * 1024 * 1024) {
-            sendWindowUpdate(5 * 1024 * 1024)
+        if (frame.payloadLen > 0) {
+            // NOTE: the stream window is re-credited only when the user consumes the
+            // data (see onDataConsumed), never on arrival. Re-crediting on arrival
+            // lets a malicious peer grow the buffered data unboundedly when the user
+            // never reads the body.
+            localWindow.fetchSub(frame.payloadLen)
         }
-        localWindow.fetchSub(frame.payloadLen)
-        inputQueue.enqueue(frame)
+        if (frame.payloadLen == 0 && !frame.streamEnd) {
+            // zero-length DATA without END_STREAM carries no data and consumes no
+            // flow-control credit; enqueueing it into the unbounded inputQueue would
+            // allow unbounded memory growth through empty frames. Drop it here.
+            return
+        }
+        if (!inputQueue.enqueue(frame)) {
+            // the stream is already closed and the frame will never be consumed,
+            // re-credit the connection window so the peer can still send data
+            engine.onConnDataConsumed(frame.payloadLen)
+        }
+    }
+
+    /*
+     * re-credit the stream window and the connection window when a DATA frame
+     * has been consumed (dequeued by the user), see readBody/read of Http2ClientEngineConn
+     */
+    func onDataConsumed(payloadLen: UInt32): Unit {
+        if (payloadLen == 0) {
+            return
+        }
+        sendWindowUpdate(payloadLen)
+        engine.onConnDataConsumed(payloadLen)
     }
 
     private func sendWindowUpdate(increment: UInt32): Unit {
@@ -752,6 +880,8 @@ class ClientStream {
             match (status) {
                 case Idle => throw HttpConnectionException(ProtocolError, "Received rstStream frame on idle stream.")
                 case _ =>
+                    resetCode = frame.errorCode
+                    resetError = codeOf(frame.errorCode)
                     // Publish the reset before purgeStream checks for pending writes.
                     cancelled.store(true)
                     status = Closed
@@ -822,7 +952,16 @@ class ClientStream {
             }
         } finally {
             closeConn()
+            creditUnconsumedData()
             engine.notifyRemoteWindow()
+        }
+    }
+
+    private func creditUnconsumedData(): Unit {
+        while (let Some(frame) <- inputQueue.tryDequeue()) {
+            if (let Some(df) <- (frame as DataFrame)) {
+                engine.onConnDataConsumed(df.payloadLen)
+            }
         }
     }
 
@@ -902,6 +1041,9 @@ class Http2ClientEngineConn <: StreamingSocket {
         match (frame) {
             case Some(v) => match (v) {
                 case f: DataFrame =>
+                    // the data left the buffering queue, re-credit the flow control
+                    // windows so the peer can keep sending on this connection
+                    stream.onDataConsumed(f.payloadLen)
                     // not enough
                     return if (f.data.size <= buf.size) {
                     f.data.copyTo(buf, 0, 0, f.data.size)
@@ -988,6 +1130,21 @@ class Http2ClientEngineConn <: StreamingSocket {
         }
     }
 
+    /**
+     * Read the response body into buf, re-crediting the flow-control windows
+     * as the data leaves the buffering queue, so the peer can keep sending on
+     * this connection. Trailer fields are decoded after the body end.
+     *
+     * @param buf the buffer to read data into, must not be empty.
+     * @return the number of bytes read; 0 when the body (and trailers) is
+     * exhausted.
+     *
+     * @throws HttpException, if buf is empty, or the connection or stream is
+     * closed while fetching data.
+     * @throws HttpTimeoutException, if the read timeout expired.
+     * @throws HttpStreamException, if an unexpected frame is received on the
+     * stream.
+     */
     func readBody(buf: Array<UInt8>): Int64 {
         if (buf.size == 0) {
             throw HttpException("Invalid argument 'buf': size is 0.")
@@ -998,40 +1155,53 @@ class Http2ClientEngineConn <: StreamingSocket {
         if (remaining.remainLength > 0) {
             return remaining.read(buf)
         }
-        let frame = match (inputQueue.dequeue()) {
-            case Some(v) => v
-            case None =>
-                if (let Some(t) <- stream.timeout) {
-                    throw t
-                }
-                stream.readTimer.cancel()
-                throw HttpException("Failed to fetch data: connection or stream is closed.")
-        }
-        match (frame) {
-            case f: DataFrame =>
-                bodyReadEnd = f.streamEnd
-                let copyLen = min(buf.size, f.size)
-                // receive empty data frame but stream not end, there must be trailer
-                if (copyLen == 0) {
-                    if (!f.streamEnd) {
-                        return readBody(buf)
-                    } else {
-                        return 0
+        while (true) {
+            let frame = match (inputQueue.dequeue()) {
+                case Some(v) => v
+                case None =>
+                    if (let Some(t) <- stream.timeout) {
+                        throw t
                     }
-                }
-                f.data.copyTo(buf, 0, 0, copyLen)
-                if (f.size > copyLen) {
-                    remaining.write(f.data[copyLen..])
-                }
-                return copyLen
-            case f: FieldsFrame =>
-                // read and decode trailer after read body end
-                // if no body but have trailer, must call body.read to get trailer
-                bodyReadEnd = true
-                stream.decodeTrailer(f.fields)
-                return 0
-            case _ => throw HttpStreamException(ProtocolError, "Unexpected frame: '${frame}'.")
+                    stream.readTimer.cancel()
+                    if (let Some(code) <- stream.resetError) {
+                        let wireCode = stream.resetCode ?? code.code
+                        throw HttpStreamException(code,
+                            "Stream '${stream.streamId}' was reset by the peer, error code: ${wireCode}.")
+                    }
+                    throw HttpException("Failed to fetch data: connection or stream is closed.")
+            }
+            match (frame) {
+                case f: DataFrame =>
+                    // the data left the buffering queue, re-credit the flow control
+                    // windows so the peer can keep sending on this connection
+                    stream.onDataConsumed(f.payloadLen)
+                    bodyReadEnd = f.streamEnd
+                    let copyLen = min(buf.size, f.size)
+                    // receive empty data frame but stream not end, there must be trailer
+                    if (copyLen == 0) {
+                        if (!f.streamEnd) {
+                            // loop instead of recursing, a long run of empty
+                            // frames must not build up call stack frames
+                            continue
+                        } else {
+                            return 0
+                        }
+                    }
+                    f.data.copyTo(buf, 0, 0, copyLen)
+                    if (f.size > copyLen) {
+                        remaining.write(f.data[copyLen..])
+                    }
+                    return copyLen
+                case f: FieldsFrame =>
+                    // read and decode trailer after read body end
+                    // if no body but have trailer, must call body.read to get trailer
+                    bodyReadEnd = true
+                    stream.decodeTrailer(f.fields)
+                    return 0
+                case _ => throw HttpStreamException(ProtocolError, "Unexpected frame: '${frame}'.")
+            }
         }
+        return 0 // unreachable, the loop above only exits via return/throw
     }
 
     func closeInternal(): Unit {
@@ -1107,7 +1277,15 @@ class Http2ClientBodyProvider <: InputStream & WebSocketConn & Resource {
         if (readEnd) {
             return 0
         }
-        let len = conn.readBody(buf)
+        let len = try {
+            conn.readBody(buf)
+        } catch (e: HttpStreamException) {
+            // HttpStreamException is package-internal, while the response body
+            // was always surfaced to callers as a public HttpException: keep
+            // that contract so existing `catch (e: HttpException)` code still
+            // handles a stream reset in the middle of a body.
+            throw HttpException("Failed to fetch data: ${e.message}")
+        }
         readEnd = len == 0
         return len
     }
@@ -1147,6 +1325,10 @@ class Http2ClientBodyProvider <: InputStream & WebSocketConn & Resource {
         } else {
             conn.close()
         }
+    }
+
+    public func drainForClose(): Unit {
+        ()
     }
 
     public func isClosed(): Bool {

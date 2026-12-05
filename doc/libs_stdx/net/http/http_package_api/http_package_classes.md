@@ -218,7 +218,7 @@ main(): Unit {
 public prop httpProxy: String
 ```
 
-功能：获取客户端 http 代理，默认使用系统环境变量 http_proxy 的值，用字符串表示，格式为：`"http://host:port"`，例如：`"http://192.168.1.1:80"`。
+功能：获取客户端 http 代理，仅对目标 URL 为 `http` 协议的请求生效；[httpsProxy](#prop-httpsproxy) 未配置时，`https` 协议的目标将直连、不会回退使用该代理。默认使用系统环境变量 http_proxy 的值，用字符串表示，格式为：`"http://host:port"`，例如：`"http://192.168.1.1:80"`。
 
 类型：String
 
@@ -267,7 +267,7 @@ main(): Unit {
 public prop httpsProxy: String
 ```
 
-功能：获取客户端 https 代理，默认使用系统环境变量 https_proxy 的值，用字符串表示，格式为：`"http://host:port"`，例如：`"http://192.168.1.1:443"`。
+功能：获取客户端 https 代理，仅对目标 URL 为 `https` 协议的请求（含基于 TLS 的 HTTP/2）生效；[httpProxy](#prop-httpproxy) 未配置时，`http` 协议的目标将直连、不会回退使用该代理。默认使用系统环境变量 https_proxy 的值，用字符串表示，格式为：`"http://host:port"`，例如：`"http://192.168.1.1:443"`。
 
 类型：String
 
@@ -474,6 +474,8 @@ public prop maxHeaderListSize: UInt32
 功能：获取客户端支持的 HTTP/2 最大头部（Header）大小。这个大小指的是响应头部中所有头部字段（Header Field）的最大允许长度之和，其中包括所有字段名称（name）的长度、字段值（value）的长度以及每个字段自动添加的伪头开销（通常每个字段会有 32 字节的开销，这包括了 HTTP/2 协议本身为头部字段添加的伪头部信息）。默认情况下，这个最大长度被设置为 UInt32.Max。
 
 该配置仅作用于接收方向（即客户端接收的响应头部）。发送方向的限制由服务端通过 HTTP/2 设置帧 SETTINGS_MAX_HEADER_LIST_SIZE 宣告。发送时分别检查请求头部块与 trailer 块，任一块超限都会抛出 HttpException。
+
+此外，为防御恶意构造的头部块耗尽内存，客户端在解码前还会对头部块的 HPACK 编码字节数施加独立上限：接收方向的头部块（从 HEADERS 帧到全部 CONTINUATION 帧）的累计编码字节数超过 min(maxHeaderListSize × 4, 256 KiB) 时，连接将被关闭（ENHANCE_YOUR_CALM）。由于该上限取二者较小值，即使本配置保持默认 UInt32.Max，单个头部块的编码字节数也不能超过 256 KiB，该硬上限不可通过本配置调整。
 
 类型：UInt32
 
@@ -1474,6 +1476,7 @@ public func send(req: HttpRequest): HttpResponse
 > - HTTP/1.1 默认对同一个服务器的连接数不超过 10 个。response 的 body 需要用户调用 `body.read(buf: Array<Byte>)` 函数去读。body 被读完后，连接才能被客户端对象复用，否则请求相同的服务器也会新建连接。新建连接时如果连接数超出限制则会抛出 [HttpException](http_package_exceptions.md#class-httpexception)；
 > - body.read 函数将 body 读完之后返回 0，如果读的时候连接断开会抛出 [ConnectionException](http_package_exceptions.md#class-connectionexception)；
 > - HTTP/1.1 的升级请求如果收到 101 响应，则表示切换协议，此连接便不归 client 管理；
+> - HTTP/2 场景下发送请求体受对端流控约束：当对端的流控窗口为 0（例如对端将 SETTINGS_INITIAL_WINDOW_SIZE 设置为 0 且尚未发送 WINDOW_UPDATE）或窗口已被耗尽时，客户端会阻塞等待对端发送 WINDOW_UPDATE 开窗后再继续发送，不会丢弃或截断请求体；若在写超时时间内窗口仍未打开，请求将以 [HttpTimeoutException](http_package_exceptions.md#class-httptimeoutexception) 结束。空请求体不受此约束：零长度 DATA 帧不占用流控额度，流已处于 EOF 时会立即发送空 DATA 帧结束请求。注意阻塞会一直占用调用线程：写超时取默认值（15 秒）或其他有限值时可正常解除阻塞；若将写超时设置为 Duration.Max（此时不创建写超时定时器），恶意或异常的对端（如始终不开窗）可导致客户端无限期阻塞，存在 DoS 风险，请按业务场景设置合理的写超时；
 > - 下文的快捷请求函数的注意点与 send 相同。
 
 参数：
@@ -1817,7 +1820,7 @@ public func headerTableSize(size: UInt32): ClientBuilder
 public func httpProxy(addr: String): ClientBuilder
 ```
 
-功能：设置客户端 http 代理，默认使用系统环境变量 http_proxy 的值。
+功能：设置客户端 http 代理，仅对目标 URL 为 `http` 协议的请求生效；[httpsProxy](#func-httpsproxystring) 未配置时，`https` 协议的目标将直连、不会回退使用该代理。默认使用系统环境变量 http_proxy 的值。
 
 参数：
 
@@ -1837,7 +1840,7 @@ public func httpProxy(addr: String): ClientBuilder
 public func httpsProxy(addr: String): ClientBuilder
 ```
 
-功能：设置客户端 https 代理，默认使用系统环境变量 https_proxy 的值。
+功能：设置客户端 https 代理，仅对目标 URL 为 `https` 协议的请求（含基于 TLS 的 HTTP/2）生效；[httpProxy](#func-httpproxystring) 未配置时，`http` 协议的目标将直连、不会回退使用该代理。默认使用系统环境变量 https_proxy 的值。经该代理访问 https 目标时，若代理对 CONNECT 隧道请求返回非 2xx 状态码，抛出的 HttpException 携带代理响应的状态码、原因短语及 Proxy-Authenticate 响应头（如存在）。
 
 参数：
 
@@ -1953,6 +1956,8 @@ public func maxHeaderListSize(size: UInt32): ClientBuilder
 
 该配置仅作用于接收方向（即客户端接收的响应头部）。发送方向的限制由服务端通过 HTTP/2 设置帧 SETTINGS_MAX_HEADER_LIST_SIZE 宣告。发送时分别检查请求头部块与 trailer 块，任一块超限都会抛出 HttpException。
 
+此外，为防御恶意构造的头部块耗尽内存，客户端在解码前还会对头部块的 HPACK 编码字节数施加独立上限：接收方向的头部块（从 HEADERS 帧到全部 CONTINUATION 帧）的累计编码字节数超过 min(maxHeaderListSize × 4, 256 KiB) 时，连接将被关闭（ENHANCE_YOUR_CALM）。由于该上限取二者较小值，即使本配置保持默认 UInt32.Max，单个头部块的编码字节数也不能超过 256 KiB，该硬上限不可通过本配置调整。
+
 参数：
 
 - size: UInt32 - 客户端接收的 HTTP/2 响应 headers 最大长度。
@@ -2056,7 +2061,7 @@ public func readTimeout(timeout: Duration): ClientBuilder
 public func tlsConfig(config: TlsConfig): ClientBuilder
 ```
 
-功能：设置 TLS 层配置，默认不对其进行设置。当 TLS 客户端配置未指定 serverName 时，客户端将使用请求 URL 中的主机名作为 SNI 并校验服务器证书；主机名为空时 TLS 握手失败。
+功能：设置 TLS 层配置，默认不对其进行设置。当 TLS 客户端配置未指定 serverName 时，客户端将使用请求 URL 中的主机名作为 SNI 并校验服务器证书；根据 RFC 6066 第 3 节，URL 主机名为 IP 字面量时不发送 SNI，带尾随点的主机名会先剥离尾随点再作为 SNI 发送；主机名为空时 TLS 握手失败。
 
 参数：
 
@@ -5407,7 +5412,9 @@ public func close(): Unit
 
 > **注意：**
 >
-> 如果使用者已读完 body，无需调用此接口再释放资源。
+> - 如果使用者已读完 body，无需调用此接口再释放资源。
+> - HTTP/1.1 下，body 读完时底层连接已归还到 Client 的连接池中，供同一 Client 的后续请求复用；此时再调用本接口不会关闭该连接，本响应 body 的 Resource 在调用本接口后 isClosed() 返回 true。
+> - 底层连接的生命周期由 Client 管理，同一连接可能被多个响应依次复用：已读完 body 的响应调用本接口不会关闭底层连接，因此不会改变共享过该连接的其他响应 body 的 Resource 的 isClosed() 返回值；若响应的 body 未读完，调用本接口会关闭底层连接，此后共享过该连接的其他响应 body 的 Resource 的 isClosed() 将返回 true；连接因其他原因真实关闭时（如 client.close()、空闲超时），效果相同。
 
 示例：
 
@@ -7306,6 +7313,8 @@ public prop maxHeaderListSize: UInt32
 
 服务端会将该值通过 HTTP/2 设置帧 SETTINGS_MAX_HEADER_LIST_SIZE 宣告给客户端，客户端分别检查发送的请求头部块与 trailer 块，任一块超过该值都会抛出 HttpException。
 
+此外，为防御恶意构造的头部块耗尽内存，服务端在解码前还会对头部块的 HPACK 编码字节数施加独立上限：接收方向的头部块（从 HEADERS 帧到全部 CONTINUATION 帧）的累计编码字节数超过 min(maxHeaderListSize × 4, 256 KiB)（默认配置下即 32768 字节）时，连接将被关闭（ENHANCE_YOUR_CALM）。该硬上限中的 256 KiB 部分不可通过本配置调整。
+
 类型：UInt32
 
 示例：
@@ -7491,7 +7500,7 @@ main(): Unit {
 public prop readTimeout: Duration
 ```
 
-功能：获取服务器设定的读取整个请求的超时时间。
+功能：获取服务器设定的读取整个请求的超时时间。对于已成功升级的流（WebSocket 升级或 CONNECT 隧道），升级成功后该请求级超时即被取消，不再约束升级后的会话；需要有界会话生命周期的应用应在会话层自行管理超时并显式关闭。
 
 类型：Duration
 
@@ -7592,7 +7601,7 @@ main(): Unit {
 public prop writeTimeout: Duration
 ```
 
-功能：获取服务器设定的写响应的超时时间。
+功能：获取服务器设定的写响应的超时时间。对于已成功升级的流（WebSocket 升级或 CONNECT 隧道），升级成功后该请求级超时即被取消，不再约束升级后的会话；需要有界会话生命周期的应用应在会话层自行管理超时并显式关闭。
 
 类型：Duration
 
@@ -7838,7 +7847,8 @@ h2 request 检查和处理：
 - 仅在升级 [WebSocket](http_package_classes.md#class-websocket) 场景下支持 CONNECT 方法，否则关闭流；
 - pseudo headers 中，必须包含 ":method"、":scheme"、":path"，其中 ":method" 值必须由 tokens 字符组成，":scheme" 值必须为 "https"，":path" 不能为空，否则关闭流；
 - trailer 中条目的 name 若被包含在 "trailer" 头中则保留，未声明的条目不再自动删除，但 HTTP 语义禁止的字段仍会被忽略；
-- request headers 大小不能超过 maxHeaderListSize，否则关闭连接。
+- request headers 大小不能超过 maxHeaderListSize，否则关闭连接；
+- request headers 头部块（从 HEADERS 帧到全部 CONTINUATION 帧）的累计 HPACK 编码字节数不能超过 min(maxHeaderListSize × 4, 256 KiB)，否则关闭连接（ENHANCE_YOUR_CALM）。
 
 h2 response 检查和处理：
 
@@ -8847,6 +8857,8 @@ public func maxHeaderListSize(size: UInt32): ServerBuilder
 
 服务端会将该值通过 HTTP/2 设置帧 SETTINGS_MAX_HEADER_LIST_SIZE 宣告给客户端，客户端分别检查发送的请求头部块与 trailer 块，任一块超过该值都会抛出 HttpException。
 
+此外，为防御恶意构造的头部块耗尽内存，服务端在解码前还会对头部块的 HPACK 编码字节数施加独立上限：接收方向的头部块（从 HEADERS 帧到全部 CONTINUATION 帧）的累计编码字节数超过 min(maxHeaderListSize × 4, 256 KiB)（默认配置下即 32768 字节）时，连接将被关闭（ENHANCE_YOUR_CALM）。该硬上限中的 256 KiB 部分不可通过本配置调整。
+
 参数：
 
 - size: UInt32 - 本端接收的报文头最大长度。
@@ -9557,6 +9569,7 @@ read 函数返回一个 [WebSocketFrame](http_package_classes.md#class-websocket
 > **注意：**
 >
 > - 数据帧（Text，Binary）可以分段。用户需多次调用 read 读取所有分段帧（收到 fin == true 时表示消息完整），然后将各分段帧的 payload 按顺序拼接。Text 帧的 payload 为 UTF-8 编码，可调用 String.fromUtf8 转为字符串；Binary 帧的 payload 含义由应用定义，直接传给上层处理；
+> - 收到 Ping 帧时，用户需调用 writePongFrame 以相同 payload 回应 Pong 帧，RFC 6455 5.5.2 要求端点必须回应 Ping，未回应可能导致对端心跳超时断开连接；
 > - 控制帧（Close，Ping，Pong）不可分段；
 > - 控制帧本身不可分段，但其可以穿插在分段的数据帧之间。分段的数据帧之间不可出现其他数据帧，如果用户收到穿插的分段数据帧，则需要当作错误处理；
 > - 客户端收到 masked 帧，服务器收到 unmasked 帧，断开底层连接并抛出异常；

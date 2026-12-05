@@ -166,7 +166,7 @@ private func goawayAfterSubmission(): Unit {
 }
 
 private func sizeUpdates(frame: Array<Byte>): Array<Int64> {
-    let bytes = ByteIterator(frame[9..].iterator())
+    let bytes = ByteIterator(frame[9..].iterator(), remaining: frame.size - 9)
     let updates = ArrayList<Int64>()
     while (let Some(next) <- bytes.next()) {
         if ((next & 0xe0) != 0x20) {
@@ -342,7 +342,7 @@ private func poolRetirementEviction(): Unit {
     let socket = PoolOrderSocket()
     let owner = ClientBuilder().noProxy().tlsConfig(TlsClientConfig()).connector({ _ => socket }).build()
     let pool = HttpClient2(owner)
-    let key = ConnectMapKey(AddrPort("127.0.0.1", 443), None)
+    let key = ConnectMapKey(AddrPort("127.0.0.1", 443), None, "")
     let engine = pool.createEngine(key, false)
     let admitted = ClientStream(1, engine)
     admitted.markOpenedOnWire()

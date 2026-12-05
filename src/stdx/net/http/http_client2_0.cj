@@ -21,6 +21,8 @@ private class InitialWriteFailure <: Exception {
     InitialWriteFailure(let engine: HttpClientEngine2, let original: Exception) {}
 }
 
+private class EngineClosingException <: Exception {}
+
 class HttpClient2 <: HttpClient {
     // store all connections, key is domain or host:port
     let engines = HashMap<ConnectMapKey, HttpClientEngine2>()
@@ -35,6 +37,8 @@ class HttpClient2 <: HttpClient {
     let proxy: String
     let client: Client
     let logger: Logger
+    // the cross-scheme proxy bypass warning is emitted at most once per client
+    let crossSchemeProxyWarned = AtomicBool(false)
     let localSettings: Map<UInt16, UInt32> = HashMap<UInt16, UInt32>()
     let readTimeout: Duration
     let writeTimeout: Duration
@@ -97,6 +101,10 @@ class HttpClient2 <: HttpClient {
     }
 
     public func request(req: HttpRequest): HttpResponse {
+        return requestImpl(req, retryOnDeadConn: true)
+    }
+
+    private func requestImpl(req: HttpRequest, retryOnDeadConn!: Bool): HttpResponse {
         // get engine, check engine status(rebuild if stream overflow or exception ocurred)
         if (req.url.scheme != "https") {
             throw HttpException("HTTP/2 requires HTTPS scheme.")
@@ -106,13 +114,26 @@ class HttpClient2 <: HttpClient {
             req.headers.set("host", "${targetAddrPort.addr}:${targetAddrPort.port}")
         }
         let connnectKey: ConnectMapKey = match ((isToProxy)) {
-            case false => ConnectMapKey(targetAddrPort, None<AddrPort>)
-            case true => ConnectMapKey(targetAddrPort, proxyAddrPort)
+            case false => ConnectMapKey(targetAddrPort, None<AddrPort>, "")
+            case true => ConnectMapKey(targetAddrPort, proxyAddrPort, resolveProxyAuth(req, proxy))
         }
-        return acquireEngine(connnectKey, isToProxy).request(req)
+        let (engine, reused) = acquireEngine(connnectKey, isToProxy)
+        try {
+            return engine.request(req)
+        } catch (e: EngineClosingException) {
+            if (!retryOnDeadConn) { throw HttpException("Connection closed.") }
+        } catch (e: HttpException | SocketException | ConnectionException | TlsException) {
+            if (!retryOnDeadConn || !reused || engine.receivedGoaway.load() ||
+                !(engine.quit.load() || engine.conn.isClosed()) ||
+                !["GET", "HEAD", "OPTIONS", "PUT", "DELETE", "TRACE"].contains(req.method.toAsciiUpper())) {
+                throw e
+            }
+            engine.shutdown()
+        }
+        return requestImpl(req, retryOnDeadConn: false)
     }
 
-    private func acquireEngine(key: ConnectMapKey, isToProxy: Bool): HttpClientEngine2 {
+    private func acquireEngine(key: ConnectMapKey, isToProxy: Bool): (HttpClientEngine2, Bool) {
         try {
             return acquireInitializedEngine(key, isToProxy)
         } catch (failure: InitialWriteFailure) {
@@ -121,7 +142,7 @@ class HttpClient2 <: HttpClient {
         }
     }
 
-    private func acquireInitializedEngine(key: ConnectMapKey, isToProxy: Bool): HttpClientEngine2 {
+    private func acquireInitializedEngine(key: ConnectMapKey, isToProxy: Bool): (HttpClientEngine2, Bool) {
         var isOwner = false
         synchronized(connectLock) {
             while (true) {
@@ -129,7 +150,7 @@ class HttpClient2 <: HttpClient {
                 let current = synchronized(engineLock) { engines.get(key) }
                 if (let Some(v) <- current && !v.quit.load() && !v.isClosing() &&
                     v.lastStreamId.load() < v.maxStreamId.load()) {
-                    return v
+                    return (v, true)
                 }
                 // Only top-level callers register or wait; an owner cannot depend on another owner.
                 if (inFlightConnects.any({ _, owner => refEq(owner, Thread.currentThread) })) { break }
@@ -169,7 +190,7 @@ class HttpClient2 <: HttpClient {
             throw HttpException(if (client.isClosed.load()) { "Client is already closed." } else { "Connection closed." })
         }
         previous?.retire()
-        return engine
+        return (engine, false)
     }
 
     private func removeEngine(key: ConnectMapKey, engine: HttpClientEngine2): Unit {
@@ -215,7 +236,7 @@ class HttpClient2 <: HttpClient {
         let sa = IPSocketAddress(ips[0], addrPort.port)
         let tmpConn = match (isToProxy) {
             case false => connector(sa)
-            case true => getTunnelConnector(key.addrPort)
+            case true => getTunnelConnector(key)
         }
         let onShutdown = { engine: HttpClientEngine2 => removeEngine(key, engine) }
         // alpnProtocolsList have been checked before HttpClient2 initial, no need to check again
@@ -223,7 +244,7 @@ class HttpClient2 <: HttpClient {
             if (logger.enabled(LogLevel.DEBUG)) {
                 httpLogDebug(logger, "[HttpClient2#createEngine] Reused existing TLS connection.")
             }
-            return HttpClientEngine2(conn, localSettings, logger, readTimeout, writeTimeout, onShutdown)
+            return HttpClientEngine2(conn, localSettings, logger, readTimeout, writeTimeout, onShutdown, isToProxy)
         }
         let tlsConn: TlsConnection
         try {
@@ -251,18 +272,28 @@ class HttpClient2 <: HttpClient {
             tlsConn.close()
             throw NegotiateException()
         }
-        return HttpClientEngine2(tlsConn, localSettings, logger, readTimeout, writeTimeout, onShutdown)
+        return HttpClientEngine2(tlsConn, localSettings, logger, readTimeout, writeTimeout, onShutdown, isToProxy)
     }
 
-    func getTunnelConnector(addrPort: AddrPort): StreamingSocket {
+    /**
+     * Establish the CONNECT tunnel to the https proxy.
+     *
+     * @throws HttpException, if the proxy replies to the CONNECT request with a non-2xx status;
+     * the exception message carries the proxy status code, reason phrase and the
+     * Proxy-Authenticate challenge (if present), e.g. "proxy CONNECT failed: 502 Bad Gateway".
+     */
+    func getTunnelConnector(key: ConnectMapKey): StreamingSocket {
+        let addrPort = key.addrPort
         let headers = HttpHeaders()
         headers.add("Host", addrPort.addr + ":" + addrPort.port.toString())
-        let proxyUrl = URL.parse(proxy)
-        if (let Some(auth) <- parseProxyAuth(proxyUrl)) {
-            headers.add("proxy-authorization", auth)
+        if (!key.proxyAuth.isEmpty()) {
+            headers.add("proxy-authorization", key.proxyAuth)
         }
         httpLogDebug(logger, "[HttpClient2#getTunnelConnector] Client2_0 getTunnelConnector,host=${addrPort.addr}:${addrPort.port}")
         let (resp, conn) = client.connect(proxy, header: headers)
+        if (conn.isNone()) {
+            throw HttpException(proxyConnectErrorMessage(resp, logger))
+        }
         return conn.getOrThrow()
     }
 
@@ -273,6 +304,10 @@ class HttpClient2 <: HttpClient {
         let targetAddrPort: AddrPort = AddrPort(targetAddr, targetport)
         var isToProxy: Bool = false
         let hostInNoProxy = matchNoProxy(url.hostName, url.port)
+        if (proxy.isEmpty() && !hostInNoProxy) {
+            // HTTP/2 targets always use TLS, so a configured httpProxy is ignored here
+            warnIfCrossSchemeProxyIgnored(url)
+        }
         if (!proxy.isEmpty() && !hostInNoProxy) {
             // check port
             // IPv6 is not considered yet
@@ -283,6 +318,20 @@ class HttpClient2 <: HttpClient {
             isToProxy = true
         }
         return (targetAddrPort, proxyAddrPort, isToProxy)
+    }
+
+    // Proxies are scheme-scoped and HTTP/2 targets always use TLS, so only httpsProxy is honored
+    // here. When httpsProxy is absent, targets connect directly; a proxy configured for the other
+    // scheme (httpProxy) is silently ignored. Warn once per HttpClient2 instance (the HTTP/1.1
+    // and HTTP/2 clients behind one Client each emit their own warning) so the bypass is visible.
+    // The one-shot flag is consumed only when the warning is actually emitted.
+    private func warnIfCrossSchemeProxyIgnored(url: URL): Unit {
+        if (client.httpProxy.isEmpty() || !logger.enabled(LogLevel.WARN)
+            || !crossSchemeProxyWarned.compareAndSwap(false, true)) {
+            return
+        }
+        httpLogWarn(logger,
+            "[HttpClient2#request] httpProxy '${safeProxyUrl(client.httpProxy)}' does not apply to https targets; this request to host:${url.hostName} connects directly. Configure httpsProxy (or the https_proxy environment variable) if proxying is intended.")
     }
 }
 
@@ -348,7 +397,9 @@ class HttpClientEngine2 {
     private let inFlightWriteLock = Mutex()
     private var inFlightWriteStream: ?ClientStream = None
     let shutdownStarted = AtomicBool(false)
+    let receivedGoaway = AtomicBool(false)
     private let onShutdown: (HttpClientEngine2) -> Unit
+    let isToProxy: Bool
     // max stream id can be create in this connection, can be changed by goaway
     let maxStreamId: AtomicUInt32 = AtomicUInt32(MAX_STREAM_ID)
 
@@ -393,7 +444,7 @@ class HttpClientEngine2 {
     let writeTimeout: Duration
 
     init(socket: StreamingSocket, settings: Map<UInt16, UInt32>, logger: Logger, readTimeout: Duration,
-        writeTimeout: Duration, onShutdown: (HttpClientEngine2) -> Unit) {
+        writeTimeout: Duration, onShutdown: (HttpClientEngine2) -> Unit, isToProxy: Bool) {
         this.conn = BufferedConn(socket)
         this.conn.logger = logger
         this.fieldsWriter = FieldsWriter(conn.bufferedWriter)
@@ -404,6 +455,7 @@ class HttpClientEngine2 {
         this.readTimeout = readTimeout
         this.writeTimeout = writeTimeout
         this.onShutdown = onShutdown
+        this.isToProxy = isToProxy
 
         // init SETTINGS_HEADER_TABLE_SIZE by user config
         decoder.setHeaderTableSizeLimit(Int64(localSettings[SettingsHeaderTableSize.code]))
@@ -461,13 +513,15 @@ class HttpClientEngine2 {
                 httpLogWarn(logger,
                     "[HttpClientEngine2#startReceiveLoop] connection exception occurred in read thread: ${e.message}")
                 if (!quit.load()) {
-                    close(code: e.h2Error, msg: e.message)
+                    // a broken connection has nothing left to drain: tear it
+                    // down at once instead of waiting out the graceful delay
+                    close(code: e.h2Error, msg: e.message, graceful: false)
                 }
             } catch (e: Exception) {
                 httpLogWarn(logger,
                     "[HttpClientEngine2#startReceiveLoop] exception occurred in read thread: ${e.message}")
                 if (!quit.load()) {
-                    close(code: H2Error.InternalError, msg: e.message)
+                    close(code: H2Error.InternalError, msg: e.message, graceful: false)
                 }
             }
         }
@@ -619,7 +673,7 @@ class HttpClientEngine2 {
                 stream?.close(e.h2Error)
             } catch (e: HttpConnectionException) {
                 httpLogWarn(logger, "[HttpClientEngine2#sendRequestFrames] connection exception occurred: ${e.message}")
-                close(code: e.h2Error, msg: e.message)
+                close(code: e.h2Error, msg: e.message, graceful: false)
             } catch (e: ConnectionException | SocketException) {
                 if (!quit.load()) {
                     shutdown()
@@ -632,7 +686,7 @@ class HttpClientEngine2 {
             } catch (e: Exception) {
                 httpLogWarn(logger,
                     "[HttpClientEngine2#sendRequestFrames] exception occurred in write thread: ${e.message}")
-                close(code: H2Error.InternalError, msg: e.message)
+                close(code: H2Error.InternalError, msg: e.message, graceful: false)
                 throw e
             }
         }
@@ -800,7 +854,7 @@ class HttpClientEngine2 {
         } catch (e: HttpConnectionException) {
             httpLogWarn(logger,
                 "[HttpClientEngine2#receiveResponse] connection exception occurred when reading response: ${e}")
-            close(code: e.h2Error, msg: e.message)
+            close(code: e.h2Error, msg: e.message, graceful: false)
             throw HttpException("Error occurred when reading frames.")
         } catch (e: ConnectionException | SocketException) {
             if (!quit.load()) {
@@ -828,22 +882,57 @@ class HttpClientEngine2 {
                 }
                 createPushStream(pf)
                 readAndDecodeHeaders(pf.streamId, pf.fieldBlock, pf.headerEnd, false, pushId: pf.promisedId)
-            // connection level flow control, send same size window update when read data frame
-            // except for receive data > window , receive would never block
+            // connection level flow control: the connection window is only re-credited
+            // when the DATA frame is consumed (dequeued by the user) or dropped, never
+            // on arrival. Re-crediting on arrival lets a malicious server grow the
+            // buffered response body unboundedly when the user never reads it.
             case df: DataFrame =>
-                if (localWindow.load() < 100 * 1024 * 1024) {
-                    sendWindowUpdate(100 * 1024 * 1024)
-                }
                 localWindow.fetchSub(df.payloadLen)
                 processStream(df)
             case _ => processStream(frame)
         }
     }
 
-    // decode header blocks
-    // the first HEADERS_FRAME or PUSH_PROMISE_FRAME is already read
+    /**
+     * Decode the field block of a response: the first HEADERS/PUSH_PROMISE
+     * frame (already read) plus all its CONTINUATION frames.
+     *
+     * Limit the total wire bytes buffered for one field block: a malicious
+     * server can either keep the header block open (never set END_HEADERS)
+     * to grow memory unboundedly, or deliver an oversized block in a single
+     * HEADERS frame when the advertised SETTINGS_MAX_FRAME_SIZE exceeds
+     * this limit. The first frame is checked before any buffering, and the
+     * accumulated size is re-checked on every CONTINUATION frame.
+     * NOTE: maxHeaderListSize bounds the decoded header list size
+     * (RFC 9113, section 6.5.2); the wire envelope above it covers the
+     * HPACK Huffman expansion (see MAX_HEADER_BLOCK_WIRE_FACTOR). The
+     * authoritative decoded-size check still happens in Decoder.decode.
+     * See also RFC 9113, sections 10.5 and 10.5.1 (Limits on Field Block
+     * Size); closing the connection releases the block from further
+     * processing.
+     *
+     * @param streamId the stream the field block belongs to.
+     * @param fieldBlock payload of the first HEADERS/PUSH_PROMISE frame.
+     * @param headerEndFlag whether END_HEADERS is set on the first frame.
+     * @param streamEndFlag whether END_STREAM is set on the first frame.
+     * @param pushId the promised stream id of a PUSH_PROMISE, 0 otherwise.
+     *
+     * @throws HttpConnectionException, if the field block exceeds the wire
+     * envelope (ENHANCE_YOUR_CALM), or the CONTINUATION sequence is missing
+     * or interrupted (ProtocolError).
+     * @throws HpackException, if decoding the field block fails.
+     * @throws SocketException, ConnectionException or TlsException, if
+     * something wrong with the socket while reading CONTINUATION frames.
+     */
     private func readAndDecodeHeaders(streamId: UInt32, fieldBlock: Array<UInt8>, headerEndFlag: Bool,
         streamEndFlag: Bool, pushId!: UInt32 = 0): Unit {
+        let blockLimit = min(decoder.maxHeaderListSize * MAX_HEADER_BLOCK_WIRE_FACTOR,
+            MAX_HEADER_BLOCK_WIRE_CAP)
+        var blockBytes = Int64(fieldBlock.size)
+        if (blockLimit > 0 && blockBytes > blockLimit) {
+            throw HttpConnectionException(EnhanceYourCalm,
+                "Accumulated header block size '${blockBytes}' exceeds maximum header list size '${blockLimit}'.")
+        }
         let fieldsBlocks = ArrayList<UInt8>()
         fieldsBlocks.add(all: fieldBlock)
         var headerEnd = headerEndFlag
@@ -860,6 +949,11 @@ class HttpClientEngine2 {
 
             if (cf.streamId != streamId) {
                 throw HttpConnectionException(ProtocolError, "Unexpected Continuation on stream '${streamId}'.")
+            }
+            blockBytes += Int64(cf.fieldBlock.size)
+            if (blockLimit > 0 && blockBytes > blockLimit) {
+                throw HttpConnectionException(EnhanceYourCalm,
+                    "Accumulated header block size '${blockBytes}' exceeds maximum header list size '${blockLimit}'.")
             }
             fieldsBlocks.add(all: cf.fieldBlock)
             headerEnd = cf.headerEnd
@@ -883,16 +977,26 @@ class HttpClientEngine2 {
             // receive frame from purged streams or shutdown frame ,ignore
             case None =>
                 httpLogDebug(logger, "[HttpClientEngine2#processStream] get stream failed ${frame.streamId}")
+                // the frame is dropped without being buffered, re-credit the
+                // connection window so the peer can still send data on other streams
+                if (let Some(df) <- (frame as DataFrame)) {
+                    sendWindowUpdate(df.payloadLen)
+                }
                 return
         }
         try {
             stream.postProcess(frame)
         } catch (e: HttpConnectionException) {
             httpLogWarn(logger, "[HttpClientEngine2#processStream] connection exception occurred: ${e}")
-            close(code: e.h2Error, msg: e.message)
+            close(code: e.h2Error, msg: e.message, graceful: false)
             throw e
         } catch (e: HttpStreamException) {
             httpLogWarn(logger, "[HttpClientEngine2#processStream] stream exception occurred: ${e}")
+            // the frame was rejected before being buffered, re-credit the
+            // connection window so the peer can still send data on other streams
+            if (let Some(df) <- (frame as DataFrame)) {
+                sendWindowUpdate(df.payloadLen)
+            }
             stream.close(e.h2Error)
         }
     }
@@ -965,7 +1069,8 @@ class HttpClientEngine2 {
         let streamId: UInt32
         let stream: ClientStream
         synchronized(streamsLock) {
-            if (quit.load() || isClosing() || conn.isClosed()) {
+            if (isClosing() && !quit.load()) { throw EngineClosingException() }
+            if (quit.load() || conn.isClosed()) {
                 throw HttpException("Connection closed.") // client should start a new connection
             }
             let currentLast = lastStreamId.load()
@@ -978,11 +1083,12 @@ class HttpClientEngine2 {
                 throw HttpException("Connection closed.")
             }
             // throw to user thread, doesn't affect existing thread
-            if (activeClientStreamNum.fetchAdd(1) >= remoteSettings[SettingsMaxConcurrentStreams.code]) {
+            let maxConcurrent = remoteSettings[SettingsMaxConcurrentStreams.code]
+            if (activeClientStreamNum.fetchAdd(1) >= maxConcurrent) {
                 activeClientStreamNum.fetchSub(1)
                 // try to block follow requests instead of throw exception
                 throw HttpException(
-                    "Active streams count '${remoteSettings[SettingsMaxConcurrentStreams.code]}' reaches limit."
+                    "Active streams count '${maxConcurrent}' reaches limit."
                 )
             }
             lastStreamId.store(nextId)
@@ -1014,7 +1120,7 @@ class HttpClientEngine2 {
             httpLogDebug(logger, "[HttpClientEngine2#receive] start construct response of stream ${stream.streamId}")
             response = stream.constructResponse()
         } catch (e: HttpConnectionException) {
-            close(code: e.h2Error, msg: e.message)
+            close(code: e.h2Error, msg: e.message, graceful: false)
             throw HttpException("Transport error on connection: ${e.message}")
         } catch (e: HttpStreamException) {
             stream.close(e.h2Error)
@@ -1077,7 +1183,7 @@ class HttpClientEngine2 {
         }
     }
 
-    private func close(code!: H2Error = NoError, msg!: ?String = None) {
+    private func close(code!: H2Error = NoError, msg!: ?String = None, graceful!: Bool = true) {
         if (shutdownStarted.load() || !closeStarted.compareAndSwap(false, true)) { return }
         try {
             httpLogDebug(logger,
@@ -1085,8 +1191,10 @@ class HttpClientEngine2 {
         } catch (_: Exception) {
         }
         sendGoaway(this.lastStreamId.load(), code, debugMsg: msg)
-        // wait 1s to make sure server can receive the goaway
-        sleep(Duration.second)
+        if (graceful) {
+            // wait 1s to make sure server can receive the goaway
+            sleep(Duration.second)
+        }
         shutdown()
     }
 
@@ -1105,10 +1213,9 @@ class HttpClientEngine2 {
         outputQueue.close()
         onShutdown(this)
         try {
-            // Teardown must reach the transport even when the user logger throws.
-            conn.socket.close()
-        } finally {
             closeStreams()
+        } finally {
+            conn.socket.close()
         }
     }
 
@@ -1201,7 +1308,7 @@ class HttpClientEngine2 {
             case _ =>
                 httpLogWarn(logger,
                     "[HttpClientEngine2#postProcessGlobalFrame] received unexpected global frame: ${frame}")
-                close(code: ProtocolError, msg: "unknown global frame")
+                close(code: ProtocolError, msg: "unknown global frame", graceful: false)
         }
     }
 
@@ -1225,6 +1332,7 @@ class HttpClientEngine2 {
 
     private func onGoawayRead(frame: GoawayFrame): Unit {
         let code = frame.errorCode
+        receivedGoaway.store(true)
         initialWriteGate.stopAdmission()
         // Only the receive loop updates the peer's last stream ID.
         maxStreamId.store(min(frame.lastStreamId, maxStreamId.load()))
@@ -1326,6 +1434,14 @@ class HttpClientEngine2 {
         )
         localWindow.fetchAdd(increment)
         outputQueue.send(WindowUpdateFrame(0, increment), CONTROL_PRIORITY)
+    }
+
+    /*
+     * re-credit the connection window when a DATA frame has been consumed
+     * (dequeued by the user) or dropped; called from ClientStream
+     */
+    func onConnDataConsumed(increment: UInt32): Unit {
+        sendWindowUpdate(increment)
     }
 
     private func onSettingsRead(frame: SettingsFrame): Unit {

@@ -11,7 +11,7 @@ package stdx.net.http
 import std.net.*
 import std.io.*
 import std.collection.{ArrayList, HashMap}
-import std.sync.{Monitor, AtomicUInt32, AtomicInt64, AtomicBool, SyncCounter}
+import std.sync.{Monitor, AtomicUInt32, AtomicInt64, AtomicBool, AtomicUInt64, SyncCounter}
 import std.convert.Parsable
 import std.time.MonoTime
 import stdx.net.tls.common.TlsConnection
@@ -27,6 +27,13 @@ class Stream {
 
     var streamId: UInt32
     var status: Status = Idle
+
+    // incremented on every reset(): a Stream object may be reused for another stream
+    // after being purged, the generation lets other threads (e.g. the write thread,
+    // which took the reference under the mutex and runs postProcess outside of it)
+    // detect that the object now belongs to a different logical stream; atomic so
+    // that the reset-side write and the reader-side load are properly synchronized
+    let generation = AtomicUInt64(0)
 
     // if the stream is reset by peer
     let isRst = AtomicBool(false)
@@ -94,6 +101,7 @@ class Stream {
         this._server = server
         this.streamId = id
         this.status = Idle
+        this.generation.fetchAdd(1)
         this.waitContinuationToPurge = false
         this.dataBBQ.reset()
         this.localWindow.store(server.localSettings[SettingsInitialWindowSize.code])
@@ -404,14 +412,22 @@ class Stream {
             }
             throw e
         }
-        cleanDataQueue()
-        if (!engine.connect || !ctx.upgraded) {
-            engine.writeResponse(ctx) // throw HttpException/IllegalArgumentException, if response invalid
-        } else {
-            // if upgraded, user should call close in handler, who will send an empty DATA with streamEnd set.
-            // An extra close is called to ensure the stream is close
-            engine.close()
+        if (engine.connect && engine.connectUpgraded) {
+            // The stream has been hijacked by the upgraded protocol (e.g. WebSocket
+            // bootstrapped via extended CONNECT, RFC 8441 sec.5: the stream is used
+            // "as if it were the TCP connection" and must stay OPEN for the session).
+            // Its lifetime is owned by the session (closed via HttpEngineConn2.close
+            // when the user calls WebSocket.closeConn), mirroring the HTTP/1.1 server,
+            // which only quits the request loop and leaves the connection to the session.
+            // Per-request timers must be cancelled here: the extended CONNECT request
+            // never completes with END_STREAM and WebSocket data frames never carry
+            // streamEnd, so a finite readTimeout/writeTimeout would otherwise kill
+            // the live session.
+            cancelAllTimers()
+            return
         }
+        cleanDataQueue()
+        engine.writeResponse(ctx) // throw HttpException/IllegalArgumentException, if response invalid
     }
 
     func cleanDataQueue() {
@@ -530,10 +546,22 @@ class Stream {
         cancelAllTimers()
         dataBBQ.close()
 
-        let id = streamId
-        if (slow) {
-            server.notifyStreamCancelled(id)
-        }
+        // capture the stream identity BEFORE purging: after purgeStream() the object
+        // may be taken from the pool and reset() for another logical stream (even on
+        // another connection), reading this.streamId / this.server afterwards would
+        // race with reset() and inject a RST_STREAM into the wrong stream or the
+        // wrong connection; the spawn closure below must use the captured values only
+        let id = streamId // cjlint-ignore !G.VAR.02 : captured before purgeStream reuses the object
+        let server = this.server // cjlint-ignore !G.VAR.02 : captured before purgeStream reuses the object
+
+        // purge right away instead of waiting for the RST_STREAM write-out (onRstWrite):
+        // the write thread takes stream references under the mutex and runs postProcess
+        // outside of it, a Stream object purged and reused in between would corrupt the
+        // new logical stream; after this purge the write thread sees the stream as
+        // purged and writes the queued RST_STREAM without touching the object again
+        if (slow) { server.notifyStreamCancelled(id) }
+        purgeStream()
+
         spawn {
             if (slow) {
                 sleep(Duration.second * 5)
@@ -543,7 +571,7 @@ class Stream {
             if (!server.responseQueue.send(rstFrame, CONTROL_PRIORITY)) {
                 if (server.logger.enabled(LogLevel.DEBUG)) {
                     httpLogDebug(server.logger,
-                        "[Stream#close] stream ${streamId}: connection closed, write rst failed.")
+                        "[Stream#close] stream ${id}: connection closed, write rst failed.")
                 }
             }
         }
@@ -601,6 +629,12 @@ class HttpEngineConn2 <: HttpEngineConn & InputStream {
     // websocket
     var upgrade: ?String = None
     var connect = false
+    // whether the upgrade on this extended CONNECT stream succeeded (WebSocket over
+    // HTTP/2, or the raw upgrade of HttpContext). Distinct from ctx.upgraded, which
+    // is also set on the failure path of WebSocket responseAndThrows to mark that
+    // an error response has already been flushed and suppress further writing.
+    // Only a successful upgrade hijacks the stream in Stream#handle.
+    var connectUpgraded = false
     // whether response with streamEnd has been sent on stream
     var responded = false
     // in case trailer processed before headers, forbidden fields will still
@@ -632,6 +666,10 @@ class HttpEngineConn2 <: HttpEngineConn & InputStream {
         this.requestAuthority = ""
         this.upgrade = None
         this.connect = false
+        // clear the upgrade-success mark as well: the pooled stream/engine is reused
+        // by later requests on the same connection, and a stale mark would make a
+        // plain CONNECT reuse skip writeResponse in Stream#handle
+        this.connectUpgraded = false
         this.responded = false
         this.headerSyncCounter = SyncCounter(1)
     }
@@ -1009,6 +1047,9 @@ class HttpEngineConn2 <: HttpEngineConn & InputStream {
         }
         ctx.responseBuilder.headers.del("content-length")
         writeHeader(status, ctx.responseBuilder.headers, streamEnd: false)
+        // the tunnel has been established successfully: the stream is hijacked by
+        // the upgraded protocol and must stay alive after the handler returns
+        connectUpgraded = true
     }
 
     private func writeBody(body: InputStream, streamEnd!: Bool): Unit {
@@ -1227,6 +1268,10 @@ class HttpEngineConn2 <: HttpEngineConn & InputStream {
         if (quit.load()) {
             return
         }
+        // drain unread DATA and restore connection-level flow-control credit, so
+        // that closing an upgraded session with unread data cannot starve other
+        // streams on the same connection
+        stream.cleanDataQueue()
         responseQueue.send(ConnectRstStreamFrame(RstStreamFrame(stream.streamId, NoError.code)), MESSAGE_PRIORITY)
         quit.store(true)
     }
@@ -1254,6 +1299,14 @@ class WebSocketConn2 <: WebSocketConn {
 
     public func writeRaw(byteArray: Array<UInt8>): Unit {
         streamingSocket.write(byteArray)
+    }
+
+    /*
+     * HTTP/2 stream teardown is driven by the HTTP/2 layer itself (GoAway
+     * and stream reset), there is no TCP receive buffer to drain here.
+     */
+    public func drainForClose(): Unit {
+        ()
     }
 
     public func close(): Unit {

@@ -115,6 +115,15 @@ class SPMCLevelQueue<T> {
         return None
     }
 
+    // Close one producer lane while the receiver continues serving higher priorities.
+    func closePriority(priority: Int64, onDrop: (T) -> Unit): Unit {
+        queues[priority].close { item =>
+            sendqSizes[priority].fetchSub(1)
+            size.fetchSub(1)
+            onDrop(item)
+        }
+    }
+
     func close(): Unit {
         close { _ => () }
     }

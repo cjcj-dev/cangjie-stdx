@@ -31,6 +31,8 @@ class HttpClient1 <: HttpClient {
     let httpProxy: String
     let httpsProxy: String
     var isClosed = false
+    // the cross-scheme proxy bypass warning is emitted at most once per client
+    let crossSchemeProxyWarned = AtomicBool(false)
 
     HttpClient1(let client: Client) {
         httpProxy = client.httpProxy
@@ -62,9 +64,13 @@ class HttpClient1 <: HttpClient {
             case ("http", true) => (AddrPort(request.url.hostName, request.url.port.ifEmpty("80")), None<AddrPort>, false,
                 false)
             // https proxy
-            case ("https", false) => noProxyTarget(request, httpsProxy, "443", "80")
+            case ("https", false) =>
+                warnIfCrossSchemeProxyIgnored("https", request)
+                noProxyTarget(request, httpsProxy, "443", "80")
             // http proxy
-            case ("http", false) => noProxyTarget(request, httpProxy, "80", "80")
+            case ("http", false) =>
+                warnIfCrossSchemeProxyIgnored("http", request)
+                noProxyTarget(request, httpProxy, "80", "80")
             case _ => throw HttpException("Invalid protocol scheme: '${request.url.scheme}'.")
         }
 
@@ -79,17 +85,18 @@ class HttpClient1 <: HttpClient {
 
         let httpEngine: HttpEngine1
         let connnectKey: ConnectMapKey = match ((isToProxy, isToHttpsProxy)) {
-            case (false, _) => ConnectMapKey(targetAddrPort, None<AddrPort>)
-            case (true, false) => ConnectMapKey(proxyAddrPort.getOrThrow(), None<AddrPort>)
-            case (true, true) => ConnectMapKey(targetAddrPort, proxyAddrPort)
+            case (false, _) => ConnectMapKey(targetAddrPort, None<AddrPort>, "")
+            case (true, false) => ConnectMapKey(proxyAddrPort.getOrThrow(), None<AddrPort>, "")
+            case (true, true) => ConnectMapKey(targetAddrPort, proxyAddrPort, resolveProxyAuth(request, httpsProxy))
         }
         synchronized(mapMtx) {
             if (isClosed) {
                 throw HttpException("Client is already closed.")
             }
             httpEngine = match (isToProxy) {
-                case false => h1EngineMap.getIfAbsent(connnectKey, HttpEngine1(targetAddrPort, client, this))
-                case true => h1EngineMap.getIfAbsent(connnectKey, HttpEngine1(proxyAddrPort.getOrThrow(), client, this))
+                case false => h1EngineMap.getIfAbsent(connnectKey, HttpEngine1(targetAddrPort, client, this, ""))
+                case true => h1EngineMap.getIfAbsent(connnectKey,
+                    HttpEngine1(proxyAddrPort.getOrThrow(), client, this, connnectKey.proxyAuth))
             }
         }
 
@@ -98,6 +105,36 @@ class HttpClient1 <: HttpClient {
         }
 
         return httpEngine.sendRequest(request, isToProxy, isToHttpsProxy)
+    }
+
+    // Proxies are scheme-scoped: httpProxy serves "http" targets and httpsProxy serves "https"
+    // targets, following the "http_proxy"/"https_proxy" environment variable convention. When the
+    // proxy for the target scheme is absent, targets connect directly; a proxy configured for the
+    // other scheme is silently ignored. Warn once per HttpClient1 instance (the HTTP/1.1 and
+    // HTTP/2 clients behind one Client each emit their own warning) so the bypass is visible.
+    // The one-shot flag is consumed only when the warning is actually emitted.
+    private func warnIfCrossSchemeProxyIgnored(targetScheme: String, request: HttpRequest): Unit {
+        // internal CONNECT tunnel requests built by getTunnelConnector target the proxy address
+        // itself, so their url scheme is always "http" regardless of the target scheme; the
+        // tunnel is the httpsProxy being honored, not a bypass, so never warn for them
+        if (request.method == "CONNECT") {
+            return
+        }
+        let crossProxyIgnored = if (targetScheme == "https") {
+            httpsProxy.isEmpty() && !httpProxy.isEmpty()
+        } else {
+            httpProxy.isEmpty() && !httpsProxy.isEmpty()
+        }
+        if (crossProxyIgnored && client.logger.enabled(LogLevel.WARN)
+            && crossSchemeProxyWarned.compareAndSwap(false, true)) {
+            let (crossScheme, crossProxy) = if (targetScheme == "https") {
+                ("http", httpProxy)
+            } else {
+                ("https", httpsProxy)
+            }
+            httpLogWarn(client.logger,
+                "[HttpClient1#request] ${crossScheme}Proxy '${safeProxyUrl(crossProxy)}' does not apply to ${targetScheme} targets; this request to host:${request.url.hostName} connects directly. Configure ${targetScheme}Proxy (or the ${targetScheme}_proxy environment variable) if proxying is intended.")
+        }
     }
 
     func noProxyTarget(request: HttpRequest, proxy: String, targetPort: String, proxyPort: String): (AddrPort, Option<AddrPort>, Bool, Bool) {
@@ -314,7 +351,8 @@ class HttpEngine1 {
     HttpEngine1(
         let addrport: AddrPort,
         let client: Client,
-        let httpClient1: HttpClient1
+        let httpClient1: HttpClient1,
+        let proxyAuth: String
     ) {
         connector = client.connector
         tlsConfig = client.getTlsConfig()
@@ -364,6 +402,22 @@ class HttpEngine1 {
             } else {
                 throw e
             }
+        } catch (e: HttpException) {
+            closeConnInUse(connNode)
+            // A connection taken from the pool may carry leftovers of the
+            // previous response (a faulty server or proxy writing past its
+            // body), so the status line reads as garbage. That says nothing about
+            // the request: drop the connection and replay once on a fresh one, as
+            // long as replaying cannot duplicate a side effect.
+            let canReplay = isFromPool && connNode.statusLineUnparseable &&
+                isIdempotentMethod(request.method) && request.bodySize == Some(0)
+            if (canReplay) {
+                httpLogDebug(logger,
+                    "[HttpEngine1#sendRequest] Client1_1 unparseable response on a reused connection, " +
+                    "reconnect and resend request")
+                return reconnectSendRequest(request, isToProxy, isToHttpsProxy)
+            }
+            throw e
         } catch (e: Exception) {
             closeConnInUse(connNode)
             throw e
@@ -651,18 +705,29 @@ class HttpEngine1 {
         return conn
     }
 
+    /**
+     * Establish the CONNECT tunnel to the https proxy for the request.
+     *
+     * @throws HttpException, if the proxy replies to the CONNECT request with a non-2xx status;
+     * the exception message carries the proxy status code, reason phrase and the
+     * Proxy-Authenticate challenge (if present), e.g. "proxy CONNECT failed: 502 Bad Gateway".
+     */
     func getTunnelConnector(request: HttpRequest): StreamingSocket {
         let headers = HttpHeaders()
         let host = request.headers.getFirst("Host") ?? (request.url.hostName + ":" + request.url.port.ifEmpty("443"))
         headers.add("Host", host)
-        let proxyUrl = URL.parse(client.httpsProxy)
-        if (let Some(auth) <- parseProxyAuth(proxyUrl)) {
-            headers.add("proxy-authorization", auth)
+        if (!proxyAuth.isEmpty()) {
+            headers.add("proxy-authorization", proxyAuth)
         }
-        let safeProxyUrl = "${proxyUrl.scheme}://${proxyUrl.hostName}:${proxyUrl.port}"
-        httpLogDebug(logger, "[HttpEngine1#getTunnelConnector] Client1_1 getTunnelConnector,https proxy:${safeProxyUrl}")
+        if (logger.enabled(LogLevel.DEBUG)) {
+            httpLogDebug(logger,
+                "[HttpEngine1#getTunnelConnector] Client1_1 getTunnelConnector,https proxy:${safeProxyUrl(client.httpsProxy)}")
+        }
         let req = HttpRequestBuilder().connect().url(client.httpsProxy).version(HTTP1_1).setHeaders(headers).build()
         let (resp, conn) = httpClient1.connect(req)
+        if (conn.isNone()) {
+            throw HttpException(proxyConnectErrorMessage(resp, logger))
+        }
         return conn.getOrThrow()
     }
 
@@ -704,6 +769,12 @@ class HttpEngine1 {
 
     private func closeConn(connNode: ConnNode): Unit {
         // close
+        // The connNode may already have been closed elsewhere, in which case
+        // connNum was decremented at that time; skip to keep the decrement
+        // exactly once per node.
+        if (connNode.isClosed.load()) {
+            return
+        }
         if (logger.enabled(LogLevel.TRACE)) {
             httpLogTrace(logger, "[HttpEngine1#closeConn] prepare to close connNode")
         }
@@ -838,6 +909,11 @@ class ConnNode <: BodyProviderConn {
     let _isWriteTimeout = AtomicBool(false)
 
     var isUpgraded = false
+    // Set when a status line read fails on a reused connection: the pooled entry
+    // was polluted by leftovers of the previous response, so the request can be
+    // replayed on a fresh connection. Any other failure describes the message
+    // the server actually sent and must reach the caller unchanged.
+    var statusLineUnparseable = false
 
     ConnNode(
         client: Client,
@@ -995,7 +1071,7 @@ class ConnNode <: BodyProviderConn {
         bufferBuilder.append(r' ')
         bufferBuilder.append(request.version.toString())
         bufferBuilder.append("\r\n")
-        bufferBuilder.append(toHeaderString(request.headers))
+        bufferBuilder.append(toHeaderString(request.headers, isToHttpsProxy))
 
         let headerSize = bufferBuilder.size
         // send request line and headers
@@ -1214,7 +1290,16 @@ class ConnNode <: BodyProviderConn {
         // a recipient of such a bare CR must consider that element to be invalid.
         // see RFC 9112 2.2.
         let statusLine = readLine()
-        return parseAndCheckResponseLine(statusLine)
+        return try {
+            parseAndCheckResponseLine(statusLine)
+        } catch (e: HttpException) {
+            // Only a status line that does not parse on a reused connection
+            // indicates leftovers from the previous response; other parse
+            // failures (trailers, headers, status code) describe the message
+            // the server sent.
+            statusLineUnparseable = true
+            throw e
+        }
     }
 
     private func readHeaders(): HttpHeaders {
@@ -1448,7 +1533,7 @@ class ConnNode <: BodyProviderConn {
     }
 }
 
-func toHeaderString(httpHeaders: HttpHeaders): StringBuilder {
+func toHeaderString(httpHeaders: HttpHeaders, excludeProxyAuth: Bool): StringBuilder {
     let stringBuilder = StringBuilder()
     let host = httpHeaders.getFirst("host") ?? throw HttpException("Request headers must contain 'host' field.")
     // a user agent that sends Host should send it as the
@@ -1457,7 +1542,13 @@ func toHeaderString(httpHeaders: HttpHeaders): StringBuilder {
     stringBuilder.append(host)
     stringBuilder.append("\r\n")
     httpHeaders.del("host")
-    httpHeaders.writeTo(stringBuilder)
+    if (excludeProxyAuth) {
+        // RFC 9110 11.7.1: proxy credentials must not be forwarded to the
+        // origin server; exclude them from serialization non-destructively
+        httpHeaders.writeTo(stringBuilder, "proxy-authorization")
+    } else {
+        httpHeaders.writeTo(stringBuilder)
+    }
     httpHeaders.set("host", host)
     return stringBuilder
 }
