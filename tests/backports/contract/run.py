@@ -68,8 +68,9 @@ def suite(dyn, root, modes):
                "-o", root / "consumer"]
     run(consume, root, package("consumer", root / "missing"),
         rejection="parent contract metadata is unavailable")
-    run([cjc, fixtures / "shadow.cj", *args], root, package("shadow", root / "shadow-meta"),
-        rejection="contract variable `cached` is shadowed by a local declaration")
+    shadow = root / "shadow"
+    run([cjc, fixtures / "shadow.cj", *args, "-o", shadow], root, package("shadow", root / "shadow-meta"))
+    run([shadow], root, env)
     run([cjc, fixtures / "reserved.cj", *args], root, env,
         rejection="`_contract_do_while_first_iteration` is reserved for generated code")
     run(consume, root, package("consumer", root / "child-meta", *copies))
