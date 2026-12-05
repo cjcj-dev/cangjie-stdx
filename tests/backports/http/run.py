@@ -105,9 +105,10 @@ def generate_self_signed_cert(cert_dir: str) -> tuple[str, str]:
     return cert_path, key_path
 
 
-def run_consumer(binary: str, args: list[str], timeout: float = 15.0) -> str:
+def run_consumer(binary: str, args: list[str], timeout: float = 15.0, stdin=None) -> str:
     proc = subprocess.run(
         [binary, *args],
+        stdin=stdin,
         capture_output=True,
         text=True,
         timeout=timeout,
@@ -1910,7 +1911,8 @@ def run_h2_client_half_close_concurrent(binary: str, cert_path: str, key_path: s
     race_count = [0]
     hold_sids: list[int] = []
 
-    def worker():
+    def worker(progress):
+        ended_streams = set()
         try:
             raw_conn, _ = srv.accept()
             conn = ctx.wrap_socket(raw_conn, server_side=True)
@@ -1929,6 +1931,11 @@ def run_h2_client_half_close_concurrent(binary: str, cert_path: str, key_path: s
                         conn.sendall(h2_frame(FRAME_SETTINGS, FLAG_ACK, 0))
                     elif ftype == FRAME_PING and not (flags & FLAG_ACK):
                         conn.sendall(h2_frame(FRAME_PING, FLAG_ACK, 0, payload))
+                    elif ftype == FRAME_DATA and flags & FLAG_END_STREAM:
+                        assert sid not in ended_streams, f"duplicate END_STREAM for {sid}"
+                        ended_streams.add(sid)
+                        if len(ended_streams) % 3 == 0:
+                            print(f"closed-{len(ended_streams) // 3 - 1}", file=progress, flush=True)
                     elif ftype == FRAME_HEADERS:
                         if not (flags & FLAG_END_STREAM):
                             # POST /race-* stream: reply IMMEDIATELY with END_STREAM while client
@@ -1950,12 +1957,15 @@ def run_h2_client_half_close_concurrent(binary: str, cert_path: str, key_path: s
         finally:
             srv.close()
 
-    t = threading.Thread(target=worker, daemon=True)
-    t.start()
-    try:
-        run_consumer(binary, ["h2-client-half-close-concurrent", f"https://127.0.0.1:{port}", cert_path], timeout=25.0)
-    finally:
-        t.join(timeout=5)
+    read_fd, write_fd = os.pipe()
+    with os.fdopen(read_fd) as progress_in, os.fdopen(write_fd, "w") as progress_out:
+        t = threading.Thread(target=worker, args=(progress_out,), daemon=True)
+        t.start()
+        try:
+            run_consumer(binary, ["h2-client-half-close-concurrent", f"https://127.0.0.1:{port}", cert_path],
+                         timeout=25.0, stdin=progress_in)
+        finally:
+            t.join(timeout=5)
     if srv_err:
         raise srv_err[0]
     assert race_count[0] == 180, f"expected 180 race streams, got {race_count[0]}"
@@ -3074,14 +3084,16 @@ def test_h2_pool_single_ownership(binary: str, cert_path: str, key_path: str) ->
                 elif ftype == FRAME_SETTINGS and not (flags & FLAG_ACK):
                     conn1.sendall(h2_frame(FRAME_SETTINGS, FLAG_ACK, 0))
             assert s1_done and bytes(s1_body) == b"A" * 4096, f"conn1 /pool-4k-a failed: done={s1_done} len={len(s1_body)}"
+            # The writer logs after the bytes become visible to the peer. Keep the
+            # transport open until the injected callback actually runs.
+            deadline = time.monotonic() + 1.5
+            fired = srv.query_fired()
+            while fired == 0 and time.monotonic() < deadline:
+                time.sleep(0.01)
+                fired = srv.query_fired()
+            assert fired == 1, f"positive control failed: expected ThrowOnceDataLogger fired=1, got {fired}"
         finally:
             conn1.close()
-
-        # Positive control: confirm the injected DEBUG logger actually threw once,
-        # and allow conn1's write thread exit cleanup to finish well before the 2s pool sweep.
-        time.sleep(0.1)
-        fired = srv.query_fired()
-        assert fired == 1, f"positive control failed: expected ThrowOnceDataLogger fired=1, got {fired}"
 
         # Connection 2 (shares server.arrayPool): drain connection window to 0 with /bulk
         # (uses 16384B bucket only, leaving array_4096 untouched), then queue two concurrent

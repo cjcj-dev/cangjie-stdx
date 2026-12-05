@@ -2198,10 +2198,10 @@ func h2ClientHalfCloseConcurrent(client: Client, base: String): Unit {
         check(f1.get(5 * Duration.second) == "early", "h2-hc-race-${wave}-1")
         check(f2.get(5 * Duration.second) == "early", "h2-hc-race-${wave}-2")
         check(f3.get(5 * Duration.second) == "early", "h2-hc-race-${wave}-3")
+        // The response can finish before our writer sends its final DATA. Start the next
+        // wave only after the peer has seen all three local half-closes.
+        check(readln() == "closed-${wave}", "h2-hc-wave-${wave}-local-ends")
     }
-    // Give write thread a brief moment to finish writing any trailing client DATA(END_STREAM)
-    // frames whose early server responses already arrived.
-    sleep(100 * Duration.millisecond)
 
     // Open MAX_CONCURRENT_STREAMS (4) simultaneous streams; server holds all 4 until all 4 arrive.
     // Any leaked activeClientStreamNum from the 180 concurrent half-close streams triggers
