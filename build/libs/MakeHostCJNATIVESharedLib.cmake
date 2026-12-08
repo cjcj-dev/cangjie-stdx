@@ -107,6 +107,7 @@ if(STDX_HOST_CLOSURE_ENABLED)
             list(APPEND STDX_HOST_BASE_LINK_FLAGS "--gcc-toolchain=${BUILD_GCC_TOOLCHAIN}")
         endif()
     endif()
+    set(STDX_HOST_STARTUP_DEPENDS)
     if(CMAKE_HOST_WIN32)
         list(APPEND STDX_HOST_BASE_LINK_FLAGS
             -shared
@@ -114,10 +115,23 @@ if(STDX_HOST_CLOSURE_ENABLED)
             -Wl,--no-insert-timestamp
             -Wl,--export-all-symbols
             "${STDX_HOST_CJ_LIB_PATH}/section.o"
-            "${STDX_HOST_CJ_LIB_PATH}/cjstart.o")
+            "${STDX_HOST_CJ_LIB_PATH}/cjstart.o"
+            "${STDX_HOST_CJ_LIB_PATH}/cjstartdllentry.o"
+            "-Wl,-e,__CJ_DllMainCRTStartupV1")
+        list(APPEND STDX_HOST_STARTUP_DEPENDS
+            "${STDX_HOST_CJ_LIB_PATH}/section.o"
+            "${STDX_HOST_CJ_LIB_PATH}/cjstart.o"
+            "${STDX_HOST_CJ_LIB_PATH}/cjstartdllentry.o")
         list(APPEND STDX_HOST_BASE_LINK_LIBS -lm -lclang_rt-builtins)
     elseif(CMAKE_HOST_APPLE)
-        list(APPEND STDX_HOST_BASE_LINK_FLAGS -dynamiclib -rpath @loader_path)
+        list(APPEND STDX_HOST_BASE_LINK_FLAGS
+            -dynamiclib
+            -rpath @loader_path
+            "${STDX_HOST_CJ_LIB_PATH}/section.o"
+            "${STDX_HOST_CJ_LIB_PATH}/cjstart.o")
+        list(APPEND STDX_HOST_STARTUP_DEPENDS
+            "${STDX_HOST_CJ_LIB_PATH}/section.o"
+            "${STDX_HOST_CJ_LIB_PATH}/cjstart.o")
     else()
         list(APPEND STDX_HOST_BASE_LINK_FLAGS
             -shared
@@ -128,6 +142,9 @@ if(STDX_HOST_CLOSURE_ENABLED)
             -Wl,--no-undefined
             -Wl,--disable-new-dtags
             "-Wl,-rpath=$ORIGIN")
+        list(APPEND STDX_HOST_STARTUP_DEPENDS
+            "${STDX_HOST_CJ_LIB_PATH}/cjld.shared.lds"
+            "${STDX_HOST_CJ_LIB_PATH}/cjstart.o")
         list(APPEND STDX_HOST_BASE_LINK_LIBS -lm)
     endif()
 
@@ -247,6 +264,7 @@ if(STDX_HOST_CLOSURE_ENABLED)
                 -L${STDX_HOST_CJ_LIB_PATH}
                 ${_host_link_libs}
             DEPENDS ${_host_depends_files} ${_host_sources} ${HOSTLIB_SOURCE_DIR}
+                ${STDX_HOST_STARTUP_DEPENDS}
                 ${STDX_HOST_EXTRACT_OBJECT_SCRIPT} ${STDX_HOST_CJC}
             COMMENT "Generating host libstdx.${lib_name}${STDX_HOST_SHLIB_SUFFIX}"
             VERBATIM)

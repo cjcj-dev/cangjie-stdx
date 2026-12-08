@@ -108,18 +108,29 @@ function(make_cangjie_lib target_name)
     if(CANGJIE_LIBRARY_IS_SHARED)
         if(CANGJIE_CODEGEN_CJNATIVE_BACKEND)
             set(RUNTIME_LIB_DIR  $ENV{CANGJIE_HOME}/lib/${output_cj_lib_dir})
+            set(native_entry_depends)
             if(NOT OHOS AND NOT DARWIN AND NOT MINGW)
                 if(CANGJIE_DISCARD_EH_FRAME)
                     list(APPEND flags_to_compile "-Wl,-T" ${RUNTIME_LIB_DIR}/discard_eh_frame.lds)
+                    list(APPEND native_entry_depends "${RUNTIME_LIB_DIR}/discard_eh_frame.lds")
                 endif()
                 list(APPEND flags_to_compile "-Wl,-T,${RUNTIME_LIB_DIR}/cjld.shared.lds")
+                list(APPEND native_entry_depends "${RUNTIME_LIB_DIR}/cjld.shared.lds")
             elseif(NOT DARWIN AND NOT MINGW)
                 list(APPEND flags_to_compile "-T" ${RUNTIME_LIB_DIR}/cjld.shared.lds)
+                list(APPEND native_entry_depends "${RUNTIME_LIB_DIR}/cjld.shared.lds")
             endif()
             if(DARWIN OR MINGW)
                 list(APPEND flags_to_compile "${RUNTIME_LIB_DIR}/section.o")
+                list(APPEND native_entry_depends "${RUNTIME_LIB_DIR}/section.o")
             endif()
             list(APPEND flags_to_compile "${RUNTIME_LIB_DIR}/cjstart.o")
+            list(APPEND native_entry_depends "${RUNTIME_LIB_DIR}/cjstart.o")
+            if(MINGW)
+                list(APPEND flags_to_compile "${RUNTIME_LIB_DIR}/cjstartdllentry.o")
+                list(APPEND flags_to_compile "${LINKER_OPTION_PREFIX}-e,__CJ_DllMainCRTStartupV1")
+                list(APPEND native_entry_depends "${RUNTIME_LIB_DIR}/cjstartdllentry.o")
+            endif()
 
             if(CANGJIE_BUILD_STDLIB_WITH_COVERAGE)
                 list(APPEND flags_to_compile "$ENV{CANGJIE_HOME}/lib/${output_cj_lib_dir}/libclang_rt-profile.a")
@@ -376,6 +387,7 @@ function(make_cangjie_lib target_name)
             DEPENDS
                 ${resolved_depends}
                 ${CANGJIE_LIBRARY_OBJECTS}
+                ${native_entry_depends}
                 boundscheck
             COMMENT "Generating ${target_lib_full_name}")
 

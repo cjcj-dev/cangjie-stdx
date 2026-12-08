@@ -45,6 +45,7 @@ class DarwinCross(unittest.TestCase):
         host = cls.root / "host-sdk"
         (host / "bin").mkdir(parents=True)
         (host / "bin/cjc").touch(mode=0o755)  # configure only checks identity on PATH
+        (host / "bin/cjc.exe").touch(mode=0o755)
         xcrun = host / "bin/xcrun"
         xcrun.write_text("""#!/bin/sh
 if [ "$#" != 3 ] || [ "$1" != --sdk ] || [ "$2" != macosx ]; then
@@ -229,6 +230,19 @@ esac
                 self.assertIn(f"modules/{TARGET}/stdx/{MACRO}.a", chir.splitlines()[0])
                 self.assertIn(f"CANGJIE_PATH={out}/{published}:{out}/modules/{TARGET} ", chir)
                 if not skip_plugin:
+                    host_lib_dir = f"{self.root}/host-sdk/lib/{HOST}"
+                    for host_lib in (f"host-closure/lib/{HOST}/libstdx.chir.dylib",
+                                     f"host-closure/lib/{HOST}/libstdx.plugin.manager.dylib"):
+                        host_rule = self.rule(graph, host_lib)
+                        deps_line = host_rule.splitlines()[0]
+                        self.assertIn(f"{host_lib_dir}/section.o", deps_line)
+                        self.assertIn(f"{host_lib_dir}/cjstart.o", deps_line)
+                        cmd_line = host_rule.splitlines()[1]
+                        sec_idx = cmd_line.find(f"{host_lib_dir}/section.o")
+                        start_idx = cmd_line.find(f"{host_lib_dir}/cjstart.o")
+                        self.assertNotEqual(sec_idx, -1, f"missing section.o in {host_lib}")
+                        self.assertNotEqual(start_idx, -1, f"missing cjstart.o in {host_lib}")
+                        self.assertLess(sec_idx, start_idx, f"section.o must precede cjstart.o in {host_lib}")
                     host_chir = self.rule(graph, f"host-closure/lib/{HOST}/libstdx.chir.dylib")
                     self.assertIn(f"{published}/stdx/{IMAGE}", host_chir.splitlines()[0])
                     host_plugin = self.rule(graph, f"{modules}/stdx/lib-macro_stdx.plugin.dylib")
@@ -236,6 +250,27 @@ esac
                     self.assertIn(f"-rpath @loader_path/../../../lib/{HOST}", host_plugin)
                     self.assertNotIn("install_name_tool", host_plugin)
                     self.assertNotIn("macro_rpath_", host_plugin)
+
+    def test_windows_shared_and_host_libs_link_dll_entry(self):
+        _, cross_graph, _ = self.configure("windows")
+        target_chir = self.rule(cross_graph, "lib/windows_x86_64_cjnative/libstdx.chir.dll")
+        target_lib_dir = f"{self.root}/target-sdk/lib/windows_x86_64_cjnative"
+        self.assertIn(f"{target_lib_dir}/cjstartdllentry.o", target_chir.splitlines()[0])
+        self.assertIn(f"{target_lib_dir}/section.o", target_chir.splitlines()[1])
+        self.assertIn(f"{target_lib_dir}/cjstart.o", target_chir.splitlines()[1])
+        self.assertIn(f"{target_lib_dir}/cjstartdllentry.o", target_chir.splitlines()[1])
+        self.assertIn("-Wl,-e,__CJ_DllMainCRTStartupV1", target_chir.splitlines()[1])
+
+        _, native_graph, _ = self.configure(platform="windows-native", cpu="x86_64")
+        host_lib_dir = f"{self.root}/host-sdk/lib/windows_x86_64_cjnative"
+        for host_lib in ("host-closure/lib/windows_x86_64_cjnative/libstdx.chir.dll",
+                         "host-closure/lib/windows_x86_64_cjnative/libstdx.plugin.manager.dll"):
+            host_rule = self.rule(native_graph, host_lib)
+            self.assertIn(f"{host_lib_dir}/cjstartdllentry.o", host_rule.splitlines()[0])
+            self.assertIn(f"{host_lib_dir}/section.o", host_rule.splitlines()[1])
+            self.assertIn(f"{host_lib_dir}/cjstart.o", host_rule.splitlines()[1])
+            self.assertIn(f"{host_lib_dir}/cjstartdllentry.o", host_rule.splitlines()[1])
+            self.assertIn("-Wl,-e,__CJ_DllMainCRTStartupV1", host_rule.splitlines()[1])
 
     def test_other_cross_targets_keep_host_macro_private(self):
         for platform in ("ios", "ohos", "windows"):
@@ -255,6 +290,9 @@ esac
     def test_linux_native_keeps_separate_install_image(self):
         out, graph, install = self.configure(platform="linux-native", cpu="x86_64")
         native = "linux_x86_64_cjnative"
+        chir_rule = self.rule(graph, f"lib/{native}/libstdx.chir.so")
+        self.assertIn(f"{self.root}/target-sdk/lib/{native}/cjld.shared.lds", chir_rule.splitlines()[0])
+        self.assertIn(f"{self.root}/target-sdk/lib/{native}/cjstart.o", chir_rule.splitlines()[0])
         image = f"lib-macro_{MACRO}.so"
         self.assertIn("--compile-macro", self.rule(graph, f"modules/{native}/stdx/{image}"))
         self.assertIn(f'"{out}/install-macros/{native}/{image}"', install)
