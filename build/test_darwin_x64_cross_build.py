@@ -66,11 +66,12 @@ esac
                        STDX_HOST_CANGJIE_HOME=str(host), PATH=str(host / "bin") + os.pathsep + os.environ["PATH"])
         cls.graphs = {}
 
-    def configure(self, platform="macos", cpu="arm64", skip_plugin=False):
-        out = self.root / f"{platform}-{cpu}-{skip_plugin}"
+    def configure(self, platform="macos", cpu="arm64", skip_plugin=False, without_syntax=True):
+        out = self.root / f"{platform}-{cpu}-{skip_plugin}-{without_syntax}"
         if out not in self.graphs:
             cmake("-S", self.root, "-B", out, "-G", "Ninja", f"-DSTDX={ROOT}", f"-DHOST_CPU={cpu}",
                   f"-DPLATFORM={platform}", f"-DCANGJIE_BUILD_WITHOUT_PLUGIN={int(skip_plugin)}",
+                  f"-DCANGJIE_BUILD_WITHOUT_SYNTAX={int(without_syntax)}",
                   "-DCMAKE_OSX_ARCHITECTURES=arm64",
                   env={**self.env, "FIXTURE_PATH_RC": "7", "FIXTURE_VERSION_RC": "7"})
             self.graphs[out] = ((out / "build.ninja").read_text(),
@@ -260,17 +261,135 @@ esac
         self.assertIn(f"{target_lib_dir}/cjstart.o", target_chir.splitlines()[1])
         self.assertIn(f"{target_lib_dir}/cjstartdllentry.o", target_chir.splitlines()[1])
         self.assertIn("-Wl,-e,__CJ_DllMainCRTStartupV1", target_chir.splitlines()[1])
+        self.assertIn("-lpthread", target_chir.splitlines()[1])
 
-        _, native_graph, _ = self.configure(platform="windows-native", cpu="x86_64")
+        _, native_graph, _ = self.configure(platform="windows-native", cpu="x86_64", without_syntax=False)
         host_lib_dir = f"{self.root}/host-sdk/lib/windows_x86_64_cjnative"
         for host_lib in ("host-closure/lib/windows_x86_64_cjnative/libstdx.chir.dll",
                          "host-closure/lib/windows_x86_64_cjnative/libstdx.plugin.manager.dll"):
             host_rule = self.rule(native_graph, host_lib)
+            host_cmd = host_rule.splitlines()[1]
             self.assertIn(f"{host_lib_dir}/cjstartdllentry.o", host_rule.splitlines()[0])
-            self.assertIn(f"{host_lib_dir}/section.o", host_rule.splitlines()[1])
-            self.assertIn(f"{host_lib_dir}/cjstart.o", host_rule.splitlines()[1])
-            self.assertIn(f"{host_lib_dir}/cjstartdllentry.o", host_rule.splitlines()[1])
-            self.assertIn("-Wl,-e,__CJ_DllMainCRTStartupV1", host_rule.splitlines()[1])
+            self.assertIn(f"{host_lib_dir}/section.o", host_cmd)
+            self.assertIn(f"{host_lib_dir}/cjstart.o", host_cmd)
+            self.assertIn(f"{host_lib_dir}/cjstartdllentry.o", host_cmd)
+            self.assertIn("-Wl,-e,__CJ_DllMainCRTStartupV1", host_cmd)
+            self.assertIn("-lpthread", host_cmd)
+            # Under -static (-Bstatic), Windows DLL imports without .a/.dll.a must use -l:lib<name>.dll.
+            self.assertIn("-l:libcangjie-runtime.dll", host_cmd)
+            self.assertIn("-l:libboundscheck.dll", host_cmd)
+            self.assertIn("-l:libcangjie-std-core.dll", host_cmd)
+            self.assertNotIn(" -lcangjie-runtime", host_cmd)
+            self.assertNotIn(" -lboundscheck", host_cmd)
+            self.assertNotIn(" -lcangjie-std-core", host_cmd)
+            if "plugin.manager" in host_lib:
+                self.assertIn("-l:libstdx.chir.dll", host_cmd)
+                self.assertNotIn(" -lstdx.chir", host_cmd)
+
+        syntax_rule = self.rule(native_graph, "lib/windows_x86_64_cjnative/libstdx.syntax.dll")
+        syntax_cmd = syntax_rule.splitlines()[1]
+        self.assertIn("-lc++ -lunwind", syntax_cmd)
+        self.assertNotIn("-lstdc++", syntax_cmd)
+        self.assertEqual(syntax_cmd.count("-lclang_rt-builtins"), 1)
+
+        # Native Windows archive extraction, merge, and host closure must use CMAKE_AR (llvm-ar), not unprefixed ar.
+        self.assertIn("/fake/llvm-ar x ", native_graph)
+        self.assertNotIn(" ar x ", native_graph)
+        self.assertIn("ARCHIVER /fake/llvm-ar ", native_graph)
+        self.assertNotIn("ARCHIVER ar ", native_graph)
+        self.assertIn("-DHOST_AR=/fake/llvm-ar", native_graph)
+        self.assertNotIn("-DHOST_AR=/usr/bin/ar", native_graph)
+
+        # Cross MinGW-GCC (CMAKE_CXX_COMPILER_ID != Clang) keeps -lstdc++.
+        _, cross_syntax_graph, _ = self.configure("windows", without_syntax=False)
+        cross_syntax_cmd = self.rule(cross_syntax_graph, "lib/windows_x86_64_cjnative/libstdx.syntax.dll").splitlines()[1]
+        self.assertIn("-lstdc++", cross_syntax_cmd)
+        self.assertNotIn("-lc++ -lunwind", cross_syntax_cmd)
+
+        collect_rule = self.rule(native_graph,
+                                 "modules/windows_x86_64_cjnative/stdx/stdx.aspect_cj.plugins.collect_aspects.a")
+        collect_cmd = collect_rule.splitlines()[1]
+        self.assertRegex(collect_cmd, r'"CANGJIE_PATH=[^"]*;[^"]*"')
+        self.assertRegex(collect_cmd, r'"PATH=[^"]*;[^"]*"')
+
+    def test_windows_mingw_toolchain_preserves_selected_clang(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            probe = Path(tmp) / "probe.cmake"
+            probe.write_text(f"""
+set(CMAKE_BINARY_DIR "{tmp}/b")
+set(CMAKE_C_COMPILER "/opt/llvm-mingw/bin/x86_64-w64-mingw32-clang")
+set(CMAKE_CXX_COMPILER "/opt/llvm-mingw/bin/x86_64-w64-mingw32-clang++")
+include("{ROOT}/build/common/mingw_x86_64_toolchain.cmake")
+message(STATUS "CC=${{CMAKE_C_COMPILER}}")
+message(STATUS "CXX=${{CMAKE_CXX_COMPILER}}")
+message(STATUS "LLVM_CC=${{LLVM_BUILD_C_COMPILER}}")
+""")
+            out = cmake("-P", probe)
+            self.assertIn("CC=/opt/llvm-mingw/bin/x86_64-w64-mingw32-clang", out)
+            self.assertIn("CXX=/opt/llvm-mingw/bin/x86_64-w64-mingw32-clang++", out)
+            self.assertIn("LLVM_CC=/opt/llvm-mingw/bin/x86_64-w64-mingw32-clang", out)
+
+    def test_windows_boundscheck_preserves_resolved_compiler(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            src = root / "src"
+            (src / "src").mkdir(parents=True)
+            for name in ("memset_s.c", "snprintf_s.c", "vsnprintf_s.c", "secureprintoutput_a.c"):
+                (src / "src" / name).write_text("void stub(void) {}\n")
+            (src / "CMakeLists.txt").write_text((ROOT / "build/common/modules/BoundsCheck.cmake").read_text())
+            fake_cc = root / "toolchain/x86_64-w64-mingw32-gcc"
+            fake_cxx = root / "toolchain/x86_64-w64-mingw32-g++"
+            fake_cc.parent.mkdir(parents=True)
+            for tool in (fake_cc, fake_cxx):
+                tool.write_text("#!/bin/sh\nexit 0\n")
+                tool.chmod(0o755)
+            out = root / "build"
+            cmake("-S", src, "-B", out, "-G", "Ninja",
+                  "-DMINGW=ON", "-DCMAKE_SYSTEM_NAME=Windows",
+                  f"-DCMAKE_C_COMPILER={fake_cc}", "-DCMAKE_C_COMPILER_FORCED=TRUE",
+                  "-DCMAKE_C_COMPILER_ID=Clang", "-DCMAKE_C_COMPILER_ID_RUN=TRUE",
+                  f"-DCMAKE_CXX_COMPILER={fake_cxx}", "-DCMAKE_CXX_COMPILER_FORCED=TRUE",
+                  "-DCMAKE_CXX_COMPILER_ID=Clang", "-DCMAKE_CXX_COMPILER_ID_RUN=TRUE")
+            rules = (out / "CMakeFiles/rules.ninja").read_text()
+            self.assertIn(f"${{LAUNCHER}}${{CODE_CHECK}}{fake_cc} ", rules)
+            self.assertNotIn("${LAUNCHER}${CODE_CHECK}x86_64-w64-mingw32-gcc ", rules)
+
+    def test_windows_flatbuffers_normalizes_cangjie_home(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            sdk = root / "host-sdk"
+            custom_schema = root / "custom-schema"
+            (sdk / "third_party/flatbuffers/bin").mkdir(parents=True)
+            (sdk / "third_party/flatbuffers/include/flatbuffers").mkdir(parents=True)
+            (sdk / "third_party/flatbuffers/cangjie").mkdir(parents=True)
+            (sdk / "schema").mkdir(parents=True)
+            custom_schema.mkdir(parents=True)
+            (sdk / "third_party/flatbuffers/bin/flatc").touch()
+            (sdk / "third_party/flatbuffers/include/flatbuffers/flatbuffers.h").touch()
+            (sdk / "schema/StdxChirFormat.fbs").touch()
+            (custom_schema / "StdxChirFormat.fbs").touch()
+            probe = root / "probe.cmake"
+            probe.write_text(f"""
+include("{ROOT}/build/common/modules/CangjieFlatbuffers.cmake")
+message(STATUS "FB_DIR=${{CANGJIE_FLATBUFFERS_DIR}}")
+message(STATUS "FB_FBS=${{CANGJIE_CHIR_FORMAT_FBS}}")
+""")
+            out = cmake("-P", probe, env={**os.environ, "CANGJIE_HOME": str(sdk)})
+            self.assertIn(f"FB_DIR={sdk}/third_party/flatbuffers", out)
+            self.assertIn(f"FB_FBS={sdk}/schema/StdxChirFormat.fbs", out)
+            out_schema = cmake(f"-DCANGJIE_SCHEMA_DIR={custom_schema}", "-P", probe,
+                               env={**os.environ, "CANGJIE_HOME": str(sdk)})
+            self.assertIn(f"FB_FBS={custom_schema}/StdxChirFormat.fbs", out_schema)
+            norm = root / "norm.cmake"
+            norm.write_text("""
+string(REPLACE "\\\\" "/" _norm "D:\\\\a\\\\cjcj\\\\host-sdk")
+message(STATUS "NORM=${_norm}")
+""")
+            norm_out = cmake("-P", norm)
+            self.assertIn("NORM=D:/a/cjcj/host-sdk", norm_out)
+            fb_text = (ROOT / "build/common/modules/CangjieFlatbuffers.cmake").read_text()
+            self.assertIn('string(REPLACE "\\\\" "/" _cangjie_home_cmake "$ENV{CANGJIE_HOME}")', fb_text)
+            self.assertIn('string(REPLACE "\\\\" "/" _cangjie_schema_dir_cmake "${CANGJIE_SCHEMA_DIR}")', fb_text)
 
     def test_other_cross_targets_keep_host_macro_private(self):
         for platform in ("ios", "ohos", "windows"):

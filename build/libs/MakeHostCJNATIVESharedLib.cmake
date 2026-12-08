@@ -42,7 +42,13 @@ if(STDX_HOST_CLOSURE_ENABLED)
     set(STDX_HOST_CJ_LIB_PATH "${STDX_HOST_CANGJIE_HOME}/lib/${STDX_HOST_CJ_LIB_DIR}")
     set(STDX_HOST_RUNTIME_LIB_PATH "${STDX_HOST_CANGJIE_HOME}/runtime/lib/${STDX_HOST_CJ_LIB_DIR}")
 
-    find_program(STDX_HOST_C_COMPILER NAMES clang gcc cc REQUIRED)
+    if(CMAKE_HOST_WIN32 AND NOT CMAKE_CROSSCOMPILING AND CMAKE_C_COMPILER)
+        set(STDX_HOST_C_COMPILER "${CMAKE_C_COMPILER}")
+    elseif(CMAKE_HOST_WIN32)
+        find_program(STDX_HOST_C_COMPILER NAMES x86_64-w64-mingw32-gcc clang gcc cc REQUIRED)
+    else()
+        find_program(STDX_HOST_C_COMPILER NAMES clang gcc cc REQUIRED)
+    endif()
     set(_host_exe_suffix "")
     if(CMAKE_HOST_WIN32)
         set(_host_exe_suffix ".exe")
@@ -64,7 +70,13 @@ if(STDX_HOST_CLOSURE_ENABLED)
     endif()
     # Host archive tool (must match the host that produces .a via host cjc), not CMAKE_AR
     # which may point at the cross-target llvm-ar.
-    find_program(STDX_HOST_AR NAMES ar llvm-ar REQUIRED)
+    if(CMAKE_HOST_WIN32 AND NOT CMAKE_CROSSCOMPILING AND CMAKE_AR)
+        set(STDX_HOST_AR "${CMAKE_AR}")
+    elseif(CMAKE_HOST_WIN32)
+        find_program(STDX_HOST_AR NAMES llvm-ar ar REQUIRED)
+    else()
+        find_program(STDX_HOST_AR NAMES ar llvm-ar REQUIRED)
+    endif()
 
     set(STDX_HOST_EXTRACT_OBJECT_SCRIPT "${CMAKE_CURRENT_LIST_DIR}/HostExtractObject.cmake")
 
@@ -91,7 +103,12 @@ if(STDX_HOST_CLOSURE_ENABLED)
     # Host link recipe mirrors MakeCJNATIVEStdSharedLib.cmake, but keyed off CMAKE_HOST_*
     # (not DARWIN/MINGW target flags).
     set(STDX_HOST_BASE_LINK_FLAGS)
-    set(STDX_HOST_BASE_LINK_LIBS -lcangjie-runtime -lboundscheck)
+    if(CMAKE_HOST_WIN32)
+        # -static passes -Bstatic, so Windows DLL imports without .a/.dll.a must use -l:lib<name>.dll.
+        set(STDX_HOST_BASE_LINK_LIBS -l:libcangjie-runtime.dll -l:libboundscheck.dll)
+    else()
+        set(STDX_HOST_BASE_LINK_LIBS -lcangjie-runtime -lboundscheck)
+    endif()
     # The public GCC toolchain input describes a native build. Never leak a
     # cross-target GCC installation into the separately selected host driver.
     # Host custom commands also bypass directory add_link_options.
@@ -122,7 +139,7 @@ if(STDX_HOST_CLOSURE_ENABLED)
             "${STDX_HOST_CJ_LIB_PATH}/section.o"
             "${STDX_HOST_CJ_LIB_PATH}/cjstart.o"
             "${STDX_HOST_CJ_LIB_PATH}/cjstartdllentry.o")
-        list(APPEND STDX_HOST_BASE_LINK_LIBS -lm -lclang_rt-builtins)
+        list(APPEND STDX_HOST_BASE_LINK_LIBS -lm -lclang_rt-builtins -lpthread)
     elseif(CMAKE_HOST_APPLE)
         list(APPEND STDX_HOST_BASE_LINK_FLAGS
             -dynamiclib
@@ -205,12 +222,20 @@ if(STDX_HOST_CLOSURE_ENABLED)
         set(_host_link_libs)
         set(_host_depends ${HOSTLIB_DEPENDS})
         foreach(_dep IN LISTS HOSTLIB_STDX_DEP)
-            list(APPEND _host_link_libs "-lstdx.${_dep}")
+            if(CMAKE_HOST_WIN32)
+                list(APPEND _host_link_libs "-l:libstdx.${_dep}.dll")
+            else()
+                list(APPEND _host_link_libs "-lstdx.${_dep}")
+            endif()
             string(REPLACE "." "_" _dep_target "host_stdx_${_dep}")
             list(APPEND _host_depends ${_dep_target})
         endforeach()
         foreach(_std IN LISTS HOSTLIB_STD_LINK)
-            list(APPEND _host_link_libs "-lcangjie-${_std}")
+            if(CMAKE_HOST_WIN32)
+                list(APPEND _host_link_libs "-l:libcangjie-${_std}.dll")
+            else()
+                list(APPEND _host_link_libs "-lcangjie-${_std}")
+            endif()
         endforeach()
         list(APPEND _host_link_libs ${STDX_HOST_BASE_LINK_LIBS})
 

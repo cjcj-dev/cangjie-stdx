@@ -491,6 +491,7 @@ function(add_cangjie_library target_name
         set(_cj_compile_path
             "${STDX_HOST_MACRO_PATH}${STDX_HOST_PATH_SEP}${_cj_compile_path}")
     endif()
+    string(REPLACE ";" "\\;" _cj_compile_path "${_cj_compile_path}")
     set(_cj_lib_compile_env
         "CANGJIE_PATH=${_cj_compile_path}"
         "LIBRARY_PATH=${CMAKE_BINARY_DIR}/lib"
@@ -505,8 +506,11 @@ function(add_cangjie_library target_name
             set(_cj_host_lib_prefix
                 "${STDX_HOST_STDX_LIB_DIR}${STDX_HOST_PATH_SEP}${STDX_HOST_RUNTIME_LIB_DIR}${STDX_HOST_PATH_SEP}")
         endif()
+        set(_cj_lib_search_path
+            "${_cj_host_lib_prefix}${_cj_stdx_dylib_dir}${STDX_HOST_PATH_SEP}${_cj_runtime_lib_dir}${STDX_HOST_PATH_SEP}$ENV{${STDX_HOST_LIB_PATH_ENV}}")
+        string(REPLACE ";" "\\;" _cj_lib_search_path "${_cj_lib_search_path}")
         list(APPEND _cj_lib_compile_env
-            "${STDX_HOST_LIB_PATH_ENV}=${_cj_host_lib_prefix}${_cj_stdx_dylib_dir}${STDX_HOST_PATH_SEP}${_cj_runtime_lib_dir}${STDX_HOST_PATH_SEP}$ENV{${STDX_HOST_LIB_PATH_ENV}}")
+            "${STDX_HOST_LIB_PATH_ENV}=${_cj_lib_search_path}")
     else()
         # Host cjc may still load macro dependencies in place for this package.
         list(APPEND _cj_lib_compile_env "${_host_library_env}")
@@ -529,7 +533,8 @@ function(add_cangjie_library target_name
                 COMMAND ${CMAKE_COMMAND} -E env ${_cj_lib_compile_env}
                         ${COMPILE_CMD}
                 DEPENDS ${resolved_depends} ${source_files} ${CANGJIELIB_SOURCE_DIR}
-                COMMENT "Generating ${target_name}")
+                COMMENT "Generating ${target_name}"
+                VERBATIM)
         else()
             add_custom_command(
                 OUTPUT ${output_full_name}
@@ -537,7 +542,8 @@ function(add_cangjie_library target_name
                 COMMAND ${CMAKE_COMMAND} -E env ${_cj_lib_compile_env}
                         ${COMPILE_CMD}
                 DEPENDS ${resolved_depends} ${source_files} ${CANGJIELIB_SOURCE_DIR}
-                COMMENT "Generating ${target_name}")
+                COMMENT "Generating ${target_name}"
+                VERBATIM)
         endif()
 
         add_custom_target(
@@ -615,6 +621,8 @@ function(add_cangjie_library target_name
                 else()
                     set(TARGET_AR ${CANGJIE_TARGET_TOOLCHAIN}/${TRIPLE}-ar)
                 endif()
+            elseif(MINGW AND CMAKE_AR)
+                set(TARGET_AR ${CMAKE_AR})
             endif()
             if(CMAKE_HOST_UNIX)
                 set(MOVE_CMD mv)

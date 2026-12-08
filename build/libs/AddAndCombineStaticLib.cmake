@@ -26,6 +26,8 @@ function(add_and_combine_static_lib)
         else()
             set(TARGET_AR ${CANGJIE_TARGET_TOOLCHAIN}/${TRIPLE}-ar)
         endif()
+    elseif(MINGW AND CMAKE_AR)
+        set(TARGET_AR ${CMAKE_AR})
     endif()
 
     add_custom_command(
