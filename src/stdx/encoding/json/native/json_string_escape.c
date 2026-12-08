@@ -126,7 +126,7 @@ int64_t CJ_JSON_StringEscapeCharNumGet(const uint8_t* input, int64_t strlen, boo
 {
     const uint8_t* inputPointer;
     int64_t len = strlen;
-    uint32_t escapeCharacters = 0;
+    int64_t escapeCharacters = 0;
 
     for (inputPointer = input; len > 0; inputPointer++, len--) {
         if (*inputPointer == 127) { // ASCII 127 is DEL

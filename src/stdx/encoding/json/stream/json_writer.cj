@@ -99,6 +99,9 @@ public class JsonWriter {
         beforeName()
         haveName = true
         name.toJson(this)
+        if (curPos + 2 > DEFAULT_CAPACITY) {
+            flushOutBuf()
+        }
         buffer[curPos] = b':'
         curPos++
         haveName = true // reuse String.toJson, need to keep name state
@@ -232,18 +235,20 @@ public class JsonWriter {
         }
 
         // indent
-        if (writeConfig.indent.isEmpty()) {
-            return
-        }
-        for (_ in 0..indentLevel) {
-            for (b in writeConfig.indent) {
-                buffer[curPos] = b
-                curPos++
+        if (!writeConfig.indent.isEmpty()) {
+            for (_ in 0..indentLevel) {
+                for (b in writeConfig.indent) {
+                    buffer[curPos] = b
+                    curPos++
 
-                if (curPos >= buffer.size) {
-                    flushOutBuf()
+                    if (curPos >= buffer.size) {
+                        flushOutBuf()
+                    }
                 }
             }
+        }
+        if (curPos > FLUSH_THRESHOLD) {
+            flushOutBuf()
         }
     }
 

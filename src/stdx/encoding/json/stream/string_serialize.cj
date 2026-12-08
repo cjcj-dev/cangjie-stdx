@@ -60,6 +60,9 @@ func writeEscapeAscii(w: JsonWriter, byte: Int64) {
         w.buffer[w.curPos + 1] = escapeTable[byte]
         w.buffer[w.curPos] = b'\\'
         w.curPos += 2
+        if (w.curPos >= JsonWriter.FLUSH_THRESHOLD) {
+            w.flushOutBuf()
+        }
     } else {
         if (w.curPos + ESCAPE_SIZE_6 > JsonWriter.DEFAULT_CAPACITY) {
             w.flushOutBuf()
@@ -71,6 +74,9 @@ func writeEscapeAscii(w: JsonWriter, byte: Int64) {
         w.buffer[w.curPos + 1] = b'u'
         w.buffer[w.curPos] = b'\\'
         w.curPos += 6
+        if (w.curPos >= JsonWriter.FLUSH_THRESHOLD) {
+            w.flushOutBuf()
+        }
     }
 }
 
@@ -109,6 +115,9 @@ extend String <: JsonSerializable {
         }
 
         insideflush(w, this.size, beforePos)
+        if (w.curPos >= JsonWriter.DEFAULT_CAPACITY) {
+            w.flushOutBuf()
+        }
         w.buffer[w.curPos] = b'\"'
         w.curPos++
     }
@@ -123,7 +132,7 @@ extend String <: JsonSerializable {
             w.flushOutBuf()
             unsafe { w.out.write(this.rawData()[beforePos..curPos]) }
         } else {
-            if (w.curPos + curPos - beforePos > JsonWriter.DEFAULT_CAPACITY) {
+            if (w.curPos + curPos - beforePos >= JsonWriter.DEFAULT_CAPACITY) {
                 // flush if the buffer has not enough capacity
                 w.flushOutBuf()
             }
