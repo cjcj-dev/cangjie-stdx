@@ -749,18 +749,24 @@ class ClientStream {
 
     private func onDataRead(frame: DataFrame): Unit {
         let isEnd = frame.streamEnd
-        streamEnd = isEnd
-        if (isEnd) {
-            readTimer.cancel()
-        }
         let shouldPurge = synchronized(statusLock) {
             match (status) {
                 case Open =>
+                    let currentWindow = localWindow.load()
+                    if (currentWindow < frame.payloadLen) {
+                        throw HttpStreamException(FlowControlError,
+                            "DATA frame payload length '${frame.payloadLen}' exceeds local window '${currentWindow}' on stream '${streamId}'.")
+                    }
                     if (isEnd) {
                         status = HalfClosedRemote
                     }
                     false
                 case HalfClosedLocal =>
+                    let currentWindow = localWindow.load()
+                    if (currentWindow < frame.payloadLen) {
+                        throw HttpStreamException(FlowControlError,
+                            "DATA frame payload length '${frame.payloadLen}' exceeds local window '${currentWindow}' on stream '${streamId}'.")
+                    }
                     if (isEnd) {
                         status = Closed
                         true
@@ -771,6 +777,10 @@ class ClientStream {
                     "Received data when remote closed.")
                 case _ => throw HttpConnectionException(ProtocolError, "Received data in state '${status}'.")
             }
+        }
+        streamEnd = isEnd
+        if (isEnd) {
+            readTimer.cancel()
         }
         if (shouldPurge) {
             engine.purgeStream(streamId)

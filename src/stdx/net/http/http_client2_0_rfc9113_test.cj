@@ -173,6 +173,38 @@ private func findWrittenFrame(wire: Array<Byte>, frameType: UInt8, flags: UInt8)
     return None
 }
 
+private func findWrittenFrameOnStream(wire: Array<Byte>, frameType: UInt8, streamId: UInt32): ?Array<Byte> {
+    var pos: Int64 = 24
+    while (pos + 9 <= wire.size) {
+        let len = (Int64(wire[pos]) << 16) | (Int64(wire[pos + 1]) << 8) | Int64(wire[pos + 2])
+        let ftype = wire[pos + 3]
+        let sid = (UInt32(wire[pos + 5] & 0x7Fu8) << 24) | (UInt32(wire[pos + 6]) << 16) |
+            (UInt32(wire[pos + 7]) << 8) | UInt32(wire[pos + 8])
+        if (pos + 9 + len > wire.size) {
+            return None
+        }
+        if (ftype == frameType && sid == streamId) {
+            return Some(wire[(pos + 9)..(pos + 9 + len)])
+        }
+        pos += 9 + len
+    }
+    return None
+}
+
+private func waitForFrameOnStream(sock: MockH2Socket, frameType: UInt8, streamId: UInt32,
+    timeout!: Duration = Duration.second * 3): ?Array<Byte> {
+    let deadline = MonoTime.now() + timeout
+    while (MonoTime.now() < deadline) {
+        let wire = sock.waitWrittenAtLeast(0, timeout: Duration.millisecond * 10)
+        if (let Some(payload) <- findWrittenFrameOnStream(wire, frameType, streamId)) {
+            return Some(payload)
+        }
+        sleep(Duration.millisecond * 5)
+    }
+    let wire = sock.waitWrittenAtLeast(0, timeout: Duration.millisecond * 10)
+    return findWrittenFrameOnStream(wire, frameType, streamId)
+}
+
 @Test
 class Http2ClientRfc9113Test {
     @TestCase
@@ -314,6 +346,154 @@ class Http2ClientRfc9113Test {
         )
 
         @Assert(engine.remoteSettings[SettingsMaxConcurrentStreams.code], DEFAULT_MAX_CONCURRENT_STREAMS)
+        engine.close()
+        sock.close()
+    }
+
+    @TestCase
+    func clientEngineRejectsDataExceedingConnectionWindowWithFlowControlError(): Unit {
+        let sock = MockH2Socket()
+        let logger = mutexLogger()
+        logger.level = LogLevel.OFF
+
+        let local = initializeSettings()
+        // Keep stream window above the 65535 connection window so only the connection window trips.
+        local.add(SettingsInitialWindowSize.code, 131072u32)
+
+        sock.feed(buildRawH2Frame(0x04u8, 0x00u8, 0u32, Array<Byte>(0, repeat: 0u8)))
+        let engine = HttpClientEngine2(
+            sock,
+            local,
+            logger,
+            Duration.second * 5,
+            Duration.second * 5,
+            {_ => ()},
+            false
+        )
+
+        let stream = ClientStream(1u32, engine)
+        @Assert(stream.prepareFieldsWrite(FieldsFrame(1u32, FieldsList(), last: false)))
+        stream.markOpenedOnWire()
+        synchronized(engine.streamsLock) {
+            engine.streams.add(1u32, stream)
+            engine.lastStreamId.store(1u32)
+        }
+
+        // Default connection window is 65535. Three 16384-byte DATA frames leave 16383;
+        // the 4th 16384-byte DATA frame exceeds the connection window and must trigger GOAWAY(FLOW_CONTROL_ERROR).
+        let chunk = Array<Byte>(16384, repeat: b'a')
+        for (_ in 0..4) {
+            sock.feed(buildRawH2Frame(0x00u8, 0x00u8, 1u32, chunk))
+        }
+
+        // Frame type 0x07 = GOAWAY on stream 0; payload bytes [4..8] are the error code (FlowControlError = 3).
+        match (waitForFrameOnStream(sock, 0x07u8, 0u32, timeout: Duration.second * 2)) {
+            case Some(payload) =>
+                @Assert(payload.size >= 8)
+                @Assert(readUInt32(payload[4..8]), FlowControlError.code)
+            case None => @Fail("Expected GOAWAY(FLOW_CONTROL_ERROR) when inbound DATA exceeds connection window")
+        }
+        // Connection window must not wrap around below 0.
+        @Assert(engine.localWindow.load(), 16383u32)
+
+        engine.close()
+        sock.close()
+    }
+
+    @TestCase
+    func clientStreamRejectsDataExceedingStreamWindowWithRstStreamAndRecreditsConn(): Unit {
+        let sock = MockH2Socket()
+        let logger = mutexLogger()
+        logger.level = LogLevel.OFF
+
+        let local = initializeSettings()
+        local.add(SettingsInitialWindowSize.code, 100u32)
+
+        sock.feed(buildRawH2Frame(0x04u8, 0x00u8, 0u32, Array<Byte>(0, repeat: 0u8)))
+        let engine = HttpClientEngine2(
+            sock,
+            local,
+            logger,
+            Duration.second * 5,
+            Duration.second * 5,
+            {_ => ()},
+            false
+        )
+
+        let stream = ClientStream(1u32, engine)
+        @Assert(stream.prepareFieldsWrite(FieldsFrame(1u32, FieldsList(), last: true)))
+        stream.markOpenedOnWire()
+        synchronized(engine.streamsLock) {
+            engine.streams.add(1u32, stream)
+            engine.lastStreamId.store(1u32)
+        }
+
+        // Send 101-byte DATA with END_STREAM=1 on stream 1 (exceeds stream window 100, fits connection window 65535).
+        // Must NOT transition stream to Closed before checking window, must emit RST_STREAM(FLOW_CONTROL_ERROR),
+        // must NOT wrap stream.localWindow, and must re-credit the connection window with WINDOW_UPDATE(101).
+        sock.feed(buildRawH2Frame(0x00u8, STREAM_END, 1u32, Array<Byte>(101, repeat: b'b')))
+
+        // Frame type 0x03 = RST_STREAM on stream 1; 4-byte payload is error code (FlowControlError = 3).
+        match (waitForFrameOnStream(sock, 0x03u8, 1u32, timeout: Duration.second * 2)) {
+            case Some(payload) =>
+                @Assert(payload.size, 4)
+                @Assert(readUInt32(payload[0..4]), FlowControlError.code)
+            case None => @Fail("Expected RST_STREAM(FLOW_CONTROL_ERROR) when inbound DATA exceeds stream window")
+        }
+        // Frame type 0x08 = WINDOW_UPDATE on stream 0 re-crediting the rejected 101-byte frame.
+        match (waitForFrameOnStream(sock, 0x08u8, 0u32, timeout: Duration.second * 2)) {
+            case Some(payload) =>
+                @Assert(payload.size, 4)
+                @Assert(readUInt32(payload[0..4]), 101u32)
+            case None => @Fail("Expected connection WINDOW_UPDATE(101) after stream-level flow-control rejection")
+        }
+        @Assert(stream.localWindow.load(), 100u32)
+        @Assert(engine.localWindow.load(), DEFAULT_WINDOW_SIZE)
+
+        engine.close()
+        sock.close()
+    }
+
+    @TestCase
+    func clientAcceptsDataWithinConnectionAndStreamWindows(): Unit {
+        let sock = MockH2Socket()
+        let logger = mutexLogger()
+        logger.level = LogLevel.OFF
+
+        let local = initializeSettings()
+        local.add(SettingsInitialWindowSize.code, 100u32)
+
+        sock.feed(buildRawH2Frame(0x04u8, 0x00u8, 0u32, Array<Byte>(0, repeat: 0u8)))
+        let engine = HttpClientEngine2(
+            sock,
+            local,
+            logger,
+            Duration.second * 5,
+            Duration.second * 5,
+            {_ => ()},
+            false
+        )
+
+        let stream = ClientStream(1u32, engine)
+        @Assert(stream.prepareFieldsWrite(FieldsFrame(1u32, FieldsList(), last: false)))
+        stream.markOpenedOnWire()
+        synchronized(engine.streamsLock) {
+            engine.streams.add(1u32, stream)
+            engine.lastStreamId.store(1u32)
+        }
+
+        // 60 + 40 = 100 bytes fits both stream window (100) and connection window (65535); followed by PING to sync.
+        sock.feed(buildRawH2Frame(0x00u8, 0x00u8, 1u32, Array<Byte>(60, repeat: b'c')))
+        sock.feed(buildRawH2Frame(0x00u8, STREAM_END, 1u32, Array<Byte>(40, repeat: b'd')))
+        let pingPayload: Array<Byte> = [1u8, 2u8, 3u8, 4u8, 5u8, 6u8, 7u8, 8u8]
+        sock.feed(buildRawH2Frame(0x06u8, 0x00u8, 0u32, pingPayload))
+
+        let wire = sock.waitWrittenAtLeast(24 + 9 + 48 + 9 + 17)
+        @Assert(stream.localWindow.load(), 0u32)
+        @Assert(engine.localWindow.load(), DEFAULT_WINDOW_SIZE - 100u32)
+        @Assert(findWrittenFrameOnStream(wire, 0x07u8, 0u32).isNone(), true)
+        @Assert(findWrittenFrameOnStream(wire, 0x03u8, 1u32).isNone(), true)
+
         engine.close()
         sock.close()
     }

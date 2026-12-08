@@ -10,6 +10,7 @@ package stdx.net.http
 
 import std.net.*
 import std.sync.*
+import std.time.MonoTime
 import std.collection.*
 import std.convert.Parsable
 import stdx.encoding.url.*
@@ -412,6 +413,11 @@ class HttpClientEngine2 {
     let streamsLock = Mutex()
     private let initialWriteGate = ClientInitialWriteGate()
     private let headerSettingsLock = Mutex()
+    private let goawayLock = Mutex()
+    private let goawayCond: Condition
+    private var goawayFlushed: Bool = false
+    private var writeLoopActive: Bool = false
+    private var writeThread: ?Thread = None
     private var sendHeaderLimit: Int64 = -1
     private var sendFrameSize: Int64 = Int64(MIN_FRAME_SIZE)
 
@@ -456,6 +462,7 @@ class HttpClientEngine2 {
         this.writeTimeout = writeTimeout
         this.onShutdown = onShutdown
         this.isToProxy = isToProxy
+        this.goawayCond = synchronized(this.goawayLock) { this.goawayLock.condition() }
 
         // init SETTINGS_HEADER_TABLE_SIZE by user config
         decoder.setHeaderTableSizeLimit(Int64(localSettings[SettingsHeaderTableSize.code]))
@@ -497,6 +504,9 @@ class HttpClientEngine2 {
     }
 
     private func startSendLoop() {
+        synchronized(goawayLock) {
+            writeLoopActive = true
+        }
         spawn {
             sendRequestFrames()
         }
@@ -587,7 +597,11 @@ class HttpClientEngine2 {
         // lastSendId advances across them only once all lower odd ids are opened or skipped
         let skippedIds = HashSet<UInt32>()
         httpLogDebug(logger, "[HttpClientEngine2#sendRequestFrames] write thread start")
+        synchronized(goawayLock) {
+            writeThread = Some(Thread.currentThread)
+        }
         var stream: ?ClientStream = None
+        try {
         while (!quit.load()) {
             let nextSendId = nextClientStreamId(lastSendId)
             let frame = takeFrame(readyFrames, cacheMap, nextSendId) ?? continue
@@ -597,6 +611,12 @@ class HttpClientEngine2 {
                 if (frame.streamId == 0) {
                     preProcessGlobalFrame(frame)
                     writeClientGlobalFrame(frame, conn.bufferedWriter, encoder)
+                    if (frame is GoawayFrame) {
+                        synchronized(goawayLock) {
+                            goawayFlushed = true
+                            goawayCond.notifyAll()
+                        }
+                    }
                     continue
                 }
                 // if stream is None, then it`s already purged
@@ -691,6 +711,13 @@ class HttpClientEngine2 {
                     "[HttpClientEngine2#sendRequestFrames] exception occurred in write thread: ${e.message}")
                 close(code: H2Error.InternalError, msg: e.message, graceful: false)
                 throw e
+            }
+        }
+        } finally {
+            synchronized(goawayLock) {
+                writeLoopActive = false
+                writeThread = None
+                goawayCond.notifyAll()
             }
         }
     }
@@ -890,6 +917,11 @@ class HttpClientEngine2 {
             // on arrival. Re-crediting on arrival lets a malicious server grow the
             // buffered response body unboundedly when the user never reads it.
             case df: DataFrame =>
+                let currentWindow = localWindow.load()
+                if (currentWindow < df.payloadLen) {
+                    throw HttpConnectionException(FlowControlError,
+                        "DATA frame payload length '${df.payloadLen}' exceeds local window '${currentWindow}' on connection level.")
+                }
                 localWindow.fetchSub(df.payloadLen)
                 processStream(df)
             case _ => processStream(frame)
@@ -1200,6 +1232,22 @@ class HttpClientEngine2 {
         if (graceful) {
             // wait 1s to make sure server can receive the goaway
             sleep(Duration.second)
+        } else {
+            // Allow the write loop to flush the queued GOAWAY frame before closing the socket.
+            let deadline = MonoTime.now() + Duration.millisecond * 200
+            synchronized(goawayLock) {
+                let isWriteThread = match (writeThread) {
+                    case Some(t) => refEq(t, Thread.currentThread)
+                    case None => false
+                }
+                while (!goawayFlushed && writeLoopActive && !isWriteThread && !quit.load()) {
+                    let remaining = deadline - MonoTime.now()
+                    if (remaining <= Duration.Zero) {
+                        break
+                    }
+                    goawayCond.wait(timeout: remaining)
+                }
+            }
         }
         shutdown()
     }
