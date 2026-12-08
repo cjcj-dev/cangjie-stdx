@@ -219,6 +219,7 @@ func serializeInitialHeaders(streamId: UInt32, flags: UInt8, payload: Array<Byte
 class DataFrame <: Frame {
     var padded: Bool = false
     var padLen: UInt8 = 0
+    var dataOffset: Int64 = 0
     var streamEnd: Bool = false
 
 // for read
@@ -243,9 +244,10 @@ class DataFrame <: Frame {
                 throw HttpConnectionException(ProtocolError, "Data frame padding length '${padLen}' exceeds payload length '${payloadLen64}'.")
             }
             // padding cannot have non zero byte
-            if (!checkPad(payload[payloadLen64 - Int64(padLen)..])) {
+            if (!checkPad(payload[payloadLen64 - Int64(padLen)..payloadLen64])) {
                 throw HttpConnectionException(ProtocolError, "Data frame padding contains non-zero bytes.")
             }
+            this.dataOffset = 1
         }
     }
 
@@ -293,19 +295,31 @@ class DataFrame <: Frame {
 
     prop size: Int64 {
         get() {
-            Int64(payloadLen) - Int64(padLen)
+            if (padded) {
+                Int64(payloadLen) - Int64(padLen) - 1
+            } else {
+                Int64(payloadLen)
+            }
         }
     }
 
     prop data: Array<Byte> {
         get() {
-            payloadWrapper.data
+            payloadWrapper.data[dataOffset..(dataOffset + size)]
         }
     }
 
     public func writeTo(conn: BufferedWriter): Unit {
         writeHead(conn, Data, streamId, flags, payloadLen)
-        conn.write(data[..Int64(payloadLen)])
+        if (padded) {
+            conn.write(padLen)
+            conn.write(data)
+            if (padLen > 0) {
+                conn.write(Array<Byte>(Int64(padLen), repeat: 0u8))
+            }
+        } else {
+            conn.write(data)
+        }
         conn.flush()
     }
 
@@ -374,10 +388,11 @@ class HeadersFrame <: Frame {
             } else {
                 0
             }
-            if (payloadLen64 < 5) {
-                throw HttpConnectionException(ProtocolError, "Headers frame payload length '${payloadLen64}' is insufficient for priority data, expected at least 5.")
+            let minLen = start + 5 + Int64(padLen)
+            if (payloadLen64 < minLen) {
+                throw HttpConnectionException(ProtocolError, "Headers frame payload length '${payloadLen64}' is insufficient for priority data, expected at least ${minLen}.")
             }
-            this.streamDependency = readUInt32(payload[start..4])
+            this.streamDependency = readUInt32(payload[start..(start + 4)])
             if (!checkStreamId(id)) {
                 throw HttpConnectionException(ProtocolError, "Stream identifier '${id}' is invalid.")
             }
@@ -643,10 +658,16 @@ class PushFrame <: Frame {
                 throw HttpConnectionException(ProtocolError, "PushPromise frame padding contains non-zero bytes.")
             }
         }
-        if (payloadLen64 < 4) {
-            throw HttpConnectionException(ProtocolError, "PushPromise frame payload length '${payloadLen64}' is insufficient, expected at least 4.")
+        let idAt = if (padded) {
+            1
+        } else {
+            0
         }
-        promisedId = readUInt32(payload[0..4])
+        let minLen = idAt + 4 + Int64(padLen)
+        if (payloadLen64 < minLen) {
+            throw HttpConnectionException(ProtocolError, "PushPromise frame payload length '${payloadLen64}' is insufficient, expected at least ${minLen}.")
+        }
+        promisedId = readUInt32(payload[idAt..(idAt + 4)])
         if (!checkStreamId(promisedId)) {
             throw HttpConnectionException(ProtocolError, "Promised stream identifier '${promisedId}' is invalid.")
         }

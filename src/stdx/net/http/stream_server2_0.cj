@@ -914,35 +914,51 @@ class HttpEngineConn2 <: HttpEngineConn & InputStream {
     }
 
     public func read(buf: Array<UInt8>): Int64 {
+        if (buf.size == 0) {
+            return 0
+        }
         var frameIndex = 0
         var readLen = 0
         var frameOp: ?DataFrame = None
 
-        if (dataFrameRemained.isSome()) {
-            frameOp = dataFrameRemained
-            frameIndex = dataFrameIndex
-            dataFrameRemained = None
-        } else {
-            frameOp = dataBBQ.dequeue()
-            // update window
-            stream.server.windowUpdateOnDataConsumed(frameOp?.payloadLen ?? 0)
-        }
-
-        // dataBBQ has been closed && dataBBQ is empty
-        // will return 0, 1. finished receiving body, 2. connection closed with some error, 3. stream closed with some error
-        if (let Some(frame) <- frameOp) {
-            var singleReadLen = min(buf.size, frame.size - frameIndex)
-            frame.data.copyTo(buf, frameIndex, 0, singleReadLen)
-            frameIndex += singleReadLen
-            readLen += singleReadLen
-            if (frameIndex < frame.size) {
-                dataFrameRemained = frame
-                dataFrameIndex = frameIndex
+        while (true) {
+            if (dataFrameRemained.isSome()) {
+                frameOp = dataFrameRemained
+                frameIndex = dataFrameIndex
+                dataFrameRemained = None
             } else {
-                frame.recyclePayload(arrayPool)
+                frameOp = dataBBQ.dequeue()
+                // update window
+                stream.server.windowUpdateOnDataConsumed(frameOp?.payloadLen ?? 0)
+            }
+
+            // dataBBQ has been closed && dataBBQ is empty
+            // will return 0, 1. finished receiving body, 2. connection closed with some error, 3. stream closed with some error
+            match (frameOp) {
+                case Some(frame) =>
+                    if (frame.size - frameIndex == 0) {
+                        frame.recyclePayload(arrayPool)
+                        if (frame.streamEnd) {
+                            return 0
+                        }
+                        continue
+                    }
+                    var singleReadLen = min(buf.size, frame.size - frameIndex)
+                    frame.data.copyTo(buf, frameIndex, 0, singleReadLen)
+                    frameIndex += singleReadLen
+                    readLen += singleReadLen
+                    if (frameIndex < frame.size) {
+                        dataFrameRemained = frame
+                        dataFrameIndex = frameIndex
+                    } else {
+                        frame.recyclePayload(arrayPool)
+                    }
+                    return readLen
+                case None =>
+                    return 0
             }
         }
-        return readLen
+        return 0
     }
 
     /********************************************* write response *********************************************/

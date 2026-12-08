@@ -154,7 +154,13 @@ function(add_cangjie_macro_library_in_local target_name)
     if(CANGJIELIB_LINK_LIBS)
         if(CANGJIELIB_HOST_CLOSURE)
             list(APPEND COMPILE_CMD -L "${STDX_HOST_STDX_LIB_DIR}" ${CANGJIELIB_LINK_LIBS})
-            if(NOT CMAKE_HOST_WIN32 AND NOT CMAKE_HOST_APPLE)
+            if(CMAKE_HOST_APPLE)
+                # The public SDK launcher deliberately replaces DYLD_LIBRARY_PATH.
+                # Emit LC_RPATH directly at link time so ld64.lld embeds it with a valid
+                # ad-hoc signature instead of relying on post-link install_name_tool.
+                list(APPEND COMPILE_CMD --link-options
+                    "-rpath @loader_path/../../../lib/${STDX_HOST_CJ_LIB_DIR}")
+            elseif(NOT CMAKE_HOST_WIN32)
                 # The public SDK launcher deliberately replaces LD_LIBRARY_PATH.
                 # Encode only this producer's private dependency directory.
                 list(APPEND COMPILE_CMD --link-options
@@ -162,6 +168,9 @@ function(add_cangjie_macro_library_in_local target_name)
             endif()
         else()
             list(APPEND COMPILE_CMD -L "${_stdx_dylib_dir}" ${CANGJIELIB_LINK_LIBS})
+            if(CMAKE_HOST_APPLE)
+                list(APPEND COMPILE_CMD --link-options "-rpath @loader_path")
+            endif()
         endif()
     endif()
 
@@ -199,34 +208,17 @@ function(add_cangjie_macro_library_in_local target_name)
         "CANGJIE_STDX_CONTRACT_PKG_NAME=${full_package_name}"
         "CANGJIE_STDX_CONTRACT_META_DIR=${CMAKE_BINARY_DIR}/${CANGJIE_LIB_DIR}/${output_cj_lib_dir}")
 
-    # cjc --compile-macro links against stdx dylibs with @rpath install names but does not
-    # set LC_RPATH. On macOS, stage plugin.manager next to the macro and add @loader_path.
-    if(CMAKE_HOST_APPLE AND CANGJIELIB_LINK_LIBS)
-        if(CANGJIELIB_HOST_CLOSURE)
-            set(_plugin_manager_dylib "${STDX_HOST_STDX_LIB_DIR}/libstdx.plugin.manager${STDX_HOST_SHLIB_SUFFIX}")
-        else()
-            set(_plugin_manager_dylib "${_stdx_dylib_dir}/libstdx.plugin.manager${CMAKE_SHARED_LIBRARY_SUFFIX}")
-        endif()
-        set(_macro_loader_rpath "@loader_path")
-        if(CANGJIELIB_HOST_CLOSURE)
-            set(_macro_loader_rpath "@loader_path/../../../lib/${STDX_HOST_CJ_LIB_DIR}")
-        endif()
-        set(_macro_rpath_runner "${CMAKE_CURRENT_BINARY_DIR}/macro_rpath_${target_name}.cmake")
-        file(WRITE "${_macro_rpath_runner}" "
-cmake_minimum_required(VERSION 3.16.5)
-execute_process(
-    COMMAND install_name_tool -add_rpath ${_macro_loader_rpath} \"${output_full_name}\"
-    ERROR_QUIET)
-")
+    # On macOS non-HOST_CLOSURE builds, stage plugin.manager next to the macro so
+    # its link-time -rpath @loader_path resolves it without mutating Mach-O load commands.
+    if(CMAKE_HOST_APPLE AND CANGJIELIB_LINK_LIBS AND NOT CANGJIELIB_HOST_CLOSURE)
+        set(_plugin_manager_dylib "${_stdx_dylib_dir}/libstdx.plugin.manager${CMAKE_SHARED_LIBRARY_SUFFIX}")
         add_custom_command(
             OUTPUT ${output_full_name} ${output_cjo_full_name}
             COMMAND ${CMAKE_COMMAND} -E make_directory ${output_dir}
             COMMAND ${CMAKE_COMMAND} -E env ${_macro_compile_env}
                     ${COMPILE_CMD}
             COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_plugin_manager_dylib}" "${output_dir}/"
-            COMMAND ${CMAKE_COMMAND} -P ${_macro_rpath_runner}
             DEPENDS ${resolved_depends} ${source_files} ${CANGJIELIB_SOURCE_DIR}
-                ${_macro_rpath_runner}
             COMMENT "Generating ${target_name}"
             VERBATIM)
     else()

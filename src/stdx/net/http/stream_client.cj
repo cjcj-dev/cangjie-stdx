@@ -1037,30 +1037,39 @@ class Http2ClientEngineConn <: StreamingSocket {
         if (remaining.remainLength > 0) {
             return remaining.read(buf)
         }
-        let frame = inputQueue.dequeue()
-        match (frame) {
-            case Some(v) => match (v) {
-                case f: DataFrame =>
-                    // the data left the buffering queue, re-credit the flow control
-                    // windows so the peer can keep sending on this connection
-                    stream.onDataConsumed(f.payloadLen)
-                    // not enough
-                    return if (f.data.size <= buf.size) {
-                    f.data.copyTo(buf, 0, 0, f.data.size)
-                    f.data.size
-                } else {
-                    f.data.copyTo(buf, 0, 0, buf.size)
-                    remaining.write(f.data[buf.size..])
-                    buf.size
+        while (true) {
+            let frame = inputQueue.dequeue()
+            match (frame) {
+                case Some(v) => match (v) {
+                    case f: DataFrame =>
+                        // the data left the buffering queue, re-credit the flow control
+                        // windows so the peer can keep sending on this connection
+                        stream.onDataConsumed(f.payloadLen)
+                        if (f.size == 0) {
+                            if (!f.streamEnd) {
+                                continue
+                            }
+                            return 0
+                        }
+                        // not enough
+                        return if (f.data.size <= buf.size) {
+                            f.data.copyTo(buf, 0, 0, f.data.size)
+                            f.data.size
+                        } else {
+                            f.data.copyTo(buf, 0, 0, buf.size)
+                            remaining.write(f.data[buf.size..])
+                            buf.size
+                        }
+                    case _ =>
+                        quit.store(true)
+                        throw HttpStreamException(ProtocolError, "WebSocket received unexpected frame: '${frame}'.")
                 }
-                case _ =>
+                case None =>
                     quit.store(true)
-                    throw HttpStreamException(ProtocolError, "WebSocket received unexpected frame: '${frame}'.")
+                    throw HttpException("Failed to fetch data: connection is closed.")
             }
-            case None =>
-                quit.store(true)
-                throw HttpException("Failed to fetch data: connection is closed.")
         }
+        return 0
     }
 
     /* write raw bytes, normally used in upgraded protocol, e.g. websocket. */

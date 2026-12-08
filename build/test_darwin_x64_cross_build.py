@@ -231,6 +231,11 @@ esac
                 if not skip_plugin:
                     host_chir = self.rule(graph, f"host-closure/lib/{HOST}/libstdx.chir.dylib")
                     self.assertIn(f"{published}/stdx/{IMAGE}", host_chir.splitlines()[0])
+                    host_plugin = self.rule(graph, f"{modules}/stdx/lib-macro_stdx.plugin.dylib")
+                    self.assertIn("--link-options", host_plugin)
+                    self.assertIn(f"-rpath @loader_path/../../../lib/{HOST}", host_plugin)
+                    self.assertNotIn("install_name_tool", host_plugin)
+                    self.assertNotIn("macro_rpath_", host_plugin)
 
     def test_other_cross_targets_keep_host_macro_private(self):
         for platform in ("ios", "ohos", "windows"):
