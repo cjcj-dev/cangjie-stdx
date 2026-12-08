@@ -12,7 +12,8 @@ if(NOT DEFINED ENV{CANGJIE_HOME} OR "$ENV{CANGJIE_HOME}" STREQUAL "")
     message(FATAL_ERROR "CANGJIE_HOME is not set. Source the compiler envsetup.sh first.")
 endif()
 
-set(CANGJIE_FLATBUFFERS_DIR "$ENV{CANGJIE_HOME}/third_party/flatbuffers")
+string(REPLACE "\\" "/" _cangjie_home_cmake "$ENV{CANGJIE_HOME}")
+set(CANGJIE_FLATBUFFERS_DIR "${_cangjie_home_cmake}/third_party/flatbuffers")
 # Shipped flatc is named for the compiler target (flatc.exe on Windows).
 # This file runs flatc on the host. Use the host suffix, not CMAKE_EXECUTABLE_SUFFIX
 # (that follows the stdx target and is wrong when cross-compiling).
@@ -25,9 +26,10 @@ set(CANGJIE_FLATBUFFERS_INCLUDE_DIR "${CANGJIE_FLATBUFFERS_DIR}/include")
 set(CANGJIE_FLATBUFFERS_CANGJIE_DIR "${CANGJIE_FLATBUFFERS_DIR}/cangjie")
 # Keep the public explicit schema input; the canonical default is the installed SDK.
 if(CANGJIE_SCHEMA_DIR)
-    set(CANGJIE_CHIR_FORMAT_FBS "${CANGJIE_SCHEMA_DIR}/StdxChirFormat.fbs")
+    string(REPLACE "\\" "/" _cangjie_schema_dir_cmake "${CANGJIE_SCHEMA_DIR}")
+    set(CANGJIE_CHIR_FORMAT_FBS "${_cangjie_schema_dir_cmake}/StdxChirFormat.fbs")
 else()
-    set(CANGJIE_CHIR_FORMAT_FBS "$ENV{CANGJIE_HOME}/schema/StdxChirFormat.fbs")
+    set(CANGJIE_CHIR_FORMAT_FBS "${_cangjie_home_cmake}/schema/StdxChirFormat.fbs")
 endif()
 
 if(NOT EXISTS "${CANGJIE_FLATBUFFERS_FLATC}")
