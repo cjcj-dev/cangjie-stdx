@@ -307,13 +307,6 @@ class HttpServer2 <: ProtocolService {
                         httpLogDebug(logger, "[HttpServer2#readFrames] Data frame received.")
                     }
                     processDataFlow(frame.payloadLen)
-
-                    if (stream.dataBBQ.isClosed()) {
-                        if (logger.enabled(LogLevel.DEBUG)) {
-                            httpLogDebug(logger, "[HttpServer2#readFrames] Data queue has been closed.")
-                        }
-                        windowUpdateOnDataConsumed(frame.payloadLen)
-                    }
                 }
                 preProcessStreamFrame(frame, stream)
         }
@@ -417,21 +410,22 @@ class HttpServer2 <: ProtocolService {
      */
     private func processDataFlow(len: UInt32): Unit {
         // Local window should decrease when receiving data frame, increase when sending windowUpdate frame,
-        if (localWindow.load() < len) {
+        let currentWindow = localWindow.load()
+        if (currentWindow < len) {
             throw HttpConnectionException(FlowControlError,
-                "DATA frame payload length '${len}' exceeds local window '${localWindow.load()}' on connection level.")
+                "DATA frame payload length '${len}' exceeds local window '${currentWindow}' on connection level.")
         }
         localWindow.fetchSub(len)
     }
 
     func windowUpdateOnDataConsumed(len: UInt32): Unit {
-        if (len <= 0) {
+        if (len == 0) {
             return
         }
 
         // Release local window when Data-Frame has been consumed.
         // Send Window-Update to peer.
-        sendWindowUpdate()
+        sendWindowUpdate(len)
     }
 
     /**
@@ -622,7 +616,7 @@ class HttpServer2 <: ProtocolService {
      * @throws HttpConnectionException, if some h2 connection error occurs
      * @throws HpackException, if decode fields failed
      */
-    private func preProcessStreamFrame(frame: Frame, stream: Stream): Unit {
+    func preProcessStreamFrame(frame: Frame, stream: Stream): Unit {
         try {
             stream.preProcess(frame)
         } catch (se: HttpStreamException) {
@@ -1119,16 +1113,16 @@ class HttpServer2 <: ProtocolService {
         }
     }
 
-    func sendWindowUpdate(): Unit {
-        let remain = localWindow.load()
-        if (remain > DEFAULT_WINDOW_SIZE / 2) {
+    func sendWindowUpdate(increment: UInt32): Unit {
+        if (increment == 0) {
             return
         }
-        let initial = localSettings[SettingsInitialWindowSize.code]
-        if (!localWindow.compareAndSwap(remain, initial)) {
-            return
-        }
-        let frame = WindowUpdateFrame(0, initial - remain)
+        // RFC 9113 Section 6.9: the connection receive window is independent of
+        // SETTINGS_INITIAL_WINDOW_SIZE (which applies only to streams). Re-credit
+        // the exact consumed/rejected byte count so any legal initialWindowSize works
+        // without underflow, zero-increment errors, or crediting unconsumed frames.
+        localWindow.fetchAdd(increment)
+        let frame = WindowUpdateFrame(0, increment)
         if (!responseQueue.send(frame, CONTROL_PRIORITY) && logger.enabled(LogLevel.DEBUG)) {
             httpLogDebug(logger, "[HttpServer2#sendWindowUpdate] connection closed, send WINDOW_UPDATE frame failed")
         }

@@ -497,4 +497,172 @@ class Http2ClientRfc9113Test {
         engine.close()
         sock.close()
     }
+
+    @TestCase
+    func serverConnectionWindowUpdateHandlesSmallInitialWindowAndExactCredit(): Unit {
+        let sock = MockH2Socket()
+        let srv = HttpServer2(sock)
+        // Legal non-default SETTINGS_INITIAL_WINDOW_SIZE <= DEFAULT_WINDOW_SIZE / 2 (32767).
+        srv.localSettings.add(SettingsInitialWindowSize.code, 16384u32)
+
+        // Witness 1: two 16384-byte DATA frames reduce connection window 65535 -> 32767.
+        // Consuming one 16384-byte frame must credit 16384 (32767 -> 49151) without UInt32 underflow.
+        srv.localWindow.fetchSub(16384u32)
+        srv.localWindow.fetchSub(16384u32)
+        @Assert(srv.localWindow.load(), 32767u32)
+
+        srv.windowUpdateOnDataConsumed(16384u32)
+        @Assert(srv.localWindow.load(), 49151u32)
+        match (srv.responseQueue.receive()) {
+            case Some(wu: WindowUpdateFrame) =>
+                @Assert(wu.streamId, 0u32)
+                @Assert(wu.increment, 16384u32)
+            case _ => @Fail("Expected connection WindowUpdateFrame(16384) after consuming 16384 bytes")
+        }
+
+        // Witness 2: remain == initial == 16384 must credit consumed bytes rather than building increment 0.
+        srv.localWindow.store(16384u32)
+        srv.windowUpdateOnDataConsumed(16384u32)
+        @Assert(srv.localWindow.load(), 32768u32)
+        match (srv.responseQueue.receive()) {
+            case Some(wu: WindowUpdateFrame) =>
+                @Assert(wu.streamId, 0u32)
+                @Assert(wu.increment, 16384u32)
+            case _ => @Fail("Expected connection WindowUpdateFrame(16384) when remain == initialWindowSize")
+        }
+
+        // Witness 3: consuming 100 bytes while another stream holds 40000 unconsumed bytes
+        // must credit only the 100 consumed bytes, not restore the whole 65535 window.
+        srv.localSettings.add(SettingsInitialWindowSize.code, DEFAULT_WINDOW_SIZE)
+        srv.localWindow.store(DEFAULT_WINDOW_SIZE - 40000u32)
+        srv.windowUpdateOnDataConsumed(100u32)
+        @Assert(srv.localWindow.load(), DEFAULT_WINDOW_SIZE - 39900u32)
+        match (srv.responseQueue.receive()) {
+            case Some(wu: WindowUpdateFrame) =>
+                @Assert(wu.streamId, 0u32)
+                @Assert(wu.increment, 100u32)
+            case _ => @Fail("Expected exact WindowUpdateFrame(100) without crediting unconsumed data")
+        }
+
+        sock.close()
+    }
+
+    @TestCase
+    func serverStreamDataEndShortContentLengthCreditsConnectionWindowExactlyOnce(): Unit {
+        let httpServer = ServerBuilder().addr("127.0.0.1").port(0).build()
+        httpServer.logger.level = LogLevel.OFF
+
+        // Subcase A: dataBBQ open when END_STREAM DATA is shorter than content-length.
+        // Frame is enqueued, dataEnd() throws ProtocolError -> preProcessStreamFrame must NOT double-credit or recycle!
+        let sockOpen = MockH2Socket()
+        let srvOpen = HttpServer2(sockOpen)
+        srvOpen.server = httpServer
+        srvOpen.localSettings.add(SettingsInitialWindowSize.code, 16384u32)
+        let sOpen = Stream(srvOpen, 1u32)
+        sOpen.status = Open
+        sOpen.reqContentLength = 100
+
+        let payloadA: Array<Byte> = [b'h', b'e', b'l', b'l', b'o']
+        let dfA = DataFrame(1u32, STREAM_END, ArrayWrapper(payloadA), payloadA.size)
+        srvOpen.localWindow.fetchSub(dfA.payloadLen)
+        srvOpen.preProcessStreamFrame(dfA, sOpen)
+
+        // stream.close() triggered by dataEnd() ProtocolError drains dataBBQ and credits once.
+        // Calling cleanDataQueue() again later must NOT double-credit (remains DEFAULT_WINDOW_SIZE, not +5).
+        @Assert(srvOpen.localWindow.load(), DEFAULT_WINDOW_SIZE)
+        sOpen.cleanDataQueue()
+        @Assert(srvOpen.localWindow.load(), DEFAULT_WINDOW_SIZE)
+        sockOpen.close()
+
+        // Subcase B: dataBBQ already closed when END_STREAM DATA is shorter than content-length.
+        // !enqueue and dataEnd() throw must credit connection window EXACTLY ONCE (not twice!).
+        let sockClosed = MockH2Socket()
+        let srvClosed = HttpServer2(sockClosed)
+        srvClosed.server = httpServer
+        srvClosed.localSettings.add(SettingsInitialWindowSize.code, 16384u32)
+        let sClosed = Stream(srvClosed, 3u32)
+        sClosed.status = Open
+        sClosed.reqContentLength = 100
+        sClosed.dataBBQ.close()
+
+        let payloadB: Array<Byte> = [b'w', b'o', b'r', b'l', b'd', b'!']
+        let dfB = DataFrame(3u32, STREAM_END, ArrayWrapper(payloadB), payloadB.size)
+        srvClosed.localWindow.fetchSub(dfB.payloadLen)
+        srvClosed.preProcessStreamFrame(dfB, sClosed)
+
+        @Assert(srvClosed.localWindow.load(), DEFAULT_WINDOW_SIZE)
+        sockClosed.close()
+
+        // Subcase C: pre-enqueue stream FlowControlError must credit connection window exactly once.
+        let sockFc = MockH2Socket()
+        let srvFc = HttpServer2(sockFc)
+        srvFc.server = httpServer
+        srvFc.localSettings.add(SettingsInitialWindowSize.code, 4u32)
+        let sFc = Stream(srvFc, 5u32)
+        sFc.status = Open
+
+        let payloadC: Array<Byte> = [b'1', b'2', b'3', b'4', b'5', b'6']
+        let dfC = DataFrame(5u32, 0u8, ArrayWrapper(payloadC), payloadC.size)
+        srvFc.localWindow.fetchSub(dfC.payloadLen)
+        srvFc.preProcessStreamFrame(dfC, sFc)
+
+        @Assert(srvFc.localWindow.load(), DEFAULT_WINDOW_SIZE)
+        sockFc.close()
+    }
+
+    @TestCase
+    func serverStreamResetAndRstDrainUnreadDataAndCreditConnectionWindow(): Unit {
+        let httpServer = ServerBuilder().addr("127.0.0.1").port(0).build()
+        httpServer.logger.level = LogLevel.OFF
+
+        // Subcase A: stream has unread DATA buffered in dataBBQ, then is reset/reused for another connection.
+        // Stream.reset() must drain & credit the previous owner connection BEFORE reassigning _server or clearing dataBBQ.
+        let sock1 = MockH2Socket()
+        let srv1 = HttpServer2(sock1)
+        srv1.server = httpServer
+        srv1.localSettings.add(SettingsInitialWindowSize.code, 16384u32)
+        let sock2 = MockH2Socket()
+        let srv2 = HttpServer2(sock2)
+        srv2.server = httpServer
+        srv2.localSettings.add(SettingsInitialWindowSize.code, 16384u32)
+
+        let st = Stream(srv1, 1u32)
+        st.status = Open
+        let chunk1 = Array<Byte>(1024, repeat: b'x')
+        let df1 = DataFrame(1u32, 0u8, ArrayWrapper(chunk1), chunk1.size)
+        srv1.localWindow.fetchSub(df1.payloadLen)
+        srv1.preProcessStreamFrame(df1, st)
+        @Assert(srv1.localWindow.load(), DEFAULT_WINDOW_SIZE - 1024u32)
+
+        // Reuse stream on srv2 without handler having read chunk1.
+        st.reset(srv2, 3u32)
+        @Assert(srv1.localWindow.load(), DEFAULT_WINDOW_SIZE)
+        @Assert(srv2.localWindow.load(), DEFAULT_WINDOW_SIZE)
+        // responseQueue holds stream-level WU(1, 1024) from onDataRead plus connection-level WU(0, 1024) from reset().
+        var foundConnWu = false
+        for (_ in 0..2) {
+            if (let Some(wu: WindowUpdateFrame) <- srv1.responseQueue.receive()) {
+                if (wu.streamId == 0u32 && wu.increment == 1024u32) {
+                    foundConnWu = true
+                }
+            }
+        }
+        @Assert(foundConnWu)
+
+        // Subcase B: client sends RST_STREAM while unread DATA is queued in dataBBQ.
+        // onRSTRead must immediately drain & credit connection window without waiting for reuse.
+        let st2 = Stream(srv2, 5u32)
+        st2.status = Open
+        let chunk2 = Array<Byte>(2048, repeat: b'y')
+        let df2 = DataFrame(5u32, 0u8, ArrayWrapper(chunk2), chunk2.size)
+        srv2.localWindow.fetchSub(df2.payloadLen)
+        srv2.preProcessStreamFrame(df2, st2)
+        @Assert(srv2.localWindow.load(), DEFAULT_WINDOW_SIZE - 2048u32)
+
+        srv2.preProcessStreamFrame(RstStreamFrame(5u32, Cancel.code), st2)
+        @Assert(srv2.localWindow.load(), DEFAULT_WINDOW_SIZE)
+
+        sock1.close()
+        sock2.close()
+    }
 }
