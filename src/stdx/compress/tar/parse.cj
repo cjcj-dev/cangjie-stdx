@@ -44,12 +44,28 @@ private class GnuBase256 {
         return value
     }
 
+    @OverflowWrapping
     static func parseNegative(buffer: Array<UInt8>): Int64 {
-        var value: Int64 = 0
-        for (b in buffer) {
-            value = (value << BYTE_SIZE) | Int64(b)
+        if (buffer.size == 0) {
+            return 0
         }
-        return value - (1 << buffer.size * BYTE_SIZE)
+        let extra = buffer.size - 8
+        if (extra > 0) {
+            for (i in 0..extra) {
+                if (buffer[i] != NEGATIVE_PREFIX) {
+                    throw TarException("Negative GNU base-256 value overflows Int64.")
+                }
+            }
+        }
+        var value: Int64 = -1
+        let start = if (extra > 0) { extra } else { 0 }
+        for (i in start..buffer.size) {
+            value = (value << BYTE_SIZE) | Int64(buffer[i])
+        }
+        if (value >= 0) {
+            throw TarException("Negative GNU base-256 value overflows Int64.")
+        }
+        return value
     }
 }
 

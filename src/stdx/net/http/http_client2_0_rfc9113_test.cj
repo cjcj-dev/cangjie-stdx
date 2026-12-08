@@ -14,6 +14,7 @@ import std.sync.{AtomicBool, AtomicInt64, Condition, Mutex}
 import std.time.MonoTime
 import std.unittest.*
 import std.unittest.testmacro.*
+import stdx.encoding.url.URL
 import stdx.log.LogLevel
 
 private class MockH2Socket <: StreamingSocket {
@@ -939,5 +940,27 @@ class Http2ClientRfc9113Test {
 
         sockA.close()
         sockB.close()
+    }
+
+    @TestCase
+    func cookieJarCanonicalizesEncodedDotSegmentsInPath(): Unit {
+        let jar = CookieJar.createDefaultCookieJar(ArrayList<String>(["com"]), true)
+        let storeUrl = URL.parse("http://example.com/foo/")
+        let cookies = ArrayList<Cookie>([Cookie("sid", "secret", path: "/foo/")])
+        jar.storeCookies(storeUrl, cookies)
+
+        // Encoded dot-segments resolve to /bar on the server; cookie for /foo/ must NOT match.
+        let traversalUrl = URL.parse("http://example.com/foo/%2e%2e/bar")
+        let leaked = jar.getCookies(traversalUrl)
+        @Assert(leaked.isEmpty())
+
+        // Positive control: genuine child under /foo/ still receives the cookie.
+        let normalUrl = URL.parse("http://example.com/foo/baz")
+        let matched = jar.getCookies(normalUrl)
+        @Assert(matched.size, 1)
+        @Assert(matched[0].cookieName, "sid")
+
+        // Default-path computation also canonicalizes encoded dot-segments.
+        @Assert(computeDefaultPath(URL.parse("http://example.com/foo/%2e%2e/bar/baz")), "/bar")
     }
 }

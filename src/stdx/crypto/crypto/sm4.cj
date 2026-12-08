@@ -321,52 +321,61 @@ public class SM4 <: BlockCipher {
                 }
                 var inLen = input.read(readbuff)
                 if (optMode == OperationMode.GCM) {
-                    var tag = Array<Byte>(tagSize, repeat: 0)
-                    var readbuffNext = Array<Byte>(SM4_BUFFER_SIZE, repeat: 0)
-                    var inLenNext = input.read(readbuffNext)
                     let decryptedData = ArrayList<Byte>()
-                    do {
-                        if (inLenNext >= tagSize) {
-                            var inBlockDe: CPointerHandle<Byte> = acquireArrayRawData(readbuff)
-                            outlenPtr.value.write(0)
-                            try {
-                                if (decryptUpdate(ctx, outBlock.pointer, outlenPtr.value, inBlockDe.pointer, inLen) != 1) {
-                                    throw CryptoException("Decryption update failed.")
-                                }
-                            } finally {
-                                releaseArrayRawData(inBlockDe)
-                            }
-                            if (outlenPtr.value.read() > 0) {
-                                decryptedData.add(all: writebuff[..Int64(outlenPtr.value.read())])
-                            }
-                        } else {
-                            var readbuffTemp = Array<Byte>()
-                            readbuffNext = readbuff[(inLen - (tagSize - inLenNext))..inLen].concat(
-                                readbuffNext[..inLenNext])
-                            readbuffTemp = readbuff[..(inLen - (tagSize - inLenNext))]
-                            if (readbuffTemp.size != 0) {
-                                outlenPtr.value.write(0)
-                                var inBlockTemp: CPointerHandle<Byte> = acquireArrayRawData(readbuffTemp)
-                                try {
-                                    if (decryptUpdate(ctx, outBlock.pointer, outlenPtr.value, inBlockTemp.pointer,
-                                        readbuffTemp.size) != 1) {
-                                        throw CryptoException("Decryption update failed.")
-                                    }
-                                } finally {
-                                    releaseArrayRawData(inBlockTemp)
-                                }
-                                if (outlenPtr.value.read() > 0) {
-                                    decryptedData.add(all: writebuff[..Int64(outlenPtr.value.read())])
-                                }
-                            }
-                            tag = readbuffNext.clone()
-                            break
+                    let tail = Array<Byte>(tagSize, repeat: 0)
+                    var tailLen: Int64 = 0
+
+                    func feedCiphertext(src: Array<Byte>, len: Int64): Unit {
+                        if (len <= 0) {
+                            return
                         }
-                        readbuff = readbuffNext.clone()
-                        inLen = inLenNext
-                        inLenNext = input.read(readbuffNext)
-                    } while (inLenNext >= 0)
-                    var tagM: CPointerHandle<Byte> = acquireArrayRawData(tag)
+                        outlenPtr.value.write(0)
+                        var h: CPointerHandle<Byte> = acquireArrayRawData(src)
+                        try {
+                            if (decryptUpdate(ctx, outBlock.pointer, outlenPtr.value, h.pointer, len) != 1) {
+                                throw CryptoException("Decryption update failed.")
+                            }
+                        } finally {
+                            releaseArrayRawData(h)
+                        }
+                        let produced = Int64(outlenPtr.value.read())
+                        if (produced > 0) {
+                            decryptedData.add(all: writebuff[..produced])
+                        }
+                    }
+
+                    while (inLen > 0) {
+                        let total = tailLen + inLen
+                        if (total <= tagSize) {
+                            readbuff.copyTo(tail, 0, tailLen, inLen)
+                            tailLen = total
+                        } else {
+                            let toProcess = total - tagSize
+                            if (toProcess <= tailLen) {
+                                feedCiphertext(tail, toProcess)
+                                let keep = tailLen - toProcess
+                                if (keep > 0) {
+                                    tail.copyTo(tail, toProcess, 0, keep)
+                                }
+                                readbuff.copyTo(tail, 0, keep, inLen)
+                            } else {
+                                if (tailLen > 0) {
+                                    feedCiphertext(tail, tailLen)
+                                }
+                                let fromRead = toProcess - tailLen
+                                if (fromRead > 0) {
+                                    feedCiphertext(readbuff, fromRead)
+                                }
+                                readbuff.copyTo(tail, fromRead, 0, tagSize)
+                            }
+                            tailLen = tagSize
+                        }
+                        inLen = input.read(readbuff)
+                    }
+                    if (tailLen < tagSize) {
+                        throw CryptoException("GCM authentication failed: ciphertext shorter than tag size.")
+                    }
+                    var tagM: CPointerHandle<Byte> = acquireArrayRawData(tail)
                     try {
                         // 17 = EVP_CTRL_AEAD_SET_TAG (OpenSSL evp.h)
                         if (cipherCtx(ctx, 17, Int32(tagSize), tagM.pointer) != 1) {

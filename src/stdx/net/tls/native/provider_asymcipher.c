@@ -259,8 +259,9 @@ static void KeylessAcFreectx(void* v)
     if (c->keyData) {
         KeylessKeyFreeExtern(c->keyData);
     }
-    DYN_OPENSSL_secure_free(c, &c->dynMsg);
-    KeylessCheckDynMsg(&c->dynMsg, "[keyless] asym freectx");
+    DynMsg dynMsg = c->dynMsg;
+    DYN_OPENSSL_secure_free(c, &dynMsg);
+    KeylessCheckDynMsg(&dynMsg, "[keyless] asym freectx");
 }
 
 /**

@@ -412,6 +412,8 @@ class CookieJarImpl <: CookieJar {
         var path = url.path
         if (path.isEmpty() || path[0] != b'/') {
             path = SLASH
+        } else {
+            path = canonicalPath(path)
         }
         let hostDomainList = host.split(".")
         var domainKey = ""
@@ -664,10 +666,11 @@ class CookieJarImpl <: CookieJar {
  * RFC 6265 5.1.4.
  */
 func computeDefaultPath(url: URL): String {
-    let path = url.path
-    if (path.isEmpty() || path[0] != b'/') {
+    let rawPath = url.path
+    if (rawPath.isEmpty() || rawPath[0] != b'/') {
         return SLASH
     }
+    let path = canonicalPath(rawPath)
     let lastIndexOfSlash = path.lastIndexOf(SLASH) ?? 0
     if (lastIndexOfSlash == 0) {
         return SLASH

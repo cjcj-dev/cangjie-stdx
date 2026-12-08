@@ -71,15 +71,23 @@ public class TarReader<T> <: Iterable<TarEntry> where T <: InputStream {
                     paxData.add(all: readPaxData(header.size))
                 case TarEntryType.GnuLongName =>
                     validateGnuLongPathSize(header.size, header.entryType)
-                    gnuLongName = String.fromUtf8(readDataBlock(header.size))
+                    gnuLongName = String.fromUtf8(readDataBlock(header.size)).trimZero()
                 case TarEntryType.GnuLongLink =>
                     validateGnuLongPathSize(header.size, header.entryType)
-                    gnuLongLink = String.fromUtf8(readDataBlock(header.size))
+                    gnuLongLink = String.fromUtf8(readDataBlock(header.size)).trimZero()
                 case TarEntryType.GnuSparse |
                      TarEntryType.GnuDumpDir |
                      TarEntryType.GnuMultiVolume |
                      TarEntryType.GnuName |
-                     TarEntryType.GnuVolumeHeader => () // Not support.
+                     TarEntryType.GnuVolumeHeader =>
+                    // Discard per-entry metadata targeting this skipped entry so the next real entry cannot inherit it.
+                    gnuLongName = None
+                    gnuLongLink = None
+                    paxData.clear()
+                    // Skip unsupported GNU special payload and block padding so the next header stays aligned.
+                    if (header.size > 0) {
+                        TarDataInputStream(stream, header.size).discardRemaining()
+                    }
                 case _ => break
             }
         } while (true)

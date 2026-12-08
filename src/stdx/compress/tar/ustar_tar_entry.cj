@@ -34,19 +34,26 @@ public class UstarTarEntry <: PosixTarEntry {
         var findFeasibleSeparator = false
         var name = ""
         var prefix = ""
-        for (i in 0.._header.name.size) {
+        let maxPrefix = if (FieldLocation.PREFIX.length < _header.name.size) {
+            FieldLocation.PREFIX.length
+        } else {
+            _header.name.size - 1
+        }
+        // POSIX USTAR stores leading directory in PREFIX (<= 155 bytes) and trailing path in NAME (<= 100 bytes).
+        for (i in maxPrefix..=1 : -1) {
             if (_header.name[i] != b'/') {
                 continue
             }
-            if (i < FieldLocation.NAME.length && _header.name.size - i - 1 < FieldLocation.PREFIX.length) {
-                name = _header.name[0..i]
-                prefix = _header.name[i + 1..name.size]
+            let nameLen = _header.name.size - i - 1
+            if (nameLen > 0 && nameLen <= FieldLocation.NAME.length) {
+                prefix = _header.name[0..i]
+                name = _header.name[i + 1.._header.name.size]
                 findFeasibleSeparator = true
                 break
             }
         }
         if (!findFeasibleSeparator) {
-            throw TarException("Cannot split name '${name}' into name and prefix within USTAR limits.")
+            throw TarException("Cannot split name '${_header.name}' into name and prefix within USTAR limits.")
         }
         name.encodeTo(buffer[FieldLocation.NAME])
         prefix.encodeTo(buffer[FieldLocation.PREFIX])

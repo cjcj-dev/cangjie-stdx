@@ -162,13 +162,38 @@ public class Tar {
                     HardLink.create(entryPath, to: hardLinkTarget)
                 case _ => continue
             }
-            if (entry.entryType != TarEntryType.Symlink) {
+            if (entry.entryType != TarEntryType.Symlink && !isSymbolicLinkEntry(entryPath)) {
                 Native.setFileAttributes(entryPath, entry)
             }
         }
     }
 
+    private static func isSymbolicLinkEntry(path: Path): Bool {
+        try {
+            return FileInfo(path).isSymbolicLink()
+        } catch (_: Exception) {
+            return false
+        }
+    }
+
+    static func isWindowsDrivePrefix(path: String): Bool {
+        return path.size >= 2 && path[0].isAsciiLetter() && path[1] == b':'
+    }
+
+    @When[os == "Windows"]
+    private static func hasDisallowedDrivePrefix(path: String): Bool {
+        return isWindowsDrivePrefix(path)
+    }
+
+    @When[os != "Windows"]
+    private static func hasDisallowedDrivePrefix(_: String): Bool {
+        return false
+    }
+
     private static func checkSymbolicLinkTarget(linkName: String, linkPath: Path, destDir: Path) {
+        if (hasDisallowedDrivePrefix(linkName)) {
+            throw TarException("Symbolic link target points outside destination directory.")
+        }
         var linkTarget = Path(linkName)
         if (linkTarget.isRelative()) {
             let linkParent = linkPath.parent
@@ -182,6 +207,9 @@ public class Tar {
     }
 
     private static func checkHardLinkTarget(linkName: String, destDir: Path): Path {
+        if (hasDisallowedDrivePrefix(linkName)) {
+            throw TarException("Hard link target points outside destination directory.")
+        }
         var linkTarget = Path(linkName)
         if (linkTarget.isRelative()) {
             linkTarget = destDir.join(linkTarget).normalize()
@@ -190,6 +218,22 @@ public class Tar {
         }
         if (!isPathWithinDirectory(linkTarget, destDir)) {
             throw TarException("Hard link target points outside destination directory.")
+        }
+        ensureRegularFileParentWithinDirectory(linkTarget.parent, destDir, linkName)
+        if (isSymbolicLinkEntry(linkTarget)) {
+            let resolvedTarget = try {
+                canonicalize(linkTarget)
+            } catch (_: Exception) {
+                throw TarException("Hard link target resolves outside destination directory.")
+            }
+            if (!isPathWithinDirectory(resolvedTarget, destDir)) {
+                throw TarException("Hard link target resolves outside destination directory.")
+            }
+        } else if (exists(linkTarget)) {
+            let resolvedTarget = canonicalize(linkTarget)
+            if (!isPathWithinDirectory(resolvedTarget, destDir)) {
+                throw TarException("Hard link target resolves outside destination directory.")
+            }
         }
         return linkTarget
     }
