@@ -10,7 +10,7 @@ package stdx.net.http
 
 import std.collection.ArrayList
 import std.net.{IPSocketAddress, SocketAddress, StreamingSocket}
-import std.sync.{Condition, Mutex}
+import std.sync.{AtomicBool, AtomicInt64, Condition, Mutex}
 import std.time.MonoTime
 import std.unittest.*
 import std.unittest.testmacro.*
@@ -664,5 +664,280 @@ class Http2ClientRfc9113Test {
 
         sock1.close()
         sock2.close()
+    }
+
+    private static func initTestServer(srv: HttpServer2, httpServer: Server): Unit {
+        srv.server = httpServer
+        srv.localSettings.add(SettingsInitialWindowSize.code, DEFAULT_WINDOW_SIZE)
+        srv.remoteSettings.add(SettingsMaxFrameSize.code, 16384u32)
+    }
+
+    private static func attachTestEngine(st: Stream, srv: HttpServer2): HttpEngineConn2 {
+        let engine = HttpEngineConn2(st)
+        engine.readTimeout = srv.readTimeout
+        engine.writeTimeout = srv.writeTimeout
+        engine.readHeaderTimeout = srv.readHeaderTimeout
+        engine.maxRequestHeaderSize = srv.maxRequestHeaderSize
+        engine.maxRequestBodySize = srv.maxRequestBodySize
+        engine.request = st.ctx.request
+        st.engineConn = engine
+        st.ctx.httpConn = engine
+        return engine
+    }
+
+    private static func findResponseStatus(srv: HttpServer2, streamId: UInt32): String {
+        for (_ in 0..16) {
+            let f = srv.responseQueue.receive() ?? break
+            match (f) {
+                case ff: FieldsFrame where ff.streamId == streamId =>
+                    for ((k, v) in ff.fields) {
+                        if (k == ":status") {
+                            return v
+                        }
+                    }
+                case _ => ()
+            }
+        }
+        return ""
+    }
+
+    @TestCase
+    func serverRejectsDeclaredContentLengthExceedingMaxRequestBodySize(): Unit {
+        let handlerCalled = AtomicBool(false)
+        let httpServer = ServerBuilder().addr("127.0.0.1").port(0).maxRequestBodySize(100).build()
+        httpServer.logger.level = LogLevel.OFF
+        httpServer.distributor.register("/upload", { ctx =>
+            handlerCalled.store(true)
+            ctx.responseBuilder.status(200).body("ok")
+        })
+
+        let sock = MockH2Socket()
+        let srv = HttpServer2(sock)
+        initTestServer(srv, httpServer)
+        let st = Stream(srv, 1u32)
+        st.status = Open
+
+        let fields = FieldsList([
+            (":method", "POST"),
+            (":scheme", "https"),
+            (":authority", "example.com"),
+            (":path", "/upload"),
+            ("content-length", "101")
+        ])
+        let _ = attachTestEngine(st, srv)
+        st.requestFields = fields
+
+        // Also buffer an early DATA frame to verify 413 rejection drains & credits connection window.
+        let early = Array<Byte>(40, repeat: b'a')
+        let df = DataFrame(1u32, 0u8, ArrayWrapper(early), early.size)
+        srv.localWindow.fetchSub(df.payloadLen)
+        srv.preProcessStreamFrame(df, st)
+        @Assert(srv.localWindow.load(), DEFAULT_WINDOW_SIZE - 40u32)
+
+        st.handle()
+
+        @Assert(!handlerCalled.load())
+        @Assert(findResponseStatus(srv, 1u32), "413")
+        @Assert(srv.localWindow.load(), DEFAULT_WINDOW_SIZE)
+        sock.close()
+    }
+
+    @TestCase
+    func serverRejectsStreamingBodyExceedingMaxRequestBodySize(): Unit {
+        // Subcase A: no Content-Length; handler reads body in small 16-byte chunks while two 60B frames arrive.
+        let readBytesBeforeError = AtomicInt64(0)
+        let httpServer = ServerBuilder().addr("127.0.0.1").port(0).maxRequestBodySize(100).build()
+        httpServer.logger.level = LogLevel.OFF
+        httpServer.distributor.register("/stream", { ctx =>
+            let buf = Array<Byte>(16, repeat: 0)
+            while (true) {
+                let n = ctx.request.body.read(buf)
+                if (n <= 0) {
+                    break
+                }
+                readBytesBeforeError.fetchAdd(n)
+            }
+            ctx.responseBuilder.status(200).body("ok")
+        })
+
+        let sock = MockH2Socket()
+        let srv = HttpServer2(sock)
+        initTestServer(srv, httpServer)
+        let st = Stream(srv, 1u32)
+        st.status = Open
+        let engine = attachTestEngine(st, srv)
+        st.requestFields = FieldsList([
+            (":method", "POST"),
+            (":scheme", "https"),
+            (":authority", "example.com"),
+            (":path", "/stream")
+        ])
+
+        // Queue Frame 1 (60B) before handle(); queue Frame 2 (60B, END_STREAM) right after Frame 1
+        // is already within limit (60 <= 100), so constructRequest succeeds and handler reads Frame 1
+        // in 16B slices before hitting Frame 2.
+        let part1 = Array<Byte>(60, repeat: b'a')
+        let df1 = DataFrame(1u32, 0u8, ArrayWrapper(part1), part1.size)
+        srv.localWindow.fetchSub(df1.payloadLen)
+        srv.preProcessStreamFrame(df1, st)
+
+        // Enqueue Frame 2 directly into dataBBQ (simulating arrival while handler reads Frame 1).
+        let part2 = Array<Byte>(60, repeat: b'b')
+        let df2 = DataFrame(1u32, STREAM_END, ArrayWrapper(part2), part2.size)
+        srv.localWindow.fetchSub(df2.payloadLen)
+        st.dataBBQ.enqueue(df2)
+        st.dataBBQ.close()
+
+        st.handle()
+
+        // Frame 1 (60B) was read cleanly across 4 calls without double-counting; Frame 2 triggered 413.
+        @Assert(readBytesBeforeError.load(), 60)
+        @Assert(findResponseStatus(srv, 1u32), "413")
+        @Assert(srv.localWindow.load(), DEFAULT_WINDOW_SIZE)
+
+        // Subsequent read() after limit exceeded must stay fail-closed with 413.
+        var secondReadStatus: UInt16 = 0
+        try {
+            let _ = engine.read(Array<Byte>(8, repeat: 0))
+        } catch (e: HttpStatusException) {
+            secondReadStatus = e.statusCode
+        }
+        @Assert(secondReadStatus, HttpStatusCode.STATUS_REQUEST_CONTENT_TOO_LARGE)
+
+        // Subcase B: pre-arrival burst > limit (no Content-Length) rejects with 413 before handler runs.
+        let burstHandlerCalled = AtomicBool(false)
+        httpServer.distributor.register("/burst", { ctx =>
+            burstHandlerCalled.store(true)
+            ctx.responseBuilder.status(200).body("ok")
+        })
+        let stBurst = Stream(srv, 3u32)
+        stBurst.status = Open
+        let _ = attachTestEngine(stBurst, srv)
+        stBurst.requestFields = FieldsList([
+            (":method", "POST"),
+            (":scheme", "https"),
+            (":authority", "example.com"),
+            (":path", "/burst")
+        ])
+        let burstData = Array<Byte>(120, repeat: b'z')
+        let dfBurst = DataFrame(3u32, STREAM_END, ArrayWrapper(burstData), burstData.size)
+        srv.localWindow.fetchSub(dfBurst.payloadLen)
+        srv.preProcessStreamFrame(dfBurst, stBurst)
+
+        stBurst.handle()
+
+        @Assert(!burstHandlerCalled.load())
+        @Assert(findResponseStatus(srv, 3u32), "413")
+        @Assert(srv.localWindow.load(), DEFAULT_WINDOW_SIZE)
+        sock.close()
+    }
+
+    @TestCase
+    func serverAllowsMaxRequestBodySizeExactBoundaryUnlimitedAndConnect(): Unit {
+        // Subcase A: exact boundary (100 == 100) is accepted and read cleanly.
+        let exactBytes = AtomicInt64(0)
+        let boundedServer = ServerBuilder().addr("127.0.0.1").port(0).maxRequestBodySize(100).build()
+        boundedServer.logger.level = LogLevel.OFF
+        boundedServer.distributor.register("/exact", { ctx =>
+            let buf = Array<Byte>(32, repeat: 0)
+            while (true) {
+                let n = ctx.request.body.read(buf)
+                if (n <= 0) {
+                    break
+                }
+                exactBytes.fetchAdd(n)
+            }
+            ctx.responseBuilder.status(200).body("exact")
+        })
+
+        let sockA = MockH2Socket()
+        let srvA = HttpServer2(sockA)
+        initTestServer(srvA, boundedServer)
+        let stA = Stream(srvA, 1u32)
+        stA.status = Open
+        let _ = attachTestEngine(stA, srvA)
+        stA.requestFields = FieldsList([
+            (":method", "POST"),
+            (":scheme", "https"),
+            (":authority", "example.com"),
+            (":path", "/exact"),
+            ("content-length", "100")
+        ])
+        let exactBody = Array<Byte>(100, repeat: b'e')
+        let dfA = DataFrame(1u32, STREAM_END, ArrayWrapper(exactBody), exactBody.size)
+        srvA.localWindow.fetchSub(dfA.payloadLen)
+        srvA.preProcessStreamFrame(dfA, stA)
+
+        stA.handle()
+        @Assert(exactBytes.load(), 100)
+        @Assert(findResponseStatus(srvA, 1u32), "200")
+        @Assert(srvA.localWindow.load(), DEFAULT_WINDOW_SIZE)
+
+        // Subcase B: maxRequestBodySize(0) is unlimited.
+        let unlimitedBytes = AtomicInt64(0)
+        let unlimitedServer = ServerBuilder().addr("127.0.0.1").port(0).maxRequestBodySize(0).build()
+        unlimitedServer.logger.level = LogLevel.OFF
+        unlimitedServer.distributor.register("/unlim", { ctx =>
+            let buf = Array<Byte>(128, repeat: 0)
+            while (true) {
+                let n = ctx.request.body.read(buf)
+                if (n <= 0) {
+                    break
+                }
+                unlimitedBytes.fetchAdd(n)
+            }
+            ctx.responseBuilder.status(200).body("unlim")
+        })
+
+        let sockB = MockH2Socket()
+        let srvB = HttpServer2(sockB)
+        initTestServer(srvB, unlimitedServer)
+        let stB = Stream(srvB, 1u32)
+        stB.status = Open
+        let _ = attachTestEngine(stB, srvB)
+        stB.requestFields = FieldsList([
+            (":method", "POST"),
+            (":scheme", "https"),
+            (":authority", "example.com"),
+            (":path", "/unlim"),
+            ("content-length", "500")
+        ])
+        let unlimBody = Array<Byte>(500, repeat: b'u')
+        let dfB = DataFrame(1u32, STREAM_END, ArrayWrapper(unlimBody), unlimBody.size)
+        srvB.localWindow.fetchSub(dfB.payloadLen)
+        srvB.preProcessStreamFrame(dfB, stB)
+
+        stB.handle()
+        @Assert(unlimitedBytes.load(), 500)
+        @Assert(findResponseStatus(srvB, 1u32), "200")
+        @Assert(srvB.localWindow.load(), DEFAULT_WINDOW_SIZE)
+
+        // Subcase C: CONNECT tunnel (e.g. WebSocket over HTTP/2) is not capped by maxRequestBodySize.
+        let stC = Stream(srvA, 3u32)
+        stC.status = Open
+        let engC = attachTestEngine(stC, srvA)
+        engC.constructRequest(FieldsList([
+            (":method", "CONNECT"),
+            (":authority", "tunnel.example.com:443")
+        ]))
+        let tunnelData = Array<Byte>(250, repeat: b't')
+        let dfC = DataFrame(3u32, STREAM_END, ArrayWrapper(tunnelData), tunnelData.size)
+        srvA.localWindow.fetchSub(dfC.payloadLen)
+        srvA.preProcessStreamFrame(dfC, stC)
+
+        var tunnelRead = 0
+        let tbuf = Array<Byte>(128, repeat: 0)
+        while (true) {
+            let n = engC.read(tbuf)
+            if (n <= 0) {
+                break
+            }
+            tunnelRead += n
+        }
+        @Assert(tunnelRead, 250)
+        @Assert(srvA.localWindow.load(), DEFAULT_WINDOW_SIZE)
+
+        sockA.close()
+        sockB.close()
     }
 }

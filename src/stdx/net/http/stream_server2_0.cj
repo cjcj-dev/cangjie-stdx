@@ -65,7 +65,7 @@ class Stream {
 
     // the value content-length field should be the same as the body size
     var reqContentLength: Int64 = -1
-    var receivedBodySize = 0
+    let receivedBodySize = AtomicInt64(0)
 
     var requestFields = ArrayList<(String, String)>(0)
 
@@ -116,7 +116,7 @@ class Stream {
         this.readTimer = HttpTimer.empty
         this.writeTimer = HttpTimer.empty
         this.reqContentLength = -1
-        this.receivedBodySize = 0
+        this.receivedBodySize.store(0)
         this.ctx.reset()
         this.isRst.store(false)
         this.isRstCounted.store(false)
@@ -177,9 +177,9 @@ class Stream {
                     "Payload length of data frame exceeds window on stream '${streamId}'.")
             }
 
-            receivedBodySize += frame.data.size
+            let totalReceived = receivedBodySize.fetchAdd(frame.data.size) + frame.data.size
             if (reqContentLength >= 0) {
-                if (receivedBodySize > reqContentLength) {
+                if (totalReceived > reqContentLength) {
                     throw HttpStreamException(ProtocolError, "Body size exceeds content-length '${reqContentLength}'.")
                 }
             }
@@ -385,17 +385,34 @@ class Stream {
     private func dataEnd(): Unit {
         dataBBQ.close()
         if (reqContentLength >= 0) {
-            if (receivedBodySize < reqContentLength) {
+            if (receivedBodySize.load() < reqContentLength) {
                 throw HttpStreamException(ProtocolError, "Body size is less than content-length '${reqContentLength}'.")
             }
         }
     }
 
+    private func sendHttpStatusError(engine: HttpEngineConn2, http: HttpStatusException): Unit {
+        cleanDataQueue()
+        if (!ctx.responseFlushedByUser && !ctx.upgraded) {
+            ctx.responseBuilder.headers.del("content-length")
+            ctx.responseBuilder.status(http.statusCode).body(http.message)
+            engine.writeResponse(ctx)
+            return
+        }
+        throw http
+    }
+
     /********************************************* handle *********************************************/
     func handle(): Unit {
-        engineConn?.constructRequest(requestFields)
-
         let engine = engineConn ?? throw HttpException("Internal error: engineConn in stream is None.")
+        try {
+            engine.constructRequest(requestFields)
+        } catch (http: HttpStatusException) {
+            httpLogWarn(server.logger, "[Stream#handle] reject request, ${http}")
+            sendHttpStatusError(engine, http)
+            return
+        }
+
         if (let Some(expectBody) <- (ctx.request.body as HttpExpectBodyProviderH2)) {
             expectBody.context = ctx
         }
@@ -416,6 +433,10 @@ class Stream {
                     "[Stream#handle] Handler for request ${ctx.request.method} ${ctx.request.url} on stream ${streamId} took ${duration.toMilliseconds()} ms."
                 )
             }
+        } catch (http: HttpStatusException) {
+            httpLogWarn(server.logger, "[Stream#handle] handle failed, ${http}")
+            sendHttpStatusError(engine, http)
+            return
         } catch (e: Exception) { // exceptions from user code or check/write response failed and user hasn't catch, return 500 response.
             httpLogWarn(server.logger, "[Stream#handle] handle failed, ${e}")
             cleanDataQueue()
@@ -638,6 +659,7 @@ class HttpEngineConn2 <: HttpEngineConn & InputStream {
     // data frame, which has not been read to end
     var dataFrameRemained: ?DataFrame = None
     var dataFrameIndex = 0
+    var readBodySize: Int64 = 0
 
     var requestAuthority = "" // for check host, value of host in headers should be the same with value of pseudoHeader :authority
 
@@ -679,8 +701,13 @@ class HttpEngineConn2 <: HttpEngineConn & InputStream {
         this.maxFrameSize = resetedStream.server.remoteSettings[SettingsMaxFrameSize.code]
         this.streamId = resetedStream.streamId
         this.quit.store(false)
+        this.dataFrameRemained?.recyclePayload(arrayPool)
         this.dataFrameRemained = None
         this.dataFrameIndex = 0
+        this.readBodySize = 0
+        if (let Some(s) <- resetedStream.server._server) {
+            this._maxRequestBodySize = s.maxRequestBodySize
+        }
         this.requestAuthority = ""
         this.upgrade = None
         this.connect = false
@@ -741,6 +768,7 @@ class HttpEngineConn2 <: HttpEngineConn & InputStream {
             if (pseudoHeadersNum < fields.size) {
                 checkAndSetRequestHeaders(fields[pseudoHeadersNum..])
             }
+            checkMaxRequestBodySize()
         } finally {
             // the connection read thread parks on headerSyncCounter.waitUntilZero()
             // when trailers arrive; every exit path of header validation must release
@@ -907,8 +935,25 @@ class HttpEngineConn2 <: HttpEngineConn & InputStream {
     }
 
     private func checkContentLength() {
-        if (stream.reqContentLength >= 0 && stream.receivedBodySize > stream.reqContentLength) {
+        if (stream.reqContentLength >= 0 && stream.receivedBodySize.load() > stream.reqContentLength) {
             throw HttpStreamException(ProtocolError, "Body size exceeds content-length '${stream.reqContentLength}'.")
+        }
+    }
+
+    private func checkMaxRequestBodySize(): Unit {
+        if (connect) {
+            return
+        }
+        let bodyLimit = _maxRequestBodySize ?? 0
+        if (bodyLimit == 0) {
+            return
+        }
+        if (stream.reqContentLength >= 0 && stream.reqContentLength > bodyLimit) {
+            throw HttpStatusException(HttpStatusCode.STATUS_REQUEST_CONTENT_TOO_LARGE,
+                "Content length '${stream.reqContentLength}' exceeds maximum '${bodyLimit}'.")
+        }
+        if (stream.receivedBodySize.load() > bodyLimit) {
+            throw HttpStatusException(HttpStatusCode.STATUS_REQUEST_CONTENT_TOO_LARGE, "Content too large.")
         }
     }
 
@@ -935,6 +980,10 @@ class HttpEngineConn2 <: HttpEngineConn & InputStream {
         if (buf.size == 0) {
             return 0
         }
+        let bodyLimit = if (!connect && !connectUpgraded) { _maxRequestBodySize ?? 0 } else { 0 }
+        if (bodyLimit != 0 && readBodySize > bodyLimit) {
+            throw HttpStatusException(HttpStatusCode.STATUS_REQUEST_CONTENT_TOO_LARGE, "Content too large.")
+        }
         var frameIndex = 0
         var readLen = 0
         var frameOp: ?DataFrame = None
@@ -948,6 +997,16 @@ class HttpEngineConn2 <: HttpEngineConn & InputStream {
                 frameOp = dataBBQ.dequeue()
                 // update window
                 stream.server.windowUpdateOnDataConsumed(frameOp?.payloadLen ?? 0)
+                if (let Some(frame) <- frameOp) {
+                    if (bodyLimit != 0) {
+                        readBodySize += frame.size
+                        if (readBodySize > bodyLimit) {
+                            frame.recyclePayload(arrayPool)
+                            throw HttpStatusException(HttpStatusCode.STATUS_REQUEST_CONTENT_TOO_LARGE,
+                                "Content too large.")
+                        }
+                    }
+                }
             }
 
             // dataBBQ has been closed && dataBBQ is empty
