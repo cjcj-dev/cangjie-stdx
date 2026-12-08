@@ -831,6 +831,9 @@ class HttpEngineConn2 <: HttpEngineConn & InputStream {
                     }
                     request._url = URL.parse(value)
                 case ":protocol" =>
+                    if (upgrade.isSome()) {
+                        throw HttpStreamException(ProtocolError, "Pseudo header '${name}' is set more than once.")
+                    }
                     if ((stream.server.localSettings.get(SettingsEnableConnectProtocol.code) ?? 0u32) == 0u32) {
                         throw HttpStreamException(
                             ProtocolError,
@@ -839,7 +842,7 @@ class HttpEngineConn2 <: HttpEngineConn & InputStream {
                     }
                     if (!h2UpgradeProtocols.contains(value)) {
                         throw HttpStreamException(ProtocolError,
-                            "Malformed request: ':protocol' value '${value}' is invalid: allowed values are 'HTTP', 'TLS', 'WebSocket', 'Websocket', 'h2c', 'connect-udp', 'connect-ip'.")
+                            "Malformed request: ':protocol' value '${value}' is invalid: allowed values are 'HTTP', 'TLS', 'WebSocket', 'websocket', 'h2c', 'connect-udp', 'connect-ip'.")
                     }
                     upgrade = value
                 case _ => throw HttpStreamException(ProtocolError,
@@ -863,7 +866,17 @@ class HttpEngineConn2 <: HttpEngineConn & InputStream {
                     throw HttpStreamException(ProtocolError,
                         "Malformed request: CONNECT request missing required field ':authority'.")
                 }
+                if (let Some(parsedUrl) <- parseAuthorityForm(authority)) {
+                    request._url = parsedUrl
+                } else {
+                    throw HttpStreamException(ProtocolError,
+                        "Malformed request: CONNECT ':authority' must be in authority-form.")
+                }
                 return
+            }
+            if (authority.isEmpty()) {
+                throw HttpStreamException(ProtocolError,
+                    "Malformed request: extended CONNECT request missing required field ':authority'.")
             }
         } else if (upgrade.isSome()) {
             throw HttpStreamException(ProtocolError,

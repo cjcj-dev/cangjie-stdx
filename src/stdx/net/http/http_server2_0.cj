@@ -640,6 +640,16 @@ class HttpServer2 <: ProtocolService {
         }
     }
 
+    func handleStream(stream: Stream): Unit {
+        try {
+            stream.handle()
+        } catch (e: HttpStreamException) {
+            stream.close(e.h2Error, e.message)
+        } catch (e: Exception) {
+            stream.close(H2Error.InternalError, e.message)
+        }
+    }
+
     private func handleRequests() {
         if (logger.enabled(LogLevel.DEBUG)) {
             httpLogDebug(logger, "[HttpServer2#handleRequests] handle thread init")
@@ -652,9 +662,7 @@ class HttpServer2 <: ProtocolService {
                 ThreadContext.connId = connId
                 reqCount.fetchAdd(1)
                 try {
-                    stream.handle()
-                } catch (e: Exception) {
-                    stream.close(H2Error.InternalError, e.message)
+                    handleStream(stream)
                 } finally {
                     reqCount.fetchSub(1)
                 }

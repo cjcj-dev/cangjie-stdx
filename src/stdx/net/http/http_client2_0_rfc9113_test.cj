@@ -983,12 +983,14 @@ class Http2ClientRfc9113Test {
         @Assert(okIpv6.port, "8443")
         @Assert(okIpv6.path, "")
 
-        // Non-authority targets (path, trailing slash, userinfo, bare @, query, fragment) must fail with 400.
+        // Non-authority targets (path, trailing slash, userinfo, bare @, percent-encoded @ or /, query, fragment) must fail with 400.
         let badTargets = [
             "example.com:443/admin",
             "example.com:443/",
             "user:pass@example.com:443",
             "@example.com:443",
+            "user%40example.com:443",
+            "example.com%2Fadmin:443",
             "example.com:443?q=1",
             "example.com:443#frag"
         ]
@@ -1012,7 +1014,7 @@ class Http2ClientRfc9113Test {
         let srv = HttpServer2(sock)
         initTestServer(srv, srvCfg)
 
-        // Plain CONNECT with only :method and :authority succeeds.
+        // Plain CONNECT with only :method and valid authority-form :authority succeeds AND populates request.url.
         let stOk = Stream(srv, 1u32)
         stOk.status = Open
         let engOk = attachTestEngine(stOk, srv)
@@ -1020,13 +1022,20 @@ class Http2ClientRfc9113Test {
             (":method", "CONNECT"),
             (":authority", "example.com:443")
         ]))
+        @Assert(stOk.ctx.request.url.hostName, "example.com")
+        @Assert(stOk.ctx.request.url.port, "443")
+        @Assert(stOk.ctx.request.url.path, "")
 
-        // Plain CONNECT with :path, with :scheme, missing :authority, or GET with :protocol (both when
-        // SettingsEnableConnectProtocol is unset and when enabled) must throw ProtocolError (never NoneValueException).
+        // Plain CONNECT with :path, :scheme, missing/invalid :authority, or GET with :protocol must throw ProtocolError.
         let badHeaders: Array<Array<(String, String)>> = [
             [(":method", "CONNECT"), (":authority", "example.com:443"), (":path", "/admin")],
             [(":method", "CONNECT"), (":authority", "example.com:443"), (":scheme", "https")],
             [(":method", "CONNECT")],
+            [(":method", "CONNECT"), (":authority", "example.com")],
+            [(":method", "CONNECT"), (":authority", "user:pass@example.com:443")],
+            [(":method", "CONNECT"), (":authority", "example.com:443/admin")],
+            [(":method", "CONNECT"), (":authority", "user%40example.com:443")],
+            [(":method", "CONNECT"), (":authority", "not a host")],
             [(":method", "GET"), (":scheme", "https"), (":path", "/"), (":authority", "example.com"), (":protocol", "WebSocket")]
         ]
         var sid: UInt32 = 3u32
@@ -1044,22 +1053,198 @@ class Http2ClientRfc9113Test {
             @Assert(rejected, true)
             sid += 2u32
         }
-        // Also verify GET + :protocol is rejected even when extended CONNECT is enabled.
+        // When extended CONNECT is enabled: reject GET+:protocol, duplicate :protocol, and extended CONNECT without :authority.
         srv.localSettings.add(SettingsEnableConnectProtocol.code, 1u32)
-        let stExtBad = Stream(srv, sid)
-        stExtBad.status = Open
-        let engExtBad = attachTestEngine(stExtBad, srv)
-        var extBadRejected = false
-        try {
-            engExtBad.constructRequest(FieldsList([
-                (":method", "GET"), (":scheme", "https"), (":path", "/"),
-                (":authority", "example.com"), (":protocol", "WebSocket")
-            ]))
-        } catch (e: HttpStreamException) {
-            @Assert(e.h2Error.code, ProtocolError.code)
-            extBadRejected = true
+        let badExtHeaders: Array<Array<(String, String)>> = [
+            [(":method", "GET"), (":scheme", "https"), (":path", "/"), (":authority", "example.com"), (":protocol", "WebSocket")],
+            [(":method", "CONNECT"), (":protocol", "websocket"), (":protocol", "h2c"), (":scheme", "https"), (":path", "/ws"), (":authority", "example.com:443")],
+            [(":method", "CONNECT"), (":protocol", "websocket"), (":scheme", "https"), (":path", "/ws")]
+        ]
+        for (hdrs in badExtHeaders) {
+            let stExtBad = Stream(srv, sid)
+            stExtBad.status = Open
+            let engExtBad = attachTestEngine(stExtBad, srv)
+            var extBadRejected = false
+            try {
+                engExtBad.constructRequest(FieldsList(hdrs))
+            } catch (e: HttpStreamException) {
+                @Assert(e.h2Error.code, ProtocolError.code)
+                extBadRejected = true
+            }
+            @Assert(extBadRejected, true)
+            sid += 2u32
         }
-        @Assert(extBadRejected, true)
         sock.close()
+    }
+
+    @TestCase
+    func http2HandleStreamResetsMalformedConnectWithProtocolError(): Unit {
+        let srvCfg = ServerBuilder().addr("127.0.0.1").port(0).build()
+        let sock = MockH2Socket()
+        let srv = HttpServer2(sock)
+        initTestServer(srv, srvCfg)
+
+        let st = Stream(srv, 1u32)
+        st.status = Open
+        let _ = attachTestEngine(st, srv)
+        st.requestFields = FieldsList([
+            (":method", "CONNECT"),
+            (":authority", "example.com:443"),
+            (":path", "/admin")
+        ])
+        srv.handleStream(st)
+
+        // Stream must enqueue RST_STREAM with ProtocolError (1), NOT InternalError (2).
+        match (srv.responseQueue.receive()) {
+            case Some(rst: RstStreamFrame) =>
+                @Assert(rst.streamId, 1u32)
+                @Assert(rst.errorCode, ProtocolError.code)
+            case _ => @Fail("Expected RstStreamFrame(ProtocolError) from handleStream on malformed CONNECT")
+        }
+        sock.close()
+    }
+
+    @TestCase
+    func http2ClientPlainAndExtendedConnectWiring(): Unit {
+        let sock = MockH2Socket()
+        let logger = mutexLogger()
+        logger.level = LogLevel.OFF
+        let local = initializeSettings()
+
+        // Peer SETTINGS has SettingsEnableConnectProtocol = 0 (default).
+        sock.feed(buildRawH2Frame(0x04u8, 0x00u8, 0u32, Array<Byte>(0, repeat: 0u8)))
+        let engine = HttpClientEngine2(
+            sock,
+            local,
+            logger,
+            Duration.second * 5,
+            Duration.second * 5,
+            {_ => ()},
+            false
+        )
+
+        // Extended CONNECT (:protocol present) must be rejected when remote SettingsEnableConnectProtocol == 0.
+        let extReqBlocked = HttpRequestBuilder()
+            .version(HTTP2_0)
+            .method("CONNECT")
+            .url("https://example.com:443/udp")
+            .header("host", "example.com:443")
+            .build()
+        extReqBlocked.headers.map.add(Str(":protocol"), HeaderValue("connect-udp"))
+        var blocked = false
+        try {
+            let _ = engine.request(extReqBlocked)
+        } catch (e: HttpException) {
+            blocked = e.message.contains("CONNECT")
+        }
+        @Assert(blocked, true)
+        engine.close()
+        sock.close()
+
+        // Plain CONNECT (no :protocol) must NOT be blocked by request() when remote SettingsEnableConnectProtocol == 0.
+        let plainReq = HttpRequestBuilder()
+            .version(HTTP2_0)
+            .method("CONNECT")
+            .url("https://example.com:443")
+            .header("host", "example.com:443")
+            .build()
+        let plainSock = MockH2Socket()
+        plainSock.feed(buildRawH2Frame(0x04u8, 0x00u8, 0u32, Array<Byte>(0, repeat: 0u8)))
+        let plainEngine = HttpClientEngine2(
+            plainSock,
+            initializeSettings(),
+            logger,
+            Duration.second * 5,
+            Duration.second * 5,
+            {_ => ()},
+            false
+        )
+        let sawPlainHeaders = AtomicBool(false)
+        let plainWaiter = spawn {
+            match (waitForFrameOnStream(plainSock, 0x01u8, 1u32, timeout: Duration.second * 2)) {
+                case Some(payload) =>
+                    let decoder = Decoder(Encoder())
+                    let decoded = decoder.decode(payload)
+                    var hasMethod = false
+                    var hasAuthority = false
+                    var hasSchemeOrPath = false
+                    for ((k, v) in decoded) {
+                        if (k == ":method" && v == "CONNECT") { hasMethod = true }
+                        if (k == ":authority" && v == "example.com:443") { hasAuthority = true }
+                        if (k == ":scheme" || k == ":path") { hasSchemeOrPath = true }
+                    }
+                    if (hasMethod && hasAuthority && !hasSchemeOrPath) {
+                        sawPlainHeaders.store(true)
+                    }
+                case None => ()
+            }
+            plainEngine.close()
+            plainSock.close()
+        }
+        var blockedPlain = false
+        try {
+            let _ = plainEngine.request(plainReq)
+        } catch (e: HttpException) {
+            if (e.message.contains("doesn't allow CONNECT")) {
+                blockedPlain = true
+            }
+        } catch (_: Exception) {
+            ()
+        }
+        plainWaiter.get()
+        @Assert(blockedPlain, false)
+        @Assert(sawPlainHeaders.load(), true)
+
+        // Extended CONNECT with non-'websocket' :protocol ('connect-udp') must emit :protocol, :authority, :method, :scheme, :path.
+        let extSock = MockH2Socket()
+        extSock.feed(buildRawH2Frame(0x04u8, 0x00u8, 0u32, Array<Byte>(0, repeat: 0u8)))
+        let extEngine = HttpClientEngine2(
+            extSock,
+            initializeSettings(),
+            logger,
+            Duration.second * 5,
+            Duration.second * 5,
+            {_ => ()},
+            false
+        )
+        extEngine.remoteSettings.add(SettingsEnableConnectProtocol.code, 1u32)
+        let extReqOk = HttpRequestBuilder()
+            .version(HTTP2_0)
+            .method("CONNECT")
+            .url("https://example.com:443/udp")
+            .header("host", "example.com:443")
+            .build()
+        extReqOk.headers.map.add(Str(":protocol"), HeaderValue("connect-udp"))
+        let sawExtHeaders = AtomicBool(false)
+        let extWaiter = spawn {
+            match (waitForFrameOnStream(extSock, 0x01u8, 1u32, timeout: Duration.second * 2)) {
+                case Some(payload) =>
+                    let decoder = Decoder(Encoder())
+                    let decoded = decoder.decode(payload)
+                    var hasProtocol = false
+                    var hasScheme = false
+                    var hasPath = false
+                    var hasAuthority = false
+                    for ((k, v) in decoded) {
+                        if (k == ":protocol" && v == "connect-udp") { hasProtocol = true }
+                        if (k == ":scheme" && v == "https") { hasScheme = true }
+                        if (k == ":path" && v == "/udp") { hasPath = true }
+                        if (k == ":authority" && v == "example.com:443") { hasAuthority = true }
+                    }
+                    if (hasProtocol && hasScheme && hasPath && hasAuthority) {
+                        sawExtHeaders.store(true)
+                    }
+                case None => ()
+            }
+            extEngine.close()
+            extSock.close()
+        }
+        try {
+            let _ = extEngine.request(extReqOk)
+        } catch (_: Exception) {
+            ()
+        }
+        extWaiter.get()
+        @Assert(sawExtHeaders.load(), true)
     }
 }

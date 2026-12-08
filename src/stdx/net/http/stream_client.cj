@@ -361,10 +361,10 @@ class ClientStream {
         let headers = FieldsList()
         let req = request.getOrThrow()
         let host = req.headers.getFirst("host") ?? throw HttpException("Required header 'Host' is not set.")
-        let isWebsocket: Bool = match (req.headers.getFirst(":protocol")) {
+        let hasProtocol: Bool = match (req.headers.getFirst(":protocol")) {
             case Some(v) =>
                 headers.add((":protocol", v))
-                v == "websocket"
+                true
             case None => false
         }
         let authority = if (req.url.port.isEmpty()) {
@@ -391,7 +391,7 @@ class ClientStream {
         }
         headers.add((":authority", authority))
         headers.add((":method", req.method))
-        if (req.method != "CONNECT" || isWebsocket) {
+        if (req.method != "CONNECT" || hasProtocol) {
             headers.add((":scheme", "https"))
             headers.add((":path", path))
         }

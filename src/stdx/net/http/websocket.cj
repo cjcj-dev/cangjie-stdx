@@ -664,7 +664,11 @@ public class WebSocket {
                 // server2_0
                 case httpConn: HttpEngineConn2 =>
                     // reading the Client's Opening Handshake
-                    if (httpConn.upgrade != "websocket") {
+                    let isWebSocketUpgrade = match (httpConn.upgrade) {
+                        case Some(proto) => proto.toAsciiLower() == "websocket"
+                        case None => false
+                    }
+                    if (!isWebSocketUpgrade) {
                         responseAndThrows(ctx, HttpStatusCode.STATUS_BAD_REQUEST,
                             "upgrade request must use CONNECT method for WebSocket over HTTP/2.0")
                     }

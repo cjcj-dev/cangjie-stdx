@@ -503,19 +503,11 @@ class HttpEngineConn1 <: HttpEngineConn & BodyProviderConn {
         httpLogTrace(logger, "[HttpEngineConn1#parseUrl] parsing request target.")
         // url must be one of these forms: origin-form, absolute-form, authority-form, asterisk-form
         match (method) {
-            case "CONNECT" => try {
-                if (_requestTarget.contains("@")) {
-                    throw Exception()
-                }
-                let requestTarget = URL.parse("//" + _requestTarget)
-                if (isAuthorityForm(requestTarget)) {
+            case "CONNECT" =>
+                if (let Some(requestTarget) <- parseAuthorityForm(_requestTarget)) {
                     return requestTarget
-                } else {
-                    throw Exception()
                 }
-            } catch (e: Exception) {
                 throw HttpStatusException(HttpStatusCode.STATUS_BAD_REQUEST, "Invalid request target.")
-            }
             case "OPTIONS" => try {
                 let requestTarget = URL.parse(_requestTarget)
                 if (isHttpForm(requestTarget) || _requestTarget == ASTERISK) {
@@ -545,23 +537,7 @@ class HttpEngineConn1 <: HttpEngineConn & BodyProviderConn {
      * authority-form = uri-host ":" port
      */
     func isAuthorityForm(url: URL): Bool {
-        let scheme = url.scheme
-        let hostName = url.hostName
-        let port = url.port
-        let userInfo = url.userInfo.toString()
-        let path = url.path
-        let query = url.query
-        let fragment = url.fragment
-
-        if (hostName.isEmpty() || port.isEmpty()) {
-            return false
-        }
-
-        if (!scheme.isEmpty() || !userInfo.isEmpty() || !path.isEmpty() || !query.isNone() || !fragment.isNone()) {
-            return false
-        }
-
-        return true
+        return isAuthorityFormUrl(url)
     }
 
     /*
@@ -994,5 +970,53 @@ class HttpEngineConn1 <: HttpEngineConn & BodyProviderConn {
 
     public func isClosed(): Bool {
         return conn.isClosed()
+    }
+}
+
+func hasInvalidAuthorityHostChar(s: String): Bool {
+    for (b in s.toArray()) {
+        if (b <= 0x20u8 || b == 0x7fu8 || b == b'@' || b == b'/' || b == b'?' || b == b'#' || b == b'\\') {
+            return true
+        }
+    }
+    return false
+}
+
+func isAuthorityFormUrl(url: URL): Bool {
+    let scheme = url.scheme
+    let hostName = url.hostName
+    let port = url.port
+    let userInfo = url.userInfo.toString()
+    let path = url.path
+    let query = url.query
+    let fragment = url.fragment
+
+    if (hostName.isEmpty() || port.isEmpty()) {
+        return false
+    }
+
+    if (!scheme.isEmpty() || !userInfo.isEmpty() || !path.isEmpty() || !query.isNone() || !fragment.isNone()) {
+        return false
+    }
+
+    if (hasInvalidAuthorityHostChar(hostName)) {
+        return false
+    }
+
+    return true
+}
+
+func parseAuthorityForm(target: String): ?URL {
+    if (target.isEmpty() || hasInvalidAuthorityHostChar(target)) {
+        return None
+    }
+    try {
+        let parsed = URL.parse("//" + target)
+        if (isAuthorityFormUrl(parsed)) {
+            return Some(parsed)
+        }
+        return None
+    } catch (_: Exception) {
+        return None
     }
 }

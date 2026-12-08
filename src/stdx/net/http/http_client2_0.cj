@@ -1069,7 +1069,8 @@ class HttpClientEngine2 {
      *          fields, TRACE/CONNECT carrying trailers, stream limits reached)
      */
     func request(req: HttpRequest): HttpResponse {
-        if (req.method == "CONNECT" && remoteSettings[SettingsEnableConnectProtocol.code] == 0) {
+        if (req.method == "CONNECT" && req.headers.getFirst(":protocol").isSome() &&
+            (remoteSettings.get(SettingsEnableConnectProtocol.code) ?? 0u32) == 0u32) {
             throw HttpException("Target HTTP/2 server doesn't allow CONNECT method.")
         }
         checkUserAgent(req._version, req.headers)
