@@ -195,8 +195,13 @@ func canonicalPath(path: String): String {
         partLeft = partRight
     }
     if (partLeft < raw.size) {
-        raw.copyTo(newPath, partLeft, writeIdx, partRight - partLeft)
-        writeIdx += partRight - partLeft
+        match (path[partLeft..partRight]) {
+            case "" | "." => ()
+            case ".." => writeIdx = findPrevSlash(newPath, writeIdx) + 1
+            case _ =>
+                raw.copyTo(newPath, partLeft, writeIdx, partRight - partLeft)
+                writeIdx += partRight - partLeft
+        }
     }
     return unsafe { String.fromUtf8Unchecked(newPath[..writeIdx]) }
 }
