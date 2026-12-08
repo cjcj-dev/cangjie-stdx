@@ -1180,7 +1180,8 @@ class HttpServer2 <: ProtocolService {
                             "Invalid SettingsMaxFrameSize value '${v}': expected between 2^14 and 2^24-1.")
                     }
                 case SettingsMaxHeaderListSize => encoder.maxHeaderListSize = Int64(v)
-                case _ => ()
+                case SettingsEnableConnectProtocol | SettingsNoRfc7540Priorities => ()
+                case UnknownSettings => continue
             }
             this.remoteSettings[k] = v
         }

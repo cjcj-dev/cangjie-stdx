@@ -462,6 +462,9 @@ class HttpClientEngine2 {
         encoder.setHeaderTableSizeLimit(Int64(localSettings[SettingsHeaderTableSize.code]))
         // SETTINGS_MAX_HEADER_LIST_SIZE
         decoder.maxHeaderListSize = Int64(localSettings[SettingsMaxHeaderListSize.code])
+        // RFC 9113 Section 6.5.2: SETTINGS_MAX_CONCURRENT_STREAMS has no peer limit initially;
+        // use DEFAULT_MAX_CONCURRENT_STREAMS once here rather than overwriting on later SETTINGS frames.
+        remoteSettings.add(SettingsMaxConcurrentStreams.code, DEFAULT_MAX_CONCURRENT_STREAMS)
 
         startSendLoop()
         exchangePreface(conn)
@@ -1390,11 +1393,11 @@ class HttpClientEngine2 {
      * provides a way for a client to easily test a connection.
      * can be used by an endpoint to measure latency to their peer.
      */
-    private func sendPing(ack!: Bool = false) {
+    private func sendPing(ack!: Bool = false, payload!: Array<UInt8> = Array<UInt8>(8, repeat: 0)) {
         if (logger.enabled(LogLevel.TRACE)) {
             httpLogTrace(logger, "[HttpClientEngine2#sendPing] prepare to send ping frame, ack=${ack}.")
         }
-        let pingFrame = PingFrame(isAck: ack)
+        let pingFrame = PingFrame(isAck: ack, payload: payload)
         outputQueue.send(pingFrame, CONTROL_PRIORITY)
     }
 
@@ -1411,7 +1414,8 @@ class HttpClientEngine2 {
             timer.cancel()
             return
         }
-        sendPing(ack: true)
+        // RFC 9113 Section 6.7: echo the 8-byte opaque payload verbatim in the PING ACK.
+        sendPing(ack: true, payload: frame.payload)
     }
 
     /*
@@ -1466,20 +1470,16 @@ class HttpClientEngine2 {
             return
         }
         // non ack
-        var seenServerMaxStreamsSetting = false
         for ((k, v) in frame.settings) {
-            validSetting(k, v)
+            let setting = getSettingByCode(k)
+            if (let UnknownSettings <- setting) {
+                continue
+            }
+            validSetting(setting, v)
             if (k == SettingsInitialWindowSize.code) {
                 setActiveStreamWindow(v)
             }
-            if (k == SettingsMaxConcurrentStreams.code) {
-                seenServerMaxStreamsSetting = true
-            }
             remoteSettings.add(k, v)
-        }
-
-        if (!seenServerMaxStreamsSetting) {
-            remoteSettings.add(SettingsMaxConcurrentStreams.code, DEFAULT_MAX_CONCURRENT_STREAMS)
         }
 
         synchronized(headerSettingsLock) {
