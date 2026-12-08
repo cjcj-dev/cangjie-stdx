@@ -14,6 +14,14 @@ import std.collection.*
 import std.sync.{Monitor, Mutex, AtomicBool, AtomicInt64, AtomicUInt32}
 import std.convert.Parsable
 import stdx.log.Logger
+import stdx.encoding.url.URL
+
+func formatH2Authority(url: URL): String {
+    if (url.port.isEmpty()) {
+        return url.host + ":443"
+    }
+    return url.host
+}
 
 class ClientStream {
     let streamId: UInt32
@@ -367,14 +375,10 @@ class ClientStream {
                 true
             case None => false
         }
-        let authority = if (req.url.port.isEmpty()) {
-            req.url.host + ":443"
-        } else {
-            req.url.host
-        }
+        let authority = formatH2Authority(req.url)
         var path: String
-        // use proxy
-        if (host != authority) {
+        // use proxy (extended CONNECT always uses origin-form :path per RFC 8441 §4)
+        if (host != authority && req.method != "CONNECT") {
             path = req.url.toString()
         } else if (req.url.path.isEmpty() && req.method == "OPTIONS") {
             path = ASTERISK

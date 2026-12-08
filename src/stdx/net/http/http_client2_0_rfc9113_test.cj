@@ -1246,5 +1246,56 @@ class Http2ClientRfc9113Test {
         }
         extWaiter.get()
         @Assert(sawExtHeaders.load(), true)
+
+        // IPv6 extended CONNECT: formatH2Authority brackets IPv6 (matching Host) and :path stays origin-form '/udp'
+        // even if caller supplies an unbracketed Host header.
+        @Assert(formatH2Authority(URL.parse("https://[::1]/udp")), "[::1]:443")
+        @Assert(formatH2Authority(URL.parse("https://[::1]:8443/udp")), "[::1]:8443")
+        let ipv6Sock = MockH2Socket()
+        ipv6Sock.feed(buildRawH2Frame(0x04u8, 0x00u8, 0u32, Array<Byte>(0, repeat: 0u8)))
+        let ipv6Engine = HttpClientEngine2(
+            ipv6Sock,
+            initializeSettings(),
+            logger,
+            Duration.second * 5,
+            Duration.second * 5,
+            {_ => ()},
+            false
+        )
+        ipv6Engine.remoteSettings.add(SettingsEnableConnectProtocol.code, 1u32)
+        let ipv6Req = HttpRequestBuilder()
+            .version(HTTP2_0)
+            .method("CONNECT")
+            .url("https://[::1]:443/udp")
+            .header("host", "::1:443")
+            .build()
+        ipv6Req.headers.map.add(Str(":protocol"), HeaderValue("connect-udp"))
+        let sawIpv6OriginPath = AtomicBool(false)
+        let ipv6Waiter = spawn {
+            match (waitForFrameOnStream(ipv6Sock, 0x01u8, 1u32, timeout: Duration.second * 2)) {
+                case Some(payload) =>
+                    let decoder = Decoder(Encoder())
+                    let decoded = decoder.decode(payload)
+                    var hasAuth = false
+                    var hasPath = false
+                    for ((k, v) in decoded) {
+                        if (k == ":authority" && v == "[::1]:443") { hasAuth = true }
+                        if (k == ":path" && v == "/udp") { hasPath = true }
+                    }
+                    if (hasAuth && hasPath) {
+                        sawIpv6OriginPath.store(true)
+                    }
+                case None => ()
+            }
+            ipv6Engine.close()
+            ipv6Sock.close()
+        }
+        try {
+            let _ = ipv6Engine.request(ipv6Req)
+        } catch (_: Exception) {
+            ()
+        }
+        ipv6Waiter.get()
+        @Assert(sawIpv6OriginPath.load(), true)
     }
 }

@@ -112,7 +112,7 @@ class HttpClient2 <: HttpClient {
         }
         let (targetAddrPort, proxyAddrPort, isToProxy) = parseHostAndPort(req.url)
         if (req.headers.get("host").isEmpty()) {
-            req.headers.set("host", "${targetAddrPort.addr}:${targetAddrPort.port}")
+            req.headers.set("host", formatH2Authority(req.url))
         }
         let connnectKey: ConnectMapKey = match ((isToProxy)) {
             case false => ConnectMapKey(targetAddrPort, None<AddrPort>, "")
