@@ -831,7 +831,7 @@ class HttpEngineConn2 <: HttpEngineConn & InputStream {
                     }
                     request._url = URL.parse(value)
                 case ":protocol" =>
-                    if (stream.server.localSettings[SettingsEnableConnectProtocol.code] == 0) {
+                    if ((stream.server.localSettings.get(SettingsEnableConnectProtocol.code) ?? 0u32) == 0u32) {
                         throw HttpStreamException(
                             ProtocolError,
                             "Malformed request: extended CONNECT protocol is disabled."
@@ -851,12 +851,23 @@ class HttpEngineConn2 <: HttpEngineConn & InputStream {
             throw HttpStreamException(ProtocolError,
                 "Malformed request: pseudoHeaders missing required field ':method'.")
         }
-        // must contain ":scheme" and ":path", unless method is connect
+        // must contain ":scheme" and ":path", unless method is plain CONNECT (RFC 9113 §8.5)
         if (method == "CONNECT") {
             connect = true
             if (upgrade.isNone()) {
+                if (!scheme.isEmpty() || !path.isEmpty()) {
+                    throw HttpStreamException(ProtocolError,
+                        "Malformed request: CONNECT request must not include ':scheme' or ':path'.")
+                }
+                if (authority.isEmpty()) {
+                    throw HttpStreamException(ProtocolError,
+                        "Malformed request: CONNECT request missing required field ':authority'.")
+                }
                 return
             }
+        } else if (upgrade.isSome()) {
+            throw HttpStreamException(ProtocolError,
+                "Malformed request: ':protocol' pseudo header is only valid for CONNECT requests.")
         }
         if (scheme.isEmpty()) {
             throw HttpStreamException(ProtocolError,

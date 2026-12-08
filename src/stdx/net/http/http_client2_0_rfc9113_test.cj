@@ -963,4 +963,103 @@ class Http2ClientRfc9113Test {
         // Default-path computation also canonicalizes encoded dot-segments.
         @Assert(computeDefaultPath(URL.parse("http://example.com/foo/%2e%2e/bar/baz")), "/bar")
     }
+
+    @TestCase
+    func http1ConnectRequiresStrictAuthorityForm(): Unit {
+        let sock = MockH2Socket()
+        let conn = HttpEngineConn1(sock)
+        let logger = mutexLogger()
+        logger.level = LogLevel.OFF
+        conn.logger = logger
+
+        // Valid authority-form targets succeed.
+        let okHost = conn.parseUrl("example.com:443", "CONNECT")
+        @Assert(okHost.hostName, "example.com")
+        @Assert(okHost.port, "443")
+        @Assert(okHost.path, "")
+
+        let okIpv6 = conn.parseUrl("[::1]:8443", "CONNECT")
+        @Assert(okIpv6.hostName, "::1")
+        @Assert(okIpv6.port, "8443")
+        @Assert(okIpv6.path, "")
+
+        // Non-authority targets (path, trailing slash, userinfo, bare @, query, fragment) must fail with 400.
+        let badTargets = [
+            "example.com:443/admin",
+            "example.com:443/",
+            "user:pass@example.com:443",
+            "@example.com:443",
+            "example.com:443?q=1",
+            "example.com:443#frag"
+        ]
+        for (target in badTargets) {
+            var rejected = false
+            try {
+                let _ = conn.parseUrl(target, "CONNECT")
+            } catch (e: HttpStatusException) {
+                @Assert(e.statusCode, HttpStatusCode.STATUS_BAD_REQUEST)
+                rejected = true
+            }
+            @Assert(rejected, true)
+        }
+        sock.close()
+    }
+
+    @TestCase
+    func http2PlainConnectRejectsSchemePathAndMissingAuthority(): Unit {
+        let srvCfg = ServerBuilder().addr("127.0.0.1").port(0).build()
+        let sock = MockH2Socket()
+        let srv = HttpServer2(sock)
+        initTestServer(srv, srvCfg)
+
+        // Plain CONNECT with only :method and :authority succeeds.
+        let stOk = Stream(srv, 1u32)
+        stOk.status = Open
+        let engOk = attachTestEngine(stOk, srv)
+        engOk.constructRequest(FieldsList([
+            (":method", "CONNECT"),
+            (":authority", "example.com:443")
+        ]))
+
+        // Plain CONNECT with :path, with :scheme, missing :authority, or GET with :protocol (both when
+        // SettingsEnableConnectProtocol is unset and when enabled) must throw ProtocolError (never NoneValueException).
+        let badHeaders: Array<Array<(String, String)>> = [
+            [(":method", "CONNECT"), (":authority", "example.com:443"), (":path", "/admin")],
+            [(":method", "CONNECT"), (":authority", "example.com:443"), (":scheme", "https")],
+            [(":method", "CONNECT")],
+            [(":method", "GET"), (":scheme", "https"), (":path", "/"), (":authority", "example.com"), (":protocol", "WebSocket")]
+        ]
+        var sid: UInt32 = 3u32
+        for (hdrs in badHeaders) {
+            let st = Stream(srv, sid)
+            st.status = Open
+            let eng = attachTestEngine(st, srv)
+            var rejected = false
+            try {
+                eng.constructRequest(FieldsList(hdrs))
+            } catch (e: HttpStreamException) {
+                @Assert(e.h2Error.code, ProtocolError.code)
+                rejected = true
+            }
+            @Assert(rejected, true)
+            sid += 2u32
+        }
+        // Also verify GET + :protocol is rejected even when extended CONNECT is enabled.
+        srv.localSettings.add(SettingsEnableConnectProtocol.code, 1u32)
+        let stExtBad = Stream(srv, sid)
+        stExtBad.status = Open
+        let engExtBad = attachTestEngine(stExtBad, srv)
+        var extBadRejected = false
+        try {
+            engExtBad.constructRequest(FieldsList([
+                (":method", "GET"), (":scheme", "https"), (":path", "/"),
+                (":authority", "example.com"), (":protocol", "WebSocket")
+            ]))
+        } catch (e: HttpStreamException) {
+            @Assert(e.h2Error.code, ProtocolError.code)
+            extBadRejected = true
+        }
+        @Assert(extBadRejected, true)
+        sock.close()
+    }
 }

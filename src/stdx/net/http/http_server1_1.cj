@@ -504,6 +504,9 @@ class HttpEngineConn1 <: HttpEngineConn & BodyProviderConn {
         // url must be one of these forms: origin-form, absolute-form, authority-form, asterisk-form
         match (method) {
             case "CONNECT" => try {
+                if (_requestTarget.contains("@")) {
+                    throw Exception()
+                }
                 let requestTarget = URL.parse("//" + _requestTarget)
                 if (isAuthorityForm(requestTarget)) {
                     return requestTarget
@@ -554,7 +557,7 @@ class HttpEngineConn1 <: HttpEngineConn & BodyProviderConn {
             return false
         }
 
-        if (!scheme.isEmpty() && !userInfo.isEmpty() && !path.isEmpty() && !query.isNone() && !fragment.isNone()) {
+        if (!scheme.isEmpty() || !userInfo.isEmpty() || !path.isEmpty() || !query.isNone() || !fragment.isNone()) {
             return false
         }
 
