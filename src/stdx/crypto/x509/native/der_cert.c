@@ -353,12 +353,16 @@ extern uint16_t DYN_CJGetX509KeyUsage(const unsigned char* derBlob, size_t lengt
     }
     ASN1_BIT_STRING* usage = NULL;
     if ((usage = DYN_X509_get_ext_d2i(cert, NID_key_usage, NULL, NULL, dynMsg)) != NULL) {
-        if (usage->length > 0) {
-            keyUsage |= usage->data[0];
-        }
-        if (usage->length > 1) {
-            const uint16_t bitS8 = 8;
-            keyUsage |= (uint16_t)usage->data[1] << bitS8;
+        int usageLen = DYN_ASN1_STRING_length(usage, dynMsg);
+        const unsigned char* usageData = DYN_ASN1_STRING_get0_data(usage, dynMsg);
+        if (usageData != NULL) {
+            if (usageLen > 0) {
+                keyUsage |= usageData[0];
+            }
+            if (usageLen > 1) {
+                const uint16_t bitS8 = 8;
+                keyUsage |= (uint16_t)usageData[1] << bitS8;
+            }
         }
         DYN_ASN1_BIT_STRING_free(usage, dynMsg);
     }

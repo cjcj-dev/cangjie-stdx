@@ -4,6 +4,7 @@ import logging
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -416,6 +417,99 @@ message(STATUS "NORM=${_norm}")
         self.assertIn("--compile-macro", self.rule(graph, f"modules/{native}/stdx/{image}"))
         self.assertIn(f'"{out}/install-macros/{native}/{image}"', install)
         self.assertIn(f'"{out}/modules/{native}/stdx/install-macros/{MACRO}.cjo"', install)
+
+    def test_der_cert_key_usage_uses_opaque_asn1_string_accessors(self):
+        der_cert = (ROOT / "src/stdx/crypto/x509/native/der_cert.c").read_text(encoding="utf-8")
+        start = der_cert.index("extern uint16_t DYN_CJGetX509KeyUsage(")
+        end = der_cert.index("// The Value of Extended Key Usage", start)
+        func_src = der_cert[start:end]
+        cc = shutil.which("cc") or shutil.which("clang") or shutil.which("gcc")
+        self.assertIsNotNone(cc, "C compiler required to compile opaque ASN1_BIT_STRING harness")
+        harness = f"""
+#include <assert.h>
+#include <stddef.h>
+#include <stdint.h>
+
+typedef struct x509_st X509;
+typedef struct asn1_string_st ASN1_STRING;
+typedef ASN1_STRING ASN1_BIT_STRING;
+typedef struct DynMsg_s {{ int dummy; }} DynMsg;
+
+#define NID_key_usage 83
+#define KU_DECIPHER_ONLY 0x8000
+
+static int g_len = 0;
+static const unsigned char* g_data = NULL;
+static int g_freed = 0;
+
+static X509* DYN_d2i_X509(X509** a, const unsigned char** in, long len, DynMsg* m) {{
+    (void)a; (void)in; (void)len; (void)m;
+    return (X509*)0x1;
+}}
+static void* DYN_X509_get_ext_d2i(const X509* x, int nid, int* crit, int* idx, DynMsg* m) {{
+    (void)x; (void)nid; (void)crit; (void)idx; (void)m;
+    return (ASN1_BIT_STRING*)0x2;
+}}
+static int DYN_ASN1_STRING_length(const ASN1_STRING* x, DynMsg* m) {{
+    (void)x; (void)m;
+    return g_len;
+}}
+static const unsigned char* DYN_ASN1_STRING_get0_data(const ASN1_STRING* x, DynMsg* m) {{
+    (void)x; (void)m;
+    return g_data;
+}}
+static void DYN_ASN1_BIT_STRING_free(ASN1_BIT_STRING* a, DynMsg* m) {{
+    (void)a; (void)m;
+    g_freed++;
+}}
+static void DYN_X509_free(X509* a, DynMsg* m) {{
+    (void)a; (void)m;
+}}
+
+{func_src}
+
+int main(void) {{
+    DynMsg msg = {{0}};
+    const unsigned char dummy = 0;
+    const unsigned char b1[1] = {{0x80}};
+    const unsigned char b2[2] = {{0x05, 0x02}};
+    const unsigned char b3[2] = {{0x01, 0x80}};
+
+    g_len = 0; g_data = b1;
+    assert(DYN_CJGetX509KeyUsage(&dummy, 1, &msg) == 0x0000);
+    g_len = 2; g_data = NULL;
+    assert(DYN_CJGetX509KeyUsage(&dummy, 1, &msg) == 0x0000);
+    g_len = 1; g_data = b1;
+    assert(DYN_CJGetX509KeyUsage(&dummy, 1, &msg) == 0x0080);
+    g_len = 2; g_data = b2;
+    assert(DYN_CJGetX509KeyUsage(&dummy, 1, &msg) == 0x0205);
+    g_len = 2; g_data = b3;
+    assert(DYN_CJGetX509KeyUsage(&dummy, 1, &msg) == 0x0101);
+    assert(g_freed == 5);
+    return 0;
+}}
+"""
+        with tempfile.TemporaryDirectory(prefix="der_cert_opaque_") as td:
+            cfile = Path(td) / "test_key_usage.c"
+            exe = Path(td) / "test_key_usage"
+            cfile.write_text(harness, encoding="utf-8")
+            comp = subprocess.run([cc, "-std=gnu11", "-Wall", "-Werror", str(cfile), "-o", str(exe)],
+                                  capture_output=True, text=True)
+            self.assertEqual(comp.returncode, 0, f"opaque ASN1_BIT_STRING compile failed:\n{comp.stderr}")
+            run = subprocess.run([str(exe)], capture_output=True, text=True)
+            self.assertEqual(run.returncode, 0, f"test_key_usage failed:\n{run.stderr}")
+
+    def test_windows_openssl_loader_probes_v3_then_v4_pairs(self):
+        src = (ROOT / "src/stdx/dynamicLoader/opensslSymbols.c").read_text(encoding="utf-8")
+        start = src.index("static BOOL CALLBACK EnsureLoadedOnceCallback(")
+        end = src.index("static void EnsureLoaded(void)", start)
+        cb = src[start:end]
+        v3_pos = cb.find("{ OPENSSLPATH, OPENSSLPATHSSL }")
+        v4_pos = cb.find('{ "libcrypto-4-x64.dll", "libssl-4-x64.dll" }')
+        self.assertGreater(v3_pos, 0)
+        self.assertGreater(v4_pos, v3_pos)
+        self.assertIn("FreeLibrary(crypto)", cb)
+        self.assertIn("FreeLibrary(ssl)", cb)
 
 
 if __name__ == "__main__":

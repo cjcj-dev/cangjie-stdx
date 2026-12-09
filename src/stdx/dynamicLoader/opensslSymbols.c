@@ -619,8 +619,35 @@ static BOOL CALLBACK EnsureLoadedOnceCallback(PINIT_ONCE initOnce, PVOID paramet
         free(configuredSslPath);
         return TRUE;
     }
+    static const char* const winPairs[][2] = {
+        { OPENSSLPATH, OPENSSLPATHSSL },
+        { "libcrypto-4-x64.dll", "libssl-4-x64.dll" },
+    };
+    for (size_t i = 0; i < sizeof(winPairs) / sizeof(winPairs[0]); ++i) {
+        HMODULE crypto = LoadLibraryA(winPairs[i][0]);
+        HMODULE ssl = LoadLibraryA(winPairs[i][1]);
+        if (crypto != NULL && ssl != NULL) {
+            g_singletonHandle = crypto;
+            g_singletonHandleSsl = ssl;
+            g_singletonHandleOwned = true;
+            g_singletonHandleSslOwned = true;
+            return TRUE;
+        }
+        if (crypto != NULL) {
+            FreeLibrary(crypto);
+        }
+        if (ssl != NULL) {
+            FreeLibrary(ssl);
+        }
+    }
     g_singletonHandle = LoadLibraryA(OPENSSLPATH);
+    if (g_singletonHandle == NULL) {
+        g_singletonHandle = LoadLibraryA("libcrypto-4-x64.dll");
+    }
     g_singletonHandleSsl = LoadLibraryA(OPENSSLPATHSSL);
+    if (g_singletonHandleSsl == NULL) {
+        g_singletonHandleSsl = LoadLibraryA("libssl-4-x64.dll");
+    }
     g_singletonHandleOwned = (g_singletonHandle != NULL);
     g_singletonHandleSslOwned = (g_singletonHandleSsl != NULL);
     return TRUE;
