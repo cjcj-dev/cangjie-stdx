@@ -4,6 +4,7 @@ import logging
 import os
 from pathlib import Path
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -90,10 +91,14 @@ esac
             root = Path(tmp)
             for name in ("clang", "clang++"):
                 (root / name).touch(mode=0o755)
+            launchers = {
+                f"CMAKE_{lang}_COMPILER_LAUNCHER": "/path with spaces/launcher;--flag"
+                for lang in ("C", "CXX", "CANGJIE")
+            }
             with (patch.object(driver, "BUILD_DIR", tmp),
                   patch.object(driver, "LOG", logging.getLogger(__name__), create=True),
                   patch.object(driver, "IS_MACOS", True), patch.object(driver, "IS_WINDOWS", False),
-                  patch.dict(os.environ), patch.object(driver.subprocess, "Popen") as popen,
+                  patch.dict(os.environ, launchers), patch.object(driver.subprocess, "Popen") as popen,
                   patch.object(sys, "argv", ["build.py", "build", "-t", "release", "--target", "darwin-x86_64",
                                "--target-toolchain", tmp, "--target-sysroot", "/MacOSX.sdk", "--include", "/headers",
                                "--include", "/openssl/include", "--target-lib", "/openssl/lib"])):
@@ -112,11 +117,70 @@ esac
                     self.assertIn("-D" + definition, args)
                 self.assertEqual(config.kwargs["env"]["CC"], str(root / "clang"))
                 self.assertEqual(config.kwargs["env"]["CXX"], str(root / "clang++"))
+                for key, value in launchers.items():
+                    self.assertEqual(config.kwargs["env"][key], value)
                 self.assertEqual(build.kwargs["cwd"], str(cwd))
                 sys.argv = ["build.py", "install", "--prefix", str(root / "sdk/stdx")]
                 driver.main()
                 self.assertEqual(popen.call_args.args[0], ["cmake", "--install", ".", "--prefix", str(root / "sdk/stdx")])
                 self.assertEqual(popen.call_args.kwargs["cwd"], str(cwd))
+
+    def test_cangjie_compiler_launcher_and_host_identity(self):
+        env_launcher = "CANGJIE_COMPILER_LAUNCHER"
+        cmake_launcher = "CMAKE_CANGJIE_COMPILER_LAUNCHER"
+        env = {k: v for k, v in self.env.items() if k not in (env_launcher, cmake_launcher)}
+        with tempfile.TemporaryDirectory(dir=self.root) as tmp:
+            root = Path(tmp)
+            host = root / "host SDK"
+            host.symlink_to(self.root / "host-sdk", target_is_directory=True)
+            host_cjc = str(host / "bin/cjc")
+            path_bin = root / "path-bin"
+            path_bin.mkdir()
+            path_cjc = path_bin / "cjc"
+            path_cjc.symlink_to(host_cjc)
+            env.update(STDX_HOST_CANGJIE_HOME=str(host), PATH=str(path_bin) + os.pathsep + env["PATH"])
+            out = root / "build"
+            launcher = str(root / "launcher tools" / "sccache.exe")
+
+            def commands(config_env, *extra):
+                cmake("-S", self.root, "-B", out, "-G", "Ninja", f"-DSTDX={ROOT}",
+                      "-DHOST_CPU=arm64", "-DPLATFORM=macos", *extra, env=config_env)
+                compiled = {}
+                for line in (out / "build.ninja").read_text().splitlines():
+                    if line.startswith("build "):
+                        output = line
+                    elif line.startswith("  COMMAND = ") and host_cjc in line:
+                        cmd = shlex.split(line.split(" = ", 1)[1])
+                        if host_cjc in cmd:
+                            compiled[output] = cmd
+                return compiled
+
+            direct = commands(env)
+            for suffix in (f"modules/{TARGET}/stdx/stdx.chir.a", IMAGE,
+                           "host-closure/lib/" + HOST + "/libstdx.chir.dylib",
+                           "host-closure/lib/" + HOST + "/libcangjie-flatbuffers.a"):
+                self.assertTrue(any(suffix in output for output in direct), suffix)
+            for cmd in direct.values():
+                self.assertRegex(cmd[cmd.index(host_cjc) - 1], r"^[A-Z_]+=")
+
+            launch_env = {**env, env_launcher: launcher + ";--mode;two words"}
+            for settings, extra, prefix in [
+                (launch_env, [], [launcher, "--mode", "two words"]),
+                (env, [], []),  # removing the environment restores direct commands on reconfigure
+                ({**launch_env, cmake_launcher: launcher}, [], [launcher]),
+                (launch_env, [f"-D{cmake_launcher}="], []),
+            ]:
+                with self.subTest(prefix=prefix):
+                    expected = {}
+                    for output, cmd in direct.items():
+                        i = cmd.index(host_cjc)
+                        expected[output] = cmd[:i] + prefix + cmd[i:]
+                    self.assertEqual(commands(settings, *extra), expected)
+
+            path_cjc.unlink()
+            path_cjc.touch(mode=0o755)
+            with self.assertRaisesRegex(AssertionError, "must provide the public cjc selected on PATH"):
+                commands(launch_env, f"-D{cmake_launcher}={launcher}")
 
     def test_architecture_including_nested_zlib(self):
         out, _, _ = self.configure()
