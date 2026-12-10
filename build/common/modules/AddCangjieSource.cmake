@@ -5,6 +5,16 @@
 #
 # See https://cangjie-lang.cn/pages/LICENSE for license information.
 
+# A CMake setting (including an empty one) overrides the environment defaults.
+# Interpret the launcher as a semicolon-separated argv prefix so paths can contain spaces.
+if(NOT DEFINED CMAKE_CANGJIE_COMPILER_LAUNCHER)
+    if(DEFINED ENV{CMAKE_CANGJIE_COMPILER_LAUNCHER})
+        set(CMAKE_CANGJIE_COMPILER_LAUNCHER "$ENV{CMAKE_CANGJIE_COMPILER_LAUNCHER}")
+    else()
+        set(CMAKE_CANGJIE_COMPILER_LAUNCHER "$ENV{CANGJIE_COMPILER_LAUNCHER}")
+    endif()
+endif()
+
 set(CANGJIE_LIB_DIR "modules")
 string(TOLOWER "${CMAKE_BUILD_TYPE}" lowercase_build_type)
 
@@ -216,7 +226,7 @@ function(add_cangjie_macro_library_in_local target_name)
             OUTPUT ${output_full_name} ${output_cjo_full_name}
             COMMAND ${CMAKE_COMMAND} -E make_directory ${output_dir}
             COMMAND ${CMAKE_COMMAND} -E env ${_macro_compile_env}
-                    ${COMPILE_CMD}
+                    ${CMAKE_CANGJIE_COMPILER_LAUNCHER} ${COMPILE_CMD}
             COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_plugin_manager_dylib}" "${output_dir}/"
             DEPENDS ${resolved_depends} ${source_files} ${CANGJIELIB_SOURCE_DIR}
             COMMENT "Generating ${target_name}"
@@ -226,7 +236,7 @@ function(add_cangjie_macro_library_in_local target_name)
             OUTPUT ${output_full_name} ${output_cjo_full_name}
             COMMAND ${CMAKE_COMMAND} -E make_directory ${output_dir}
             COMMAND ${CMAKE_COMMAND} -E env ${_macro_compile_env}
-                    ${COMPILE_CMD}
+                    ${CMAKE_CANGJIE_COMPILER_LAUNCHER} ${COMPILE_CMD}
             DEPENDS ${resolved_depends} ${source_files} ${CANGJIELIB_SOURCE_DIR}
             COMMENT "Generating ${target_name}"
             VERBATIM)
@@ -531,7 +541,7 @@ function(add_cangjie_library target_name
                 COMMAND ${CMAKE_COMMAND} -E copy_if_different
                     "${_cj_plugin_manager_dylib}" "${CMAKE_CURRENT_BINARY_DIR}/"
                 COMMAND ${CMAKE_COMMAND} -E env ${_cj_lib_compile_env}
-                        ${COMPILE_CMD}
+                        ${CMAKE_CANGJIE_COMPILER_LAUNCHER} ${COMPILE_CMD}
                 DEPENDS ${resolved_depends} ${source_files} ${CANGJIELIB_SOURCE_DIR}
                 COMMENT "Generating ${target_name}"
                 VERBATIM)
@@ -540,7 +550,7 @@ function(add_cangjie_library target_name
                 OUTPUT ${output_full_name}
                 COMMAND ${CMAKE_COMMAND} -E make_directory ${output_dir}
                 COMMAND ${CMAKE_COMMAND} -E env ${_cj_lib_compile_env}
-                        ${COMPILE_CMD}
+                        ${CMAKE_CANGJIE_COMPILER_LAUNCHER} ${COMPILE_CMD}
                 DEPENDS ${resolved_depends} ${source_files} ${CANGJIELIB_SOURCE_DIR}
                 COMMENT "Generating ${target_name}"
                 VERBATIM)
@@ -581,7 +591,7 @@ function(add_cangjie_library target_name
                 ${target_name}_bc ALL
                 COMMAND ${CMAKE_COMMAND} -E make_directory ${output_bc_dir}
                 COMMAND ${CMAKE_COMMAND} -E env ${_cj_bc_compile_env}
-                        ${COMPILE_BC_CMD}
+                        ${CMAKE_CANGJIE_COMPILER_LAUNCHER} ${COMPILE_BC_CMD}
                 BYPRODUCTS ${output_lto_bc_full_name}
                 # The ${target_name}_bc depends on ${target_name} so they will not run simultaneously. <target> and <target>_bc
                 # compile the same package, which means they may write the same bc cache file. Running simultaneously
@@ -594,7 +604,7 @@ function(add_cangjie_library target_name
                 OUTPUT ${output_lto_bc_full_name}
                 COMMAND ${CMAKE_COMMAND} -E make_directory ${output_bc_dir}
                 COMMAND ${CMAKE_COMMAND} -E env ${_cj_lib_compile_env}
-                        ${COMPILE_BC_CMD}
+                        ${CMAKE_CANGJIE_COMPILER_LAUNCHER} ${COMPILE_BC_CMD}
                 # ${target_name}_bc depends on ${target_name} so they will not run simultaneously. <target> and <target>_bc
                 # compile the same package, which means they may write the same bc cache file. Running simultaneously
                 # may cause IO error on windows in some cases.

@@ -263,7 +263,7 @@ if(STDX_HOST_CLOSURE_ENABLED)
             # 1) host cjc -> static archive (.a)
             COMMAND ${CMAKE_COMMAND} -E env
                 ${_host_compile_env}
-                ${STDX_HOST_CJC}
+                ${CMAKE_CANGJIE_COMPILER_LAUNCHER} "${STDX_HOST_CJC}"
                 --no-sub-pkg
                 --trimpath ${CMAKE_SOURCE_DIR}/src/
                 --output-type=staticlib
@@ -327,7 +327,7 @@ if(STDX_HOST_CLOSURE_ENABLED)
             COMMAND ${CMAKE_COMMAND} -E make_directory ${STDX_HOST_STDX_LIB_DIR}
             COMMAND ${CMAKE_COMMAND} -E env
                 ${_host_fb_env}
-                ${STDX_HOST_CJC}
+                ${CMAKE_CANGJIE_COMPILER_LAUNCHER} "${STDX_HOST_CJC}"
                 --no-sub-pkg
                 --trimpath ${_fb_src}/
                 --output-type=staticlib
