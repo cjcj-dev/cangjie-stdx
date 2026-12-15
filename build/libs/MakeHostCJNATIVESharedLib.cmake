@@ -91,7 +91,12 @@ if(STDX_HOST_CLOSURE_ENABLED)
     # Host link recipe mirrors MakeCJNATIVEStdSharedLib.cmake, but keyed off CMAKE_HOST_*
     # (not DARWIN/MINGW target flags).
     set(STDX_HOST_BASE_LINK_FLAGS)
-    set(STDX_HOST_BASE_LINK_LIBS -lcangjie-runtime -lboundscheck)
+    set(STDX_HOST_BASE_LINK_LIBS -lcangjie-runtime)
+    if(EXISTS "${STDX_HOST_RUNTIME_LIB_PATH}/libboundscheck${STDX_HOST_SHLIB_SUFFIX}"
+       OR EXISTS "${STDX_HOST_RUNTIME_LIB_PATH}/libboundscheck.dll.a"
+       OR EXISTS "${STDX_HOST_CJ_LIB_PATH}/libboundscheck.a")
+        list(APPEND STDX_HOST_BASE_LINK_LIBS -lboundscheck)
+    endif()
     # The public GCC toolchain input describes a native build. Never leak a
     # cross-target GCC installation into the separately selected host driver.
     # Host custom commands also bypass directory add_link_options.
@@ -112,17 +117,22 @@ if(STDX_HOST_CLOSURE_ENABLED)
             -shared
             -static
             -Wl,--no-insert-timestamp
-            -Wl,--export-all-symbols
-            "${STDX_HOST_CJ_LIB_PATH}/section.o"
-            "${STDX_HOST_CJ_LIB_PATH}/cjstart.o")
+            -Wl,--export-all-symbols)
+        if(EXISTS "${STDX_HOST_CJ_LIB_PATH}/section.o")
+            list(APPEND STDX_HOST_BASE_LINK_FLAGS "${STDX_HOST_CJ_LIB_PATH}/section.o")
+        endif()
+        list(APPEND STDX_HOST_BASE_LINK_FLAGS "${STDX_HOST_CJ_LIB_PATH}/cjstart.o")
         list(APPEND STDX_HOST_BASE_LINK_LIBS -lm -lclang_rt-builtins)
     elseif(CMAKE_HOST_APPLE)
         list(APPEND STDX_HOST_BASE_LINK_FLAGS -dynamiclib -rpath @loader_path)
     else()
         list(APPEND STDX_HOST_BASE_LINK_FLAGS
             -shared
-            -Wl,-z,relro,-z,now,-z,noexecstack
-            "-Wl,-T,${STDX_HOST_CJ_LIB_PATH}/cjld.shared.lds"
+            -Wl,-z,relro,-z,now,-z,noexecstack)
+        if(EXISTS "${STDX_HOST_CJ_LIB_PATH}/cjld.shared.lds")
+            list(APPEND STDX_HOST_BASE_LINK_FLAGS "-Wl,-T,${STDX_HOST_CJ_LIB_PATH}/cjld.shared.lds")
+        endif()
+        list(APPEND STDX_HOST_BASE_LINK_FLAGS
             "${STDX_HOST_CJ_LIB_PATH}/cjstart.o"
             -Wl,--hash-style=both
             -Wl,--no-undefined
