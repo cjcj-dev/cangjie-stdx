@@ -13,6 +13,8 @@ macro(to_link_library_option lib_name)
     endif()
 endmacro()
 
+include("${CMAKE_CURRENT_LIST_DIR}/StdXLinker.cmake")
+
 function(make_cangjie_lib target_name)
     set(options IS_SHARED IS_MACRO ALLOW_UNDEFINED)
     set(oneValueArgs IOS_DEPLOYMENT_VERSION)
@@ -59,11 +61,15 @@ function(make_cangjie_lib target_name)
         list(APPEND flags_to_compile "--gcc-toolchain=${BUILD_GCC_TOOLCHAIN}")
     endif()
 
-    if(ANDROID OR (UNIX AND NOT DARWIN AND NOT OHOS AND EXISTS "$ENV{CANGJIE_HOME}/third_party/llvm/bin/ld.lld"))
-        # Use bundled ld.lld on Android and Linux ELF hosts so protected TypeInfo relocations
-        # and cjcj-emitted objects link cleanly without GNU BFD ld rejections.
+    if(ANDROID)
         list(APPEND flags_to_compile "-fuse-ld=$ENV{CANGJIE_HOME}/third_party/llvm/bin/ld.lld")
         set(linker_ld_library_path "$ENV{CANGJIE_HOME}/third_party/llvm/lib")
+    elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT OHOS AND NOT DARWIN AND NOT MINGW)
+        stdx_linux_lld_flags(lld_flags "$ENV{CANGJIE_HOME}" "${CMAKE_C_COMPILER_ID}")
+        if(lld_flags)
+            list(APPEND flags_to_compile ${lld_flags})
+            set(linker_ld_library_path "$ENV{CANGJIE_HOME}/third_party/llvm/lib")
+        endif()
     endif()
     
     if(MINGW)

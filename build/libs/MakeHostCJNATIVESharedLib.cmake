@@ -22,6 +22,7 @@ elseif(CMAKE_CROSSCOMPILING)
 endif()
 
 if(STDX_HOST_CLOSURE_ENABLED)
+    include("${CMAKE_CURRENT_LIST_DIR}/StdXLinker.cmake")
     set(_stdx_host_proc "${CMAKE_HOST_SYSTEM_PROCESSOR}")
     if(_stdx_host_proc STREQUAL "AMD64")
         set(_stdx_host_proc "x86_64")
@@ -95,18 +96,28 @@ if(STDX_HOST_CLOSURE_ENABLED)
     # The public GCC toolchain input describes a native build. Never leak a
     # cross-target GCC installation into the separately selected host driver.
     # Host custom commands also bypass directory add_link_options.
-    if(BUILD_GCC_TOOLCHAIN AND NOT CMAKE_CROSSCOMPILING AND NOT CMAKE_HOST_APPLE)
+    set(_stdx_host_driver_id "")
+    if((BUILD_GCC_TOOLCHAIN AND NOT CMAKE_CROSSCOMPILING AND NOT CMAKE_HOST_APPLE) OR
+       (CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux" AND EXISTS "${STDX_HOST_CANGJIE_HOME}/third_party/llvm/bin/ld.lld"))
         execute_process(COMMAND "${STDX_HOST_C_COMPILER}" --version
             RESULT_VARIABLE _stdx_host_cc_version_rc
             OUTPUT_VARIABLE _stdx_host_cc_version
             ERROR_VARIABLE _stdx_host_cc_version_error)
         if(NOT _stdx_host_cc_version_rc EQUAL 0)
-            message(FATAL_ERROR "Cannot identify host C driver ${STDX_HOST_C_COMPILER}: ${_stdx_host_cc_version_error}")
-        endif()
-        if(_stdx_host_cc_version MATCHES "clang version")
-            list(APPEND STDX_HOST_BASE_LINK_FLAGS "--gcc-toolchain=${BUILD_GCC_TOOLCHAIN}")
+            if(BUILD_GCC_TOOLCHAIN AND NOT CMAKE_CROSSCOMPILING AND NOT CMAKE_HOST_APPLE)
+                message(FATAL_ERROR "Cannot identify host C driver ${STDX_HOST_C_COMPILER}: ${_stdx_host_cc_version_error}")
+            endif()
+        elseif(_stdx_host_cc_version MATCHES "clang version")
+            set(_stdx_host_driver_id Clang)
+        elseif(_stdx_host_cc_version MATCHES "Free Software Foundation")
+            # The gcc driver may also be installed as cc.
+            set(_stdx_host_driver_id GNU)
         endif()
     endif()
+    if(BUILD_GCC_TOOLCHAIN AND NOT CMAKE_CROSSCOMPILING AND NOT CMAKE_HOST_APPLE AND _stdx_host_driver_id STREQUAL "Clang")
+        list(APPEND STDX_HOST_BASE_LINK_FLAGS "--gcc-toolchain=${BUILD_GCC_TOOLCHAIN}")
+    endif()
+    set(_stdx_host_link_command "${STDX_HOST_C_COMPILER}")
     if(CMAKE_HOST_WIN32)
         list(APPEND STDX_HOST_BASE_LINK_FLAGS
             -shared
@@ -124,8 +135,13 @@ if(STDX_HOST_CLOSURE_ENABLED)
         list(APPEND STDX_HOST_BASE_LINK_FLAGS
             -shared
             -Wl,-z,relro,-z,now,-z,noexecstack)
-        if(EXISTS "${STDX_HOST_CANGJIE_HOME}/third_party/llvm/bin/ld.lld")
-            list(APPEND STDX_HOST_BASE_LINK_FLAGS "-fuse-ld=${STDX_HOST_CANGJIE_HOME}/third_party/llvm/bin/ld.lld")
+        if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux")
+            stdx_linux_lld_flags(_host_lld_flags "${STDX_HOST_CANGJIE_HOME}" "${_stdx_host_driver_id}")
+            if(_host_lld_flags)
+                list(APPEND STDX_HOST_BASE_LINK_FLAGS ${_host_lld_flags})
+                list(PREPEND _stdx_host_link_command "${CMAKE_COMMAND}" -E env
+                    "LD_LIBRARY_PATH=${STDX_HOST_CANGJIE_HOME}/third_party/llvm/lib:$ENV{LD_LIBRARY_PATH}")
+            endif()
         endif()
         if(EXISTS "${STDX_HOST_CJ_LIB_PATH}/cjld.shared.lds")
             list(APPEND STDX_HOST_BASE_LINK_FLAGS "-Wl,-T,${STDX_HOST_CJ_LIB_PATH}/cjld.shared.lds")
@@ -246,7 +262,7 @@ if(STDX_HOST_CLOSURE_ENABLED)
                 -DEXTRACT_DIR=${_host_extract_dir}
                 -P ${STDX_HOST_EXTRACT_OBJECT_SCRIPT}
             # 3) host C compiler -> shared library (.so / .dylib / .dll)
-            COMMAND ${STDX_HOST_C_COMPILER}
+            COMMAND ${_stdx_host_link_command}
                 ${_host_link_flags}
                 -o ${_host_so}
                 ${_host_o}
