@@ -1,5 +1,8 @@
 # Configure with Ninja on Linux, then run ctest in the build directory.
-# This fixture checks generated commands only. No SDK or cross tools required.
+# Default: check generated commands without an SDK or cross tools.
+# Native Linux x86_64: set STDX_BUILD to a build containing encoding.hex,
+# source the SDK, export STDX_HOST_CANGJIE_HOME and select CC and
+# -DSTDX_HOST_C_COMPILER. Build both recipes with cmake --build.
 cmake_minimum_required(VERSION 3.18)
 project(stdx_link_commands NONE)
 enable_testing()
@@ -14,6 +17,18 @@ set(TARGET_TRIPLE_DIRECTORY_PREFIX linux_x86_64)
 set(TRIPLE x86_64-linux-gnu)
 set(LINKER_OPTION_PREFIX -Wl,)
 add_custom_target(boundscheck)
+
+if(STDX_BUILD)
+    enable_language(C)
+    include("${root}/libs/MakeHostCJNATIVESharedLib.cmake")
+    configure_file("${STDX_BUILD}/lib/libboundscheck.so" lib/libboundscheck.so COPYONLY)
+    make_cangjie_lib(encoding.hex IS_SHARED
+        CANGJIE_STD_LIB_LINK std-core
+        OBJECTS "${STDX_BUILD}/modules/linux_x86_64_cjnative/stdx/encoding.hex.o")
+    make_host_cangjie_shared_lib(encoding.hex
+        SOURCE_DIR "${root}/../src/stdx/encoding/hex" STD_LINK std-core)
+    return()
+endif()
 
 function(check_recipe name compiler host platform)
     set(target_sdk "${CMAKE_BINARY_DIR}/${name}/target")
