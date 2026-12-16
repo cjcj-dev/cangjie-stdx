@@ -9,7 +9,6 @@
 #include <stddef.h>
 #include <stdlib.h>
 #include <pthread.h>
-#include "securec.h"
 #include "api.h"
 #include "opensslSymbols.h"
 

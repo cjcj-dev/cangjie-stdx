@@ -101,5 +101,4 @@ DevEco Studio 自带 OpenHarmony 交叉编译工具链，无需设置上面的�
 
 - 找不到 OPENSSL：请检查是否配置了环境变量 OPENSSL_ROOT_DIR，并且 OPENSSL_ROOT_DIR/lib 目录下包含 openssl 动态库。
 - stdx 编译过程中 zlib 编译失败：首先检查 third_party/zlib 目录下是否包含 zlib 源文件，如果没有则是代码拉取失败，请检查网络连接。如果有请检查 cmake 版本是否符合要求（>= 3.16.5 且 < 4）。
-- windows 平台编译时出现 vsnprintf_s 重复定义：请检查 gcc 是否是依赖中的 mingw-w64 提供的。
 - 编译时出现 undefined reference to `CJ_XXX`：改为依赖 stdx 动态库，或在项目的 cjpm.toml 文件的 `compile-option` 中手动添加 `-lstdx.encoding.jsonFFI -lstdx.encoding.json.streamFFI -lstdx.compress.zlibFFI -lstdx.compress.tarFFI -lstdx.crypto.keysFFI -lstdx.crypto.x509FFI -lstdx.net.tlsFFI -lcangjie-dynamicLoader-opensslFFI`。

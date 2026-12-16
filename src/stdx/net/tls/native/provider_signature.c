@@ -20,10 +20,10 @@
 #include <string.h>
 #include <strings.h>
 #include <ctype.h>
-#include <stdlib.h>
+#include <stdio.h>
 #include "provider.h"
 #include "opensslSymbols.h"
-#include "securec.h"
+#include "native_memory.h"
 
 static _Atomic int LIB_NUM = 0; /* Library number for error reporting */
 
@@ -86,23 +86,42 @@ static int KeylessSigSetCtxParams(void* vctx, const OSSL_PARAM params[]);
 static size_t DigestLenFor(const char* name);
 static size_t RsaModulusBits(const unsigned char* n, size_t nLen);
 
+/* Digest names are truncated to fit, and parameter strings may have no NUL. */
+static void CopyDigestName(char* dest, size_t capacity, const char* source, size_t sourceSize)
+{
+    if (dest == NULL || capacity == 0) {
+        return;
+    }
+    size_t length = 0;
+    if (source != NULL) {
+        while (length < capacity - 1 && length < sourceSize && source[length] != '\0') {
+            ++length;
+        }
+        if (length > 0) {
+            memmove(dest, source, length);
+        }
+    }
+    dest[length] = '\0';
+    dest[capacity - 1] = '\0';
+}
+
 /* Normalize digest name (in-place). */
 static void NormalizeMd(char* name, size_t capacity)
 {
-    if (!name) {
+    if (name == NULL || capacity == 0) {
         return;
     }
-    for (size_t i = 0; name[i] != '\0' && i + 1 < capacity; ++i) {
+    name[capacity - 1] = '\0';
+    for (size_t i = 0; name[i] != '\0'; ++i) {
         name[i] = (char)tolower((unsigned char)name[i]);
     }
     if (strcmp(name, "sha2-256") == 0) {
-        strncpy_s(name, capacity, "sha256", capacity);
+        memcpy(name, "sha256", sizeof("sha256"));
     } else if (strcmp(name, "sha2-384") == 0) {
-        strncpy_s(name, capacity, "sha384", capacity);
+        memcpy(name, "sha384", sizeof("sha384"));
     } else if (strcmp(name, "sha2-512") == 0) {
-        strncpy_s(name, capacity, "sha512", capacity);
+        memcpy(name, "sha512", sizeof("sha512"));
     }
-    name[capacity - 1] = '\0';
 }
 
 /**
@@ -131,7 +150,7 @@ static int Mgf1(unsigned char* mask, size_t maskLen, const unsigned char* seed, 
     int mdSize = DYN_EVP_MD_get_size(md, dynMsg);
     size_t mdLen = mdSize > 0 ? (size_t)mdSize : 0;
 
-    if (mdLen == 0) {
+    if (mdLen == 0 || mdLen > EVP_MAX_MD_SIZE) {
         KEYLESS_CHECK_DYNMSG_RETURN(dynMsg, "EVP_MD_get_size", 0);
         return 0;
     }
@@ -159,7 +178,7 @@ static int Mgf1(unsigned char* mask, size_t maskLen, const unsigned char* seed, 
         if (toCopy > mdLen) {
             toCopy = mdLen;
         }
-        (void)memcpy_s(mask + offset, toCopy, digest, toCopy);
+        memcpy(mask + offset, digest, toCopy);
         offset += toCopy;
     }
     DYN_EVP_MD_CTX_free(ctx, dynMsg);
@@ -224,15 +243,14 @@ static int KeylessPssComputeDigest(const EVP_MD* hashMd, const unsigned char* mh
         KeylessCheckDynMsg(dynMsg, "CRYPTO_secure_malloc");
         return 0;
     }
-    (void)memset_s(mprime, prefixZeroLen, 0x00, prefixZeroLen);
-    int ret = memcpy_s(mprime + prefixZeroLen, hashLen + saltLen, mhash, hashLen);
-    if (ret != 0) {
+    memset(mprime, 0, prefixZeroLen);
+    if (!StdXCopyBytes(mprime + prefixZeroLen, hashLen + saltLen, mhash, hashLen)) {
         DYN_OPENSSL_secure_free(mprime, dynMsg);
         return 0;
     }
 
     if (saltLen > 0) {
-        (void)memcpy_s(mprime + prefixZeroLen + hashLen, saltLen, salt, saltLen);
+        memcpy(mprime + prefixZeroLen + hashLen, salt, saltLen);
     }
 
     EVP_MD_CTX* hash_ctx = DYN_EVP_MD_CTX_new(dynMsg);
@@ -259,10 +277,10 @@ static int KeylessPssPopulateDb(unsigned char* db, size_t dbLen, const unsigned 
         return 0;
     }
     size_t psLen = dbLen - saltLen - 1;
-    (void)memset_s(db, psLen, 0x00, psLen);
+    memset(db, 0x00, psLen);
     db[psLen] = 0x01;
     if (saltLen > 0) {
-        (void)memcpy_s(db + psLen + 1, saltLen, salt, saltLen);
+        memcpy(db + psLen + 1, salt, saltLen);
     }
     return 1;
 }
@@ -319,7 +337,7 @@ static int EncodePss(unsigned char* em, size_t emLen, size_t em_bits, const unsi
         saltLen = (int)hashLen;
     }
     size_t saltSize = (size_t)saltLen;
-    if (emLen < hashLen + saltSize + 2) {
+    if (hashLen == 0 || hashLen > EVP_MAX_MD_SIZE || emLen < hashLen + 2 || saltSize > emLen - hashLen - 2) {
         return 0;
     }
 
@@ -350,8 +368,8 @@ static int EncodePss(unsigned char* em, size_t emLen, size_t em_bits, const unsi
         goto done;
     }
 
-    (void)memcpy_s(em, dbLen, db, dbLen);
-    (void)memcpy_s(em + dbLen, hashLen, digest, hashLen);
+    memcpy(em, db, dbLen);
+    memcpy(em + dbLen, digest, hashLen);
     em[emLen - 1] = 0xBC;
     ok = 1;
 
@@ -397,15 +415,17 @@ static int EncodePkcs1V15(unsigned char* em, size_t emLen, const unsigned char* 
     if (!em || !digestinfo) {
         return 0;
     }
-    if (emLen < digestinfoLen + 11) {
+    if (emLen < 11 || digestinfoLen > emLen - 11) {
         return 0;
     }
     size_t psLen = emLen - digestinfoLen - 3;
     em[0] = 0x00;
     em[1] = 0x01;
-    (void)memset_s(em + 2, psLen, 0xFF, psLen);
+    memset(em + 2, 0xFF, psLen);
     em[2 + psLen] = 0x00;
-    (void)memcpy_s(em + 3 + psLen, digestinfoLen, digestinfo, digestinfoLen);
+    if (digestinfoLen > 0) {
+        (void)StdXCopyBytes(em + 3 + psLen, digestinfoLen, digestinfo, digestinfoLen);
+    }
     return 1;
 }
 
@@ -625,15 +645,13 @@ static int KeylessSigSignInit(void* vctx, void* keydata, const OSSL_PARAM params
     }
 
     if (!c->digestName[0]) {
-        strncpy_s(c->digestName, DIGEST_NAME_MAX_LEN, "sha256", sizeof(c->digestName) - 1);
-        c->digestName[sizeof(c->digestName) - 1] = '\0';
+        CopyDigestName(c->digestName, sizeof(c->digestName), "sha256", sizeof("sha256"));
     }
     NormalizeMd(c->digestName, sizeof(c->digestName));
     c->mdLen = DigestLenFor(c->digestName);
 
     if (c->padMode == RSA_PKCS1_PSS_PADDING && !c->mgf1Name[0]) {
-        strncpy_s(c->mgf1Name, MGF1_NAME_MAX_LEN, c->digestName, sizeof(c->mgf1Name) - 1);
-        c->mgf1Name[sizeof(c->mgf1Name) - 1] = '\0';
+        CopyDigestName(c->mgf1Name, sizeof(c->mgf1Name), c->digestName, sizeof(c->digestName));
     }
     return 1;
 }
@@ -678,15 +696,13 @@ static int KeylessSigSetCtxParams(void* vctx, const OSSL_PARAM params[])
     }
 
     if ((p = DYN_OSSL_PARAM_locate_const(params, OSSL_SIGNATURE_PARAM_DIGEST, dynMsg)) && p->data_type == OSSL_PARAM_UTF8_STRING) {
-        strncpy_s(c->digestName, DIGEST_NAME_MAX_LEN, p->data, sizeof(c->digestName) - 1);
-        c->digestName[sizeof(c->digestName) - 1] = '\0';
+        CopyDigestName(c->digestName, sizeof(c->digestName), p->data, p->data_size);
         NormalizeMd(c->digestName, sizeof(c->digestName));
         c->mdLen = DigestLenFor(c->digestName);
     }
 
     if ((p = DYN_OSSL_PARAM_locate_const(params, OSSL_SIGNATURE_PARAM_MGF1_DIGEST, dynMsg)) && p->data_type == OSSL_PARAM_UTF8_STRING) {
-        strncpy_s(c->mgf1Name, MGF1_NAME_MAX_LEN, p->data, sizeof(c->mgf1Name) - 1);
-        c->mgf1Name[sizeof(c->mgf1Name) - 1] = '\0';
+        CopyDigestName(c->mgf1Name, sizeof(c->mgf1Name), p->data, p->data_size);
         NormalizeMd(c->mgf1Name, sizeof(c->mgf1Name));
     }
 
@@ -699,8 +715,7 @@ static int KeylessSigSetCtxParams(void* vctx, const OSSL_PARAM params[])
     }
 
     if (c->padMode == RSA_PKCS1_PSS_PADDING && c->digestName[0] && !c->mgf1Name[0]) {
-        strncpy_s(c->mgf1Name, MGF1_NAME_MAX_LEN, c->digestName, sizeof(c->mgf1Name) - 1);
-        c->mgf1Name[sizeof(c->mgf1Name) - 1] = '\0';
+        CopyDigestName(c->mgf1Name, sizeof(c->mgf1Name), c->digestName, sizeof(c->digestName));
     }
     KeylessCheckDynMsg(dynMsg, "KeylessSigSetCtxParams");
     return 1;
@@ -767,15 +782,21 @@ static int BuildRemoteAlg(KeylessSignCtx* c)
 {
     if (c->type == KEYLESS_KEY_TYPE_RSA) { /* RSA */
         const char* mode = (c->padMode == RSA_PKCS1_PSS_PADDING) ? "pss" : "pkcs1";
-        int ret = snprintf_s(c->algName, sizeof(c->algName), sizeof(c->algName) - 1, "rsa-raw-%s", mode);
-        return (ret == -1) ? 0 : 1;
+        int ret = snprintf(c->algName, sizeof(c->algName), "rsa-raw-%s", mode);
+        if (ret < 0) {
+            c->algName[0] = '\0';
+        }
+        return ret >= 0 && (size_t)ret < sizeof(c->algName);
     }
 
     if (c->type == KEYLESS_KEY_TYPE_EC) {
         const char* grp = KeylessKeyGetGroup(c->keyData);
         const char* gshort = grp ? grp : "unknown";
-        int ret = snprintf_s(c->algName, sizeof(c->algName), sizeof(c->algName) - 1, "ecdsa-%s-%s", gshort, c->digestName[0] ? c->digestName : "sha256");
-        return (ret == -1) ? 0: 1;
+        int ret = snprintf(c->algName, sizeof(c->algName), "ecdsa-%s-%s", gshort, c->digestName[0] ? c->digestName : "sha256");
+        if (ret < 0) {
+            c->algName[0] = '\0';
+        }
+        return ret >= 0 && (size_t)ret < sizeof(c->algName);
     }
 
     return 0;
@@ -866,13 +887,11 @@ static int KeylessRsaPreparePkcs1Payload(KeylessSignCtx* c, const unsigned char*
         if (desc->derLen + desc->hashLen > diBufSize) {
             return 0;
         }
-        int ret = memcpy_s(diBuf, diBufSize, desc->derPrefix, desc->derLen);
-        if (ret != 0) {
+        if (!StdXCopyBytes(diBuf, diBufSize, desc->derPrefix, desc->derLen)) {
             return 0;
         }
 
-        ret = memcpy_s(diBuf + desc->derLen, diBufSize - desc->derLen, hashSrc, desc->hashLen);
-        if (ret != 0) {
+        if (!StdXCopyBytes(diBuf + desc->derLen, diBufSize - desc->derLen, hashSrc, desc->hashLen)) {
             return 0;
         }
         digestinfo_ptr = diBuf;
@@ -921,16 +940,16 @@ static int KeylessRsaInvokeRemote(KeylessSignCtx* c, KeylessRemoteSignCb cb, uns
     }
 
     size_t got = (size_t)written;
-    if (got > modlen) {
+    if ((uint64_t)written > modlen) {
         free(remote);
         return 0;
     }
 
     size_t leading_zeros = modlen - got;
     if (leading_zeros) {
-        (void)memset_s(sig, leading_zeros, 0, leading_zeros);
+        memset(sig, 0, leading_zeros);
     }
-    (void)memcpy_s(sig + leading_zeros, got, remote, got);
+    (void)StdXCopyBytes(sig + leading_zeros, got, remote, got);
     if (siglen) {
         free(remote);
         *siglen = modlen;
@@ -1102,7 +1121,7 @@ static int KeylessEcdsaSign(KeylessSignCtx* c, KeylessRemoteSignCb cb, unsigned 
         return 0;
     }
 
-    if ((size_t)got > sigsize) {
+    if ((uint64_t)got > sigsize) {
         if (siglen) {
             *siglen = (size_t)got;
         }
@@ -1111,8 +1130,7 @@ static int KeylessEcdsaSign(KeylessSignCtx* c, KeylessRemoteSignCb cb, unsigned 
         return 0;
     }
 
-    int ret = memcpy_s(sig, sigsize, out, (size_t)got);
-    if (ret != 0) {
+    if (!StdXCopyBytes(sig, sigsize, out, (size_t)got)) {
         free(out);
         return 0;
     }
@@ -1184,8 +1202,7 @@ static int KeylessSigSign(void* vctx, unsigned char* sig, size_t* siglen, size_t
         return 0;
     }
     if (c->digestName[0] == '\0') {
-        strncpy_s(c->digestName, DIGEST_NAME_MAX_LEN, "sha256", sizeof(c->digestName) - 1);
-        c->digestName[sizeof(c->digestName) - 1] = '\0';
+        CopyDigestName(c->digestName, sizeof(c->digestName), "sha256", sizeof("sha256"));
     }
     if (c->mdLen == 0) {
         c->mdLen = DigestLenFor(c->digestName);
@@ -1317,8 +1334,7 @@ static int KeylessSigDigestSignInit(void* vctx, const char* mdname, void* keydat
     c->mgf1Name[0] = '\0';
 
     if (mdname) {
-        strncpy_s(c->digestName, DIGEST_NAME_MAX_LEN, mdname, sizeof(c->digestName) - 1);
-        c->digestName[sizeof(c->digestName) - 1] = '\0';
+        CopyDigestName(c->digestName, sizeof(c->digestName), mdname, sizeof(c->digestName) - 1);
         NormalizeMd(c->digestName, sizeof(c->digestName));
     }
 
@@ -1330,8 +1346,7 @@ static int KeylessSigDigestSignInit(void* vctx, const char* mdname, void* keydat
     }
     c->mdLen = DigestLenFor(c->digestName);
     if (c->type == KEYLESS_KEY_TYPE_RSA && c->padMode == RSA_PKCS1_PSS_PADDING && !c->mgf1Name[0]) {
-        strncpy_s(c->mgf1Name, MGF1_NAME_MAX_LEN, c->digestName, sizeof(c->mgf1Name) - 1);
-        c->mgf1Name[sizeof(c->mgf1Name) - 1] = '\0';
+        CopyDigestName(c->mgf1Name, sizeof(c->mgf1Name), c->digestName, sizeof(c->digestName));
     }
     return 1;
 }

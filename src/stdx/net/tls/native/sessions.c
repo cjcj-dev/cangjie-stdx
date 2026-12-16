@@ -7,7 +7,6 @@
  */
 
 #include <string.h>
-#include "securec.h"
 #include "api.h"
 #include "opensslSymbols.h"
 

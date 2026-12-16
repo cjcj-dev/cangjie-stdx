@@ -49,7 +49,10 @@ public open class FuzzDataProvider {
     public static unsafe func withNativeData(data: CPointer<UInt8>, length: Int64): FuzzDataProvider {
         let cangjieData: Array<UInt8> = Array(length, repeat: 0)
         let ptr: CPointerHandle<UInt8> = acquireArrayRawData(cangjieData)
-        memcpy_s(ptr.pointer, UIntNative(length), data, UIntNative(length))
+        if (length > 0 && length <= Int64(Int32.Max) && length <= cangjieData.size &&
+            !ptr.pointer.isNull() && !data.isNull()) {
+            memcpy(ptr.pointer, data, UIntNative(length))
+        }
         releaseArrayRawData(ptr)
         return FuzzDataProvider(cangjieData)
     }
@@ -126,7 +129,10 @@ public open class FuzzDataProvider {
         let buf = this.consumeBytesInner(byteCount)
         unsafe {
             let srcHandler = acquireArrayRawData(buf)
-            memcpy_s(dstPointer, UIntNative(byteCount), srcHandler.pointer, UIntNative(byteCount))
+            if (byteCount > 0 && byteCount <= Int64(Int32.Max) && byteCount <= buf.size &&
+                !dstPointer.isNull() && !srcHandler.pointer.isNull()) {
+                memcpy(dstPointer, srcHandler.pointer, UIntNative(byteCount))
+            }
             releaseArrayRawData(srcHandler)
         }
     }

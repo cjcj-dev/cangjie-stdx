@@ -29,7 +29,7 @@ foreign func exit(status: Int32): Unit
 foreign func _exit(status: Int32): Unit
 
 @FastNative
-foreign func memcpy_s(dest: CPointer<UInt8>, destMax: UIntNative, src: CPointer<UInt8>, count: UIntNative): Int32
+foreign func memcpy(dest: CPointer<UInt8>, src: CPointer<UInt8>, count: UIntNative): CPointer<UInt8>
 
 @FastNative
 foreign func CJ_fix_to_utf8(data: CPointer<UInt8>, dataLen: Int64): Int64

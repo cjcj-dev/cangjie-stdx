@@ -45,10 +45,8 @@ graph result must not be reported as completing these dynamic modes.
 The following describes the prior fixture at
 `b2c7d64d864d56a3ea5d597351a12eaeefd7b8ae`. Its separate official-H/target pairing
 is historical evidence, not a supported current explicit-executor configuration.
-`host-closure.test.mjs` is retained unchanged with its original assertions and
-failure reproduction; do not run that old pairing against the current candidate
-or transfer its pass to the public-launcher consumer. Use the current regression
-above for the new contract.
+`host-closure.test.mjs` retains its original assertions and failure reproduction.
+Use the current regression above to test the public launcher.
 
 The SDK supplies `STDX_HOST_CANGJIE_HOME` for its actual execution-host SDK,
 separately from target `CANGJIE_HOME`. Public `build.py build` resolves relative
@@ -67,7 +65,7 @@ not an installed target stdx package.
 
 * `TEST_HOST_SDK`: existing official host SDK.
 * `TEST_TARGET_SDK`: paired target SDK used by the normal target producer.
-* `TEST_STDX_DEPENDENCIES`: existing zlib and bounds source directories.
+* `TEST_STDX_DEPENDENCIES`: a directory containing the zlib source.
 * `TEST_FLATC`: an already normally produced, executable host flatc.
 * `TEST_FLATBUFFER_SUPPORT`: corresponding Cangjie support sources.
 

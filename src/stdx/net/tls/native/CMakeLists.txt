@@ -64,7 +64,6 @@ if(CANGJIE_CODEGEN_CJNATIVE_BACKEND)
     # tls.ffi compile .so
     set(CMAKE_BUILD_WITH_INSTALL_RPATH ON)
     target_link_libraries(${libname}-shared cangjie-dynamicLoader-opensslFFI-shared)
-    target_link_libraries(${libname}-shared boundscheck)
     if(MINGW)
         target_link_options(${libname}-shared PRIVATE -pthread -Wl,--export-all-symbols)
         target_link_libraries(${libname}-shared crypt32)

@@ -92,11 +92,6 @@ if(STDX_HOST_CLOSURE_ENABLED)
     # (not DARWIN/MINGW target flags).
     set(STDX_HOST_BASE_LINK_FLAGS)
     set(STDX_HOST_BASE_LINK_LIBS -lcangjie-runtime)
-    if(EXISTS "${STDX_HOST_RUNTIME_LIB_PATH}/libboundscheck${STDX_HOST_SHLIB_SUFFIX}"
-       OR EXISTS "${STDX_HOST_RUNTIME_LIB_PATH}/libboundscheck.dll.a"
-       OR EXISTS "${STDX_HOST_CJ_LIB_PATH}/libboundscheck.a")
-        list(APPEND STDX_HOST_BASE_LINK_LIBS -lboundscheck)
-    endif()
     # The public GCC toolchain input describes a native build. Never leak a
     # cross-target GCC installation into the separately selected host driver.
     # Host custom commands also bypass directory add_link_options.

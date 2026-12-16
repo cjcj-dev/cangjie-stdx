@@ -16,10 +16,10 @@
 #include <openssl/core_names.h>
 #include <openssl/params.h>
 #include <openssl/bn.h>
-#include "securec.h"
 #include "provider.h"
 #include "api.h"
 #include "opensslSymbols.h"
+#include "native_memory.h"
 
 #define MAX_CERT_COUNT 256
 
@@ -35,7 +35,7 @@ static int CjPemPasswordCb(char* buf, int size, int rwflag, void* userdata)
     }
 
     size_t len = strlen((const char*)userdata) + 1;
-    if (memcpy_s(buf, size, userdata, len) == EOK) {
+    if (size > 0 && StdXCopyBytes(buf, (size_t)size, userdata, len)) {
         return (int)len;
     }
 

@@ -14,7 +14,6 @@
 #include <stdint.h>
 #include <limits.h>
 #include <string.h>
-#include "securec.h"
 #include "api.h"
 
 extern bool DYN_CJCheckKeyType(void* pkey, int keyType, DynMsg* dynMsg)

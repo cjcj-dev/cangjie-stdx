@@ -18,9 +18,6 @@ foreign func CJ_JSON_FloatPrint(num: Float64, dest: CPointer<UInt8>, destSize: I
 @FastNative
 foreign func strlen(str: CPointer<UInt8>): UIntNative
 
-@FastNative
-foreign func memcpy_s(dest: CPointer<UInt8>, destMax: UIntNative, src: CPointer<UInt8>, count: UIntNative): Int32
-
 public interface JsonSerializable {
     func toJson(w: JsonWriter): Unit
 }

@@ -11,7 +11,6 @@
 #include <string.h>
 
 #include "json_string_escape.h"
-#include "securec.h"
 
 int64_t CJ_JSON_ReplaceEscapeChar(const uint8_t* input, int64_t inputlen, uint8_t* buffer, bool htmlSafe)
 {
@@ -163,27 +162,23 @@ double CJ_JSON_ParseFloat64(const uint8_t* data, int64_t start, int64_t end)
         return 0.0;
     }
 
+    if (data == NULL || start < 0 || (uint64_t)end > SIZE_MAX || end - start >= INT32_MAX) {
+        return HUGE_VAL;
+    }
+
     // Create a null-terminated temporary buffer
     int64_t len = end - start;
     char stackTemp[512];
     char* temp = stackTemp;
 
     if (len >= (int64_t)sizeof(stackTemp)) {
-        if ((uint64_t)len >= SIZE_MAX) {
-            return HUGE_VAL;
-        }
         temp = (char*)malloc((size_t)len + 1);
         if (temp == NULL) {
             return HUGE_VAL;
         }
     }
 
-    if (memcpy_s(temp, (size_t)len + 1, data + start, (size_t)len) != EOK) {
-        if (temp != stackTemp) {
-            free(temp);
-        }
-        return HUGE_VAL;
-    }
+    memcpy(temp, data + start, (size_t)len);
     temp[len] = '\0';
     double result = strtod(temp, NULL);
     if (temp != stackTemp) {

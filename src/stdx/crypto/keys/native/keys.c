@@ -14,9 +14,9 @@
 #include <stdint.h>
 #include <limits.h>
 #include <string.h>
-#include "securec.h"
 #include "api.h"
 #include "opensslSymbols.h"
+#include "native_memory.h"
 
 #define CJKEYS_FAIL (-1)
 #define CJKEYS_OK 1
@@ -75,7 +75,7 @@ static int DYN_CjPemPasswordCb(char* buf, int size, int rwflag, void* userdata)
         return 0;
     }
     size_t len = strlen((const char*)userdata) + 1;
-    if (memcpy_s(buf, (size_t)(unsigned int)(size), userdata, len) == EOK) {
+    if (size > 0 && StdXCopyBytes(buf, (size_t)size, userdata, len)) {
         return (int)len - 1;
     }
     return 0;
@@ -205,7 +205,7 @@ static EVP_PKEY* DecryptKey(
     // already normalized so we HAVE to copy to a buffer of the proper size.
     // If we pass the original pointer to openssl directly, we may pass garbage or even cause crash
     unsigned char ivCopy[EVP_MAX_IV_LENGTH] = {};
-    if (memcpy_s((void*)ivCopy, sizeof(ivCopy), params->iv, params->ivLength) != EOK) {
+    if (!StdXCopyBytes(ivCopy, sizeof(ivCopy), params->iv, params->ivLength)) {
         X509HandleError(exception, "IV length is wrong", dynMsg);
         return NULL;
     }
@@ -223,7 +223,7 @@ static EVP_PKEY* DecryptKey(
         X509HandleError(exception, "Failed to construct decryption key", dynMsg);
         return NULL;
     }
-    (void)memset_s((void*)params->password, passwordLength, 0, passwordLength);
+    StdXClearSecret((void*)params->password, passwordLength);
     unsigned char* decryptedKeyBuffer = DYN_OPENSSL_secure_malloc(KEY_BUFFER_SIZE, dynMsg);
     if (decryptedKeyBuffer == NULL) {
         X509HandleError(exception, "Failed to allocate buffer for key decryption", dynMsg);
@@ -281,7 +281,7 @@ static EVP_PKEY* LoadEncryptedKey(
             exception, "Failed to load private key, the password is incorrect or the key is corrupted", dynMsg);
     }
     DYN_BIO_vfree(mem, dynMsg);
-    (void)memset_s((void*)params->password, passwordLength, 0, passwordLength);
+    StdXClearSecret((void*)params->password, passwordLength);
 
     return pkey;
 }
@@ -417,7 +417,7 @@ static int32_t EncryptPrivateKey(EVP_PKEY* key, const char* password, char** res
     // the password buffer is heap-allocated by the Cangjie caller via LibC.mallocCString()
     // and is released afterwards with free(), which does not clear the memory; wipe it here
     // on every return path so that password material does not linger in the released heap block
-    (void)memset_s((void*)password, passwordLength, 0, passwordLength);
+    StdXClearSecret((void*)password, passwordLength);
     return result;
 }
 
@@ -519,7 +519,7 @@ extern int32_t DYN_CJX509EncryptPrivateKey(char* keyBody, size_t keySize, const 
         // keeping the wipe-on-every-return invariant intact (unreachable through
         // the public Cangjie API, which passes validated non-null pointers)
         if (password != NULL && password[0] != 0) {
-            (void)memset_s((void*)password, strlen(password), 0, strlen(password));
+            StdXClearSecret((void*)password, strlen(password));
         }
         return CJ_FAIL;
     }
@@ -531,7 +531,7 @@ extern int32_t DYN_CJX509EncryptPrivateKey(char* keyBody, size_t keySize, const 
         // defense in depth: unreachable through the public Cangjie API, which
         // validates the key DER at construction time, but wipe the password on
         // this early-return path too so every return path is covered
-        (void)memset_s((void*)password, strlen(password), 0, strlen(password));
+        StdXClearSecret((void*)password, strlen(password));
         return CJ_FAIL;
     }
     ret = EncryptPrivateKey(key, password, resultBody, resultSize, exception, dynMsg);
@@ -606,7 +606,7 @@ extern int32_t CJX509DecryptPrivateKey(const void* keyBody, size_t length, char*
     if (params->password != NULL) {
         size_t passwordLength = strlen(params->password);
         if (passwordLength > 0) {
-            (void)memset_s((void*)params->password, passwordLength, 0, passwordLength);
+            StdXClearSecret((void*)params->password, passwordLength);
         }
     }
     if (!key) {

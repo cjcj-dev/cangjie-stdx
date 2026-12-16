@@ -6,13 +6,13 @@
  * See https://cangjie-lang.cn/pages/LICENSE for license information.
  */
 
+#include <stdio.h>
 #include <stddef.h>
 #include <stdbool.h>
 
 #include <openssl/ssl.h>
 #include <openssl/err.h>
 
-#include "securec.h"
 #include "api.h"
 
 struct ExceptionDataS {
@@ -62,8 +62,9 @@ static void X509HandleErrorPutFromStack(BIO* buffer, DynMsg* dynMsg)
             if (dynMsg && dynMsg->found == false) {
                 return;
             }
-            if (snprintf_s(codeBuffer, sizeof(codeBuffer), sizeof(codeBuffer) - 1, " (%d)", reason) > 0) {
-                DYN_BIO_write(buffer, codeBuffer, (int)strlen(codeBuffer), dynMsg);
+            int printed = snprintf(codeBuffer, sizeof(codeBuffer), " (%d)", reason);
+            if (printed > 0 && (size_t)printed < sizeof(codeBuffer)) {
+                DYN_BIO_write(buffer, codeBuffer, printed, dynMsg);
             }
         }
     }

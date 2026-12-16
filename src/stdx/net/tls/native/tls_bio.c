@@ -10,9 +10,9 @@
 #include <string.h>
 #include <pthread.h>
 #include <stdatomic.h>
-#include "securec.h"
 #include "api.h"
 #include "opensslSymbols.h"
+#include "native_memory.h"
 
 typedef struct BioDataS {
     void* buffer;
@@ -126,8 +126,7 @@ static int BioRead(BIO* bio, char* resultBuffer, int length)
     char* buffer = (char*)data->buffer;
     buffer += data->position;
 
-    errno_t copyResult = memcpy_s(resultBuffer, resultBufferSize, (const void*)buffer, batchSize);
-    if (copyResult != EOK) {
+    if (!StdXCopyBytes(resultBuffer, resultBufferSize, buffer, batchSize)) {
         return -1;
     }
     data->position += batchSize;
@@ -143,7 +142,7 @@ static int BioWrite(BIO* bio, const char* sourceBuffer, int length)
     if (sourceBuffer == NULL && length == 0) {
         return 0;
     }
-    if (sourceBuffer == NULL || length == 0) {
+    if (sourceBuffer == NULL || length <= 0) {
         return -1;
     }
 
@@ -173,8 +172,7 @@ static int BioWrite(BIO* bio, const char* sourceBuffer, int length)
     char* buffer = (char*)data->buffer;
     buffer += data->position;
 
-    errno_t copyResult = memcpy_s((void*)buffer, remaining, (const void*)sourceBuffer, batchSize);
-    if (copyResult != EOK) {
+    if (!StdXCopyBytes(buffer, remaining, sourceBuffer, batchSize)) {
         return -1;
     }
     data->position += batchSize;

@@ -6,11 +6,11 @@
  * See https://cangjie-lang.cn/pages/LICENSE for license information.
  */
 
+#include <stdio.h>
 #include <openssl/ssl.h>
 #include <openssl/x509.h>
 #include <openssl/evp.h>
 #include <openssl/pkcs12.h>
-#include "securec.h"
 #include "api.h"
 
 static const char* BioToString(BIO* buffer, DynMsg* dynMsg)
@@ -35,8 +35,9 @@ static void FormatDescription(BIO* buffer, const char* typeName, int bits, DynMs
     }
     if (bits > 0) {
         char bitsBuffer[32] = {};
-        if (snprintf_s(bitsBuffer, sizeof(bitsBuffer), sizeof(bitsBuffer) - 1, "%s %d bits", typeName, bits) > 0) {
-            (void)DYN_BIO_write(buffer, bitsBuffer, (int)strlen(bitsBuffer), dynMsg);
+        int printed = snprintf(bitsBuffer, sizeof(bitsBuffer), "%s %d bits", typeName, bits);
+        if (printed > 0 && (size_t)printed < sizeof(bitsBuffer)) {
+            (void)DYN_BIO_write(buffer, bitsBuffer, printed, dynMsg);
             if (dynMsg && dynMsg->found == false) {
                 return;
             }

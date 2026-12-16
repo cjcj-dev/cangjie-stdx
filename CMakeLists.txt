@@ -201,49 +201,6 @@ if(NOT EXISTS ${CANGJIE_ZLIB_SOURCE_DIR})
 endif()
 include(Zlib)
 
-set(BOUNDSCHECK ${CMAKE_SOURCE_DIR}/third_party/boundscheck-v1.1.16)
-
-# Provide secure functions.
-if(NOT EXISTS ${BOUNDSCHECK})
-    set(REPOSITORY_PATH https://gitcode.com/openharmony/third_party_bounds_checking_function.git)
-    message(STATUS "Set boundscheck REPOSITORY_PATH: ${REPOSITORY_PATH}")
-    execute_process(
-        COMMAND "${CMAKE_COMMAND}" -E env
-                --unset=GIT_DIR
-                --unset=GIT_WORK_TREE
-                --unset=GIT_INDEX_FILE
-                git clone --branch OpenHarmony-v6.0-Release ${REPOSITORY_PATH} ${BOUNDSCHECK}
-    )
-endif()
-file(COPY ${CMAKE_MODULE_PATH}/BoundsCheck.cmake DESTINATION ${BOUNDSCHECK}/)
-file(RENAME ${BOUNDSCHECK}/BoundsCheck.cmake ${BOUNDSCHECK}/CMakeLists.txt)
-
-if(CANGJIE_CODEGEN_CJNATIVE_BACKEND)
-    add_subdirectory(third_party/boundscheck-v1.1.16)
-    if(DEFINED CANGJIE_CJPM_BUILD_SELF)
-        if(CANGJIE_CJPM_BUILD_SELF)
-            set(BOUNDSCHECK_DESTINATION_DYNAMIC ${TARGET_TRIPLE_DIRECTORY_PREFIX}_${CJNATIVE_BACKEND}${SANITIZER_SUBPATH}/dynamic/stdx)
-            set(BOUNDSCHECK_DESTINATION_STATIC ${TARGET_TRIPLE_DIRECTORY_PREFIX}_${CJNATIVE_BACKEND}${SANITIZER_SUBPATH}/static/stdx)
-        else()
-            set(BOUNDSCHECK_DESTINATION_DYNAMIC stdx)
-            set(BOUNDSCHECK_DESTINATION_STATIC stdx)
-        endif()
-    else()
-        set(BOUNDSCHECK_DESTINATION_DYNAMIC ${TARGET_TRIPLE_DIRECTORY_PREFIX}_${CJNATIVE_BACKEND}${SANITIZER_SUBPATH}/dynamic/stdx)
-        set(BOUNDSCHECK_DESTINATION_STATIC ${TARGET_TRIPLE_DIRECTORY_PREFIX}_${CJNATIVE_BACKEND}${SANITIZER_SUBPATH}/static/stdx)
-    endif()
-    install(
-        TARGETS boundscheck
-        RUNTIME
-            DESTINATION
-            ${BOUNDSCHECK_DESTINATION_DYNAMIC} # RUNTIME includes DLLs. This takes effect on Windows.
-        LIBRARY
-            DESTINATION
-            ${BOUNDSCHECK_DESTINATION_DYNAMIC} # LIBRARY includes shared libraries except DLLs.
-    )
-    install(TARGETS boundscheck-static DESTINATION ${BOUNDSCHECK_DESTINATION_STATIC})
-endif()
-
 add_subdirectory(src)
 
 add_subdirectory(third_party)

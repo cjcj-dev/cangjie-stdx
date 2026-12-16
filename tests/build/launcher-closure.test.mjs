@@ -8,7 +8,7 @@ const configurationMode=mode==='configure-closure'||mode==='configure-native';
 assert(path.isAbsolute(sdk));const tuple='linux_x86_64_cjnative';
 const build=source+'/build_temp/build',closure=build+'/host-closure',out=base+'/evidence-'+mode;
 fs.mkdirSync(out);const rows=[];
-const env={...process.env,PATH:sdk+'/bin:/usr/lib/llvm-15/bin:/usr/local/bin:/usr/bin:/bin',
+const env={...process.env,PATH:sdk+'/bin:'+sdk+'/third_party/llvm/bin:/usr/lib/llvm-15/bin:/usr/local/bin:/usr/bin:/bin',
  CANGJIE_HOME:sdk,STDX_HOST_CANGJIE_HOME:sdk,CANGJIE_SCHEMA_DIR:sdk+'/schema',CANGJIE_PATH:'',
  LD_LIBRARY_PATH:sdk+'/runtime/lib/'+tuple+':'+sdk+'/lib/'+tuple,
  cjHeapSize:'6GB',PYTHONDONTWRITEBYTECODE:'1',CMAKE_BUILD_PARALLEL_LEVEL:'1'};
@@ -56,7 +56,7 @@ let status='FAILED';
 try{
  if(mode==='normal'){
   const deps=process.env.TEST_DEPS;
-  for(const name of ['zlib','boundscheck-v1.1.16'])fs.cpSync(deps+'/'+name,source+'/third_party/'+name,{recursive:true,filter:p=>path.basename(p)!=='.git'});
+  fs.cpSync(deps+'/zlib',source+'/third_party/zlib',{recursive:true,filter:p=>path.basename(p)!=='.git'});
   fs.copyFileSync(source+'/CMakeLists.txt',out+'/root.original');
   // FlatBuffers is produced through the canonical installed-SDK dependency graph.
   fs.appendFileSync(source+'/CMakeLists.txt',`
@@ -122,10 +122,9 @@ configuration_only("\${CMAKE_SOURCE_DIR}")
     const cache=fs.readFileSync(dir+'/CMakeCache.txt','utf8');
     assert(cache.split('\n').includes('BUILD_GCC_TOOLCHAIN:UNINITIALIZED='+(cross?'':gccToolchain)),
       'public native toolchain selection reaches the actual cache');
-    // BoundsCheck.cmake defines the C library; syntax/native/CMakeLists.txt
-    // defines the AstApi object target. Zlib.cmake configures a separate graph.
+    // Query the JSON C and AstApi C++ object targets. Zlib uses a separate graph.
     // All queries name production targets, independent of EXCLUDE_FROM_ALL.
-    const nativeTargets=['boundscheck','stdx.syntaxFFI-objs'],zlibTargets=['zlib','zlibstatic'];
+    const nativeTargets=['stdx.encoding.jsonFFI-objs','stdx.syntaxFFI-objs'],zlibTargets=['zlib','zlibstatic'];
     run(label+'-native-query',['ninja','-C',dir,'-t','query',...nativeTargets]);
     run(label+'-native-commands',['ninja','-C',dir,'-t','commands',...nativeTargets]);
     run(label+'-zlib-query',['ninja','-C',dir+'/third_party/zlib-build','-t','query',...zlibTargets]);

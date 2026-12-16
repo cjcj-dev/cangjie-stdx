@@ -168,14 +168,29 @@ protected unsafe func toArray(ptr: CPointer<Byte>, size: UIntNative): Array<Byte
 }
 
 func copy(source!: CPointer<Byte>, destination!: Array<Byte>, count!: UIntNative) {
+    if (destination.size == 0 || destination.size > Int64(Int32.Max)) {
+        throw CryptoException("Failed to copy '${count}' bytes.")
+    }
+    if (source.isNull() || count > UIntNative(destination.size)) {
+        for (i in 0..destination.size) {
+            destination[i] = 0
+        }
+        throw CryptoException("Failed to copy '${count}' bytes.")
+    }
+    if (count == 0) {
+        return
+    }
     unsafe {
         let acq = acquireArrayRawData(destination)
-        let result = memcpy_s(acq.pointer, UIntNative(destination.size), source, count)
-        releaseArrayRawData(acq)
-        if (result != 0) {
-            throw CryptoException("Failed to copy '${count}' bytes.")
+        try {
+            if (acq.pointer.isNull()) {
+                throw CryptoException("Failed to copy '${count}' bytes.")
+            }
+            memcpy(acq.pointer, source, count)
+        } finally {
+            releaseArrayRawData(acq)
         }
     }
 }
 
-foreign func memcpy_s(dest: CPointer<UInt8>, destMax: UIntNative, src: CPointer<UInt8>, count: UIntNative): Int32
+foreign func memcpy(dest: CPointer<UInt8>, src: CPointer<UInt8>, count: UIntNative): CPointer<UInt8>

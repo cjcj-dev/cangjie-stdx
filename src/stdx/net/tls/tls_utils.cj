@@ -67,12 +67,27 @@ func tryWith<R, Ret>(resource: R, block: (R) -> Ret): Ret where R <: Resource {
 }
 
 func copy(source!: CPointer<Byte>, destination!: Array<Byte>, count!: UIntNative) {
+    if (destination.size == 0 || destination.size > Int64(Int32.Max)) {
+        throw TlsException("Failed to copy '${count}' bytes.")
+    }
+    if (source.isNull() || count > UIntNative(destination.size)) {
+        for (i in 0..destination.size) {
+            destination[i] = 0
+        }
+        throw TlsException("Failed to copy '${count}' bytes.")
+    }
+    if (count == 0) {
+        return
+    }
     unsafe {
         let acq = acquireArrayRawData(destination)
-        let result = memcpy_s(acq.pointer, UIntNative(destination.size), source, count)
-        releaseArrayRawData(acq)
-        if (result != 0) {
-            throw TlsException("Failed to copy '${count}' bytes.")
+        try {
+            if (acq.pointer.isNull()) {
+                throw TlsException("Failed to copy '${count}' bytes.")
+            }
+            memcpy(acq.pointer, source, count)
+        } finally {
+            releaseArrayRawData(acq)
         }
     }
 }

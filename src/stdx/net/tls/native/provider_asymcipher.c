@@ -19,7 +19,7 @@
 #include "provider.h"
 #include "opensslSymbols.h"
 #include "api.h"
-#include "securec.h"
+#include "native_memory.h"
 
 /**
  * @brief Constant-time 8-bit zero check.
@@ -381,7 +381,8 @@ static int KeylessAcDecryptInit(void* vctx, void* keydata, const OSSL_PARAM para
 static int KeylessAcDecrypt(void* vctx, unsigned char* out, size_t* outlen, size_t outsize, const unsigned char* in, size_t inlen)
 {
     KeylessAsymcipherCtx* c = vctx;
-    unsigned char* remote = NULL; // Early declare for cleanup
+    unsigned char* remote = NULL;
+    int64_t written = 0;
     if (!c || !c->keyData) {
         return 0;
     }
@@ -389,7 +390,7 @@ static int KeylessAcDecrypt(void* vctx, unsigned char* out, size_t* outlen, size
     if (!modlen) {
         modlen = KeylessKeyGetSize(c->keyData);
     }
-    if (modlen == 0) {
+    if (modlen == 0 || modlen > INT32_MAX) {
         return 0;
     }
 
@@ -431,36 +432,38 @@ static int KeylessAcDecrypt(void* vctx, unsigned char* out, size_t* outlen, size
         goto cleanup;
     }
 
-    memset_s(cipher, modlen, 0, modlen);
-    memset_s(em, modlen, 0, modlen);
+    memset(cipher, 0, modlen);
+    memset(em, 0, modlen);
 
     size_t copyLen = inlen;
     const unsigned char* src = in;
+    if (in == NULL) {
+        goto cleanup;
+    }
     if (copyLen > modlen) {
         src = in + (inlen - modlen);
         copyLen = modlen;
     }
-    if (memcpy_s(cipher + (modlen - copyLen), copyLen, src, copyLen) != EOK) {
+    if (!StdXCopyBytes(cipher + (modlen - copyLen), copyLen, src, copyLen)) {
         goto cleanup;
     }
 
     KeylessProviderLog("[keyless] asym decrypt inlen=%zu paddedLen=%zu\n", inlen, modlen);
 
-    int64_t written = 0;
     remote = (unsigned char*)dcb(keyId, cipher, (int64_t)modlen, &written);
     int success = 0;
-    if (remote && written > 0) {
+    if (remote && written > 0 && (uint64_t)written <= SIZE_MAX) {
         size_t produced = (size_t)written;
         if (produced == TLS_RSA_PMS_LENGTH) {
             /* Support backends that return the already-unpadded PMS (48 bytes). */
-            if (memcpy_s(out, TLS_RSA_PMS_LENGTH, remote, TLS_RSA_PMS_LENGTH) != EOK) {
+            if (!StdXCopyBytes(out, TLS_RSA_PMS_LENGTH, remote, TLS_RSA_PMS_LENGTH)) {
                 goto cleanup;
             }
             success = 1;
             KeylessProviderLog("[keyless] asym decrypt PMS direct len=48\n");
         } else if (produced <= modlen) {
             /* Backend returned raw RSA decrypt output (EM) of up to modulus length. */
-            if (memcpy_s(em + (modlen - produced), produced, remote, produced) != EOK) {
+            if (!StdXCopyBytes(em + (modlen - produced), produced, remote, produced)) {
                 goto cleanup;
             }
             success = Pkcs1V15Unpad(out, TLS_RSA_PMS_LENGTH, em, modlen);
@@ -490,8 +493,8 @@ cleanup:
         DYN_OPENSSL_secure_free(em, dynMsg);
     }
 
-    if (remote != NULL && written > 0) {
-        (void)memset_s(remote, (size_t)written, 0, (size_t)written);
+    if (written > 0 && written <= INT32_MAX) {
+        StdXClearSecret(remote, (size_t)written);
     }
     free(remote);
 
@@ -627,7 +630,7 @@ static int KeylessAcEncrypt(void* vctx, unsigned char* out, size_t* outlen, size
     if (!modlen) {
         modlen = KeylessKeyGetSize(c->keyData);
     }
-    if (!modlen) {
+    if (modlen == 0 || modlen > INT32_MAX) {
         return 0;
     }
 
@@ -643,7 +646,7 @@ static int KeylessAcEncrypt(void* vctx, unsigned char* out, size_t* outlen, size
         return 0;
     }
     /* TLS 1.2 kRSA PMS length is 48 bytes */
-    if (inlen == 0 || inlen > modlen - 11) { /* PKCS#1 v1.5 min padding 11 bytes */
+    if (in == NULL || inlen == 0 || modlen < 11 || inlen > modlen - 11) { /* PKCS#1 v1.5 min padding 11 bytes */
         return 0;
     }
 
@@ -654,7 +657,7 @@ static int KeylessAcEncrypt(void* vctx, unsigned char* out, size_t* outlen, size
     if (!em) {
         return 0;
     }
-    memset_s(em, modlen, 0, modlen);
+    memset(em, 0, modlen);
     em[0] = 0x00;
     em[1] = 0x02;
     size_t psLen = modlen - inlen - 3; /* 2 prefix + 1 separator */
@@ -679,7 +682,7 @@ static int KeylessAcEncrypt(void* vctx, unsigned char* out, size_t* outlen, size
         filled++;
     }
     em[2 + psLen] = 0x00;
-    if (memcpy_s(em + 3 + psLen, modlen - (3 + psLen), in, inlen) != EOK) {
+    if (!StdXCopyBytes(em + 3 + psLen, modlen - (3 + psLen), in, inlen)) {
         DYN_OPENSSL_cleanse(em, modlen, dynMsg);
         DYN_OPENSSL_secure_free(em, dynMsg);
         return 0;

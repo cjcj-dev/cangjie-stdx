@@ -6,13 +6,15 @@
  * See https://cangjie-lang.cn/pages/LICENSE for license information.
  */
 
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
 #include <openssl/asn1.h>
 #include <openssl/objects.h>
 #include <openssl/pem.h>
 #include <openssl/safestack.h>
 #include <openssl/x509v3.h>
 #include "api.h"
-#include "securec.h"
 
 /**
  * The iteraction result with CJ.
@@ -40,14 +42,14 @@ struct X509CertInfo {
 // Clone the parse result from X509 cert.
 static void* DataClone(const uint8_t* source, size_t size)
 {
-    void* temp = (void*)malloc(sizeof(char) * size);
+    if (source == NULL || size == 0 || size > INT32_MAX) {
+        return NULL;
+    }
+    void* temp = malloc(size);
     if (temp == NULL) {
         return NULL;
     }
-    if (memcpy_s(temp, size, source, size) != EOK) {
-        free(temp);
-        return NULL;
-    }
+    memcpy(temp, source, size);
     return temp;
 }
 
@@ -301,9 +303,10 @@ static void GetExtensionResultFromName(GENERAL_NAMES* subjectAltNames, int type,
 static void GetX509ExtensionByNameType(
     const unsigned char* derBlob, size_t length, void* result, int type, DynMsg* dynMsg)
 {
-    if (memset_s(result, X509_RESULT_SIZE, 0, X509_RESULT_SIZE) != 0) {
+    if (result == NULL) {
         return;
     }
+    memset(result, 0, X509_RESULT_SIZE);
 
     X509* cert = DYN_d2i_X509(NULL, &derBlob, (long)length, dynMsg);
     if (cert == NULL) {
@@ -552,9 +555,10 @@ static X509_EXTENSION* GetSubjectExtention(STACK_OF(X509_EXTENSION) * extlist, D
 static void GetX509ReqExtensionByNameType(
     const unsigned char* derBlob, size_t length, void* result, int type, DynMsg* dynMsg)
 {
-    if (memset_s(result, X509_RESULT_SIZE, 0, X509_RESULT_SIZE) != 0) {
+    if (result == NULL) {
         return;
     }
+    memset(result, 0, X509_RESULT_SIZE);
     X509_REQ* req = DYN_d2i_X509_REQ(NULL, &derBlob, (long)length, dynMsg);
     if (req == NULL) {
         return;

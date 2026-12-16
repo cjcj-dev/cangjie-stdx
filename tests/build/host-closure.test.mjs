@@ -62,7 +62,7 @@ public func value(): String { return Control.B.toString() }
 let status='FAILED';
 try{
  if(mode==='normal'){
-  for(const name of ['zlib','boundscheck-v1.1.16'])fs.cpSync(deps+'/'+name,source+'/third_party/'+name,{recursive:true,filter:p=>path.basename(p)!=='.git'});
+  fs.cpSync(deps+'/zlib',source+'/third_party/zlib',{recursive:true,filter:p=>path.basename(p)!=='.git'});
   fs.copyFileSync(source+'/CMakeLists.txt',out+'/CMakeLists.original');
   // The canonical graph consumes FlatBuffers directly from the installed SDK.
   fs.appendFileSync(source+'/CMakeLists.txt',`

@@ -8,9 +8,9 @@
 
 #include <stddef.h>
 #include <stdlib.h>
+#include <string.h>
 #include <pthread.h>
 #include "opensslSymbols.h"
-#include "securec.h"
 
 /* The server saves the structure of the user setting alpn protocol*/
 struct AlpnArg {
@@ -73,9 +73,7 @@ static int AlpnGetIndex(DynMsg* dynMsg)
 static struct AlpnArg* ServerAlpnProtosDataInit(const unsigned char* protos, unsigned int protosLen)
 {
     struct AlpnArg* data;
-    int ret;
-
-    if (protosLen >= CJTLS_PROTOS_LEN_MAX) {
+    if (protos == NULL || protosLen == 0 || protosLen >= CJTLS_PROTOS_LEN_MAX) {
         return NULL;
     }
 
@@ -90,12 +88,7 @@ static struct AlpnArg* ServerAlpnProtosDataInit(const unsigned char* protos, uns
         return NULL;
     }
 
-    ret = memcpy_s(data->protos, protosLen, protos, protosLen);
-    if (ret != 0) {
-        free(data->protos);
-        free(data);
-        return NULL;
-    }
+    memcpy(data->protos, protos, protosLen);
 
     data->protosLen = protosLen;
     return data;

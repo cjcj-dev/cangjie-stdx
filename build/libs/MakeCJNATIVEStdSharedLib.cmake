@@ -181,9 +181,6 @@ function(make_cangjie_lib target_name)
         if(MINGW)
             list(APPEND flags_to_compile "-lclang_rt-builtins")
         endif()
-        set(boundscheck_link_option  "boundscheck")
-        to_link_library_option(boundscheck_link_option)
-        list(APPEND flags_to_compile "${boundscheck_link_option}")
         if(NOT DARWIN)
             list(APPEND flags_to_compile "-lm")
         endif()
@@ -381,7 +378,6 @@ function(make_cangjie_lib target_name)
             DEPENDS
                 ${resolved_depends}
                 ${CANGJIE_LIBRARY_OBJECTS}
-                boundscheck
             COMMENT "Generating ${target_lib_full_name}")
 
         add_custom_target(

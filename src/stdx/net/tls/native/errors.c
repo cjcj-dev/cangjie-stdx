@@ -6,9 +6,9 @@
  * See https://cangjie-lang.cn/pages/LICENSE for license information.
  */
 
+#include <stdio.h>
 #include <stddef.h>
 #include <stdbool.h>
-#include "securec.h"
 #include "api.h"
 #include "opensslSymbols.h"
 
@@ -55,7 +55,8 @@ static void HandleErrorPutFromStack(BIO* buffer, DynMsg* dynMsg)
             // so we have no choice other than do it ourselves.
 #define ERR_REASON_MASK_COMPAT 0xfff
             int reason = ERR_GET_REASON(error) & ERR_REASON_MASK_COMPAT;
-            if (snprintf_s(codeBuffer, sizeof(codeBuffer), sizeof(codeBuffer) - 1, " (%d)", reason) > 0) {
+            int printed = snprintf(codeBuffer, sizeof(codeBuffer), " (%d)", reason);
+            if (printed > 0 && (size_t)printed < sizeof(codeBuffer)) {
                 DYN_BIO_puts(buffer, codeBuffer, dynMsg);
             }
         }

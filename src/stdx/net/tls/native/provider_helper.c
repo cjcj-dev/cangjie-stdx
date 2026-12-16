@@ -14,7 +14,6 @@
 #include <string.h>
 #include "provider.h"
 #include "opensslSymbols.h"
-#include "securec.h"
 #include "api.h"
 
 __attribute__((visibility("hidden"))) unsigned int GetEcOrderBitsFromGroup(const char* groupName)
@@ -174,7 +173,7 @@ __attribute__((visibility("hidden"))) char* GetCertSha256Hex(const X509* crt)
         free(buf);
         return NULL;
     }
-    (void)memcpy_s(out, bufSize, buf, bufSize);
+    memcpy(out, buf, bufSize);
     free(buf);
 
     return out;

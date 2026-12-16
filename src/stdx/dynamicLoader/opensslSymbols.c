@@ -5,7 +5,6 @@
  *
  * See https://cangjie-lang.cn/pages/LICENSE for license information.
  */
-#include <securec.h>
 #include <stdatomic.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -121,10 +120,7 @@ static char* DupCString(const char* src)
     if (copy == NULL) {
         return NULL;
     }
-    if (memcpy_s(copy, len, src, len) != EOK) {
-        free(copy);
-        return NULL;
-    }
+    memcpy(copy, src, len);
     return copy;
 }
 

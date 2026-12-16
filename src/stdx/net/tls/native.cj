@@ -95,7 +95,7 @@ struct ExceptionData {
 }
 
 foreign {
-    func memcpy_s(dest: CPointer<UInt8>, destMax: UIntNative, src: CPointer<UInt8>, count: UIntNative): Int32
+    func memcpy(dest: CPointer<UInt8>, src: CPointer<UInt8>, count: UIntNative): CPointer<UInt8>
 
     func MallocDynMsg(): CPointer<DynMsg>
 

@@ -17,7 +17,7 @@
 #include "api.h"
 #include "provider.h"
 #include "opensslSymbols.h"
-#include "securec.h"
+#include "native_memory.h"
 
 static void KeylessKeyFree(KeylessKey* k)
 {
@@ -159,27 +159,30 @@ static int KeylessImportRsa(KeylessKey* k, const OSSL_PARAM params[])
         return 0;
     }
 
-    memcpy_s(k->n, nSize, nPtr, nSize);
+    (void)StdXCopyBytes(k->n, nSize, nPtr, nSize);
     k->nLen = nSize;
-    memcpy_s(k->e, eSize, ePtr, eSize);
+    (void)StdXCopyBytes(k->e, eSize, ePtr, eSize);
     k->eLen = eSize;
     return 1;
 }
 
 static char* KeylessStrndup(const char* s, size_t n)
 {
+    if (s == NULL) {
+        return NULL;
+    }
     size_t len = 0;
     while (len < n && s[len] != '\0') {
         len++;
     }
-    char* out = calloc(len + 1, sizeof(char));
+    if (len == 0 || len > INT32_MAX) {
+        return NULL;
+    }
+    char* out = malloc(len + 1);
     if (!out) {
         return NULL;
     }
-    if (memcpy_s(out, len, s, len) != EOK) {
-        free(out);
-        return NULL;
-    }
+    memcpy(out, s, len);
 
     out[len] = '\0';
     return out;
@@ -200,7 +203,7 @@ static int KeylessImportEc(KeylessKey* k, const OSSL_PARAM params[])
     if (!k->ecPoint) {
         return 0;
     }
-    memcpy_s(k->ecPoint, pPoint->data_size, pPoint->data, k->ecPointLen);
+    (void)StdXCopyBytes(k->ecPoint, pPoint->data_size, pPoint->data, k->ecPointLen);
     if (pGroup) {
         k->groupName = KeylessStrndup(pGroup->data, pGroup->data_size);
     }

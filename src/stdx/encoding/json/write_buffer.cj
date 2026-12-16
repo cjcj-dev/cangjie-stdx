@@ -9,7 +9,7 @@
 package stdx.encoding.json
 
 @FastNative
-foreign func memcpy_s(dest: CPointer<UInt8>, destMax: UIntNative, src: CPointer<UInt8>, count: UIntNative): Int32
+foreign func memcpy(dest: CPointer<UInt8>, src: CPointer<UInt8>, count: UIntNative): CPointer<UInt8>
 
 let BOOL_TRUE_STRING = "true".toArray()
 let BOOL_FALSE_STRING = "false".toArray()
@@ -118,13 +118,25 @@ class WriteBuffer {
             if (p.isNull()) {
                 return this
             }
-            let cpSize = Int64(strlen(p))
-            checkAndExpend(cpSize)
-            let dest = acquireArrayRawData(_buffer)
-            memcpy_s(dest.pointer + _size, UIntNative(_buffer.size - _size), p, UIntNative(cpSize))
-            releaseArrayRawData(dest)
-            LibC.free(p)
-            _size += cpSize
+            try {
+                let cpSize = Int64(strlen(p))
+                checkAndExpend(cpSize)
+                if (cpSize <= 0 || cpSize > _buffer.size - _size) {
+                    throw JsonException("Failed to serialize JSON float.")
+                }
+                let dest = acquireArrayRawData(_buffer)
+                try {
+                    if (dest.pointer.isNull()) {
+                        throw JsonException("Failed to serialize JSON float.")
+                    }
+                    memcpy(dest.pointer + _size, p, UIntNative(cpSize))
+                } finally {
+                    releaseArrayRawData(dest)
+                }
+                _size += cpSize
+            } finally {
+                LibC.free(p)
+            }
         }
 
         // the result of CJ_CORE_Float64ToCPointer have at least 6 decimal points

@@ -7,7 +7,7 @@
  */
 
 #include <stdint.h>
-#include "securec.h"
+#include <stdio.h>
 
 #define FL_TO_STR_MAX 310 /* 310 is the maxlength of double to string size */
 #define JSON_CONTROL_CHARACTER (-2)
@@ -75,5 +75,17 @@ extern int64_t CJ_ReadString(const uint8_t* str, int64_t left, int64_t right)
 
 extern int64_t CJ_JSON_FloatPrint(const double num, uint8_t* dest, const int64_t destSize)
 {
-    return snprintf_s((char*)dest, (unsigned long)destSize, FL_TO_STR_MAX - 1, "%f", num);
+    if (dest == NULL || destSize <= 0 || destSize > INT32_MAX) {
+        return -1;
+    }
+
+    size_t capacity = destSize < FL_TO_STR_MAX ? (size_t)destSize : FL_TO_STR_MAX;
+    int printed = snprintf((char*)dest, capacity, "%f", num);
+    if (printed < 0 || (size_t)printed >= capacity) {
+        if (printed < 0 || destSize < FL_TO_STR_MAX) {
+            dest[0] = '\0';
+        }
+        return -1;
+    }
+    return printed;
 }
