@@ -129,6 +129,9 @@ if(STDX_HOST_CLOSURE_ENABLED)
         list(APPEND STDX_HOST_BASE_LINK_FLAGS
             -shared
             -Wl,-z,relro,-z,now,-z,noexecstack)
+        if(EXISTS "${STDX_HOST_CANGJIE_HOME}/third_party/llvm/bin/ld.lld")
+            list(APPEND STDX_HOST_BASE_LINK_FLAGS "-fuse-ld=${STDX_HOST_CANGJIE_HOME}/third_party/llvm/bin/ld.lld")
+        endif()
         if(EXISTS "${STDX_HOST_CJ_LIB_PATH}/cjld.shared.lds")
             list(APPEND STDX_HOST_BASE_LINK_FLAGS "-Wl,-T,${STDX_HOST_CJ_LIB_PATH}/cjld.shared.lds")
         endif()

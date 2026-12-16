@@ -59,10 +59,11 @@ function(make_cangjie_lib target_name)
         list(APPEND flags_to_compile "--gcc-toolchain=${BUILD_GCC_TOOLCHAIN}")
     endif()
 
-    if(ANDROID)
-        # we need use our lld since we have modification to make it link properly
-        # otherwise it will has false alignment and finally lead to a SEGV when load std-lib.
+    if(ANDROID OR (UNIX AND NOT DARWIN AND NOT OHOS AND EXISTS "$ENV{CANGJIE_HOME}/third_party/llvm/bin/ld.lld"))
+        # Use bundled ld.lld on Android and Linux ELF hosts so protected TypeInfo relocations
+        # and cjcj-emitted objects link cleanly without GNU BFD ld rejections.
         list(APPEND flags_to_compile "-fuse-ld=$ENV{CANGJIE_HOME}/third_party/llvm/bin/ld.lld")
+        set(linker_ld_library_path "$ENV{CANGJIE_HOME}/third_party/llvm/lib")
     endif()
     
     if(MINGW)
