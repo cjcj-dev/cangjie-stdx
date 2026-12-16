@@ -135,7 +135,11 @@ make_cangjie_lib(
     FLAGS -lstdx.encoding.jsonFFI)
 get_target_property(JSONFFI_OBJS stdx.encoding.jsonFFI SOURCES)
 
-add_library(stdx.encoding.json STATIC ${JSONFFI_OBJS} ${output_cj_object_dir}/stdx/encoding.json.o)
+set(_STDX_BOUNDSCHECK_OBJS)
+if(TARGET boundscheck-objs)
+    set(_STDX_BOUNDSCHECK_OBJS $<TARGET_OBJECTS:boundscheck-objs>)
+endif()
+add_library(stdx.encoding.json STATIC ${JSONFFI_OBJS} ${_STDX_BOUNDSCHECK_OBJS} ${output_cj_object_dir}/stdx/encoding.json.o)
 set_target_properties(stdx.encoding.json PROPERTIES LINKER_LANGUAGE C)
 install(TARGETS stdx.encoding.json DESTINATION ${output_triple_name}_${CJNATIVE_BACKEND}${SANITIZER_SUBPATH}/static/stdx)
 
@@ -183,7 +187,7 @@ if(NOT WIN32)
         FLAGS -lstdx.fuzzFFI)
     get_target_property(FUZZFFI_OBJS stdx.fuzzFFI SOURCES)
 
-    add_library(stdx.fuzz STATIC ${FUZZFFI_OBJS} ${output_cj_object_dir}/stdx/fuzz.o)
+    add_library(stdx.fuzz STATIC ${FUZZFFI_OBJS} ${_STDX_BOUNDSCHECK_OBJS} ${output_cj_object_dir}/stdx/fuzz.o)
     set_target_properties(stdx.fuzz PROPERTIES LINKER_LANGUAGE C)
     install(TARGETS stdx.fuzz DESTINATION ${output_triple_name}_${CJNATIVE_BACKEND}${SANITIZER_SUBPATH}/static/stdx)
 endif()
@@ -527,7 +531,7 @@ make_cangjie_lib(
         std-io
     OBJECTS ${output_cj_object_dir}/stdx/crypto.common.o)
 
-add_library(stdx.crypto.common STATIC ${output_cj_object_dir}/stdx/crypto.common.o)
+add_library(stdx.crypto.common STATIC ${_STDX_BOUNDSCHECK_OBJS} ${output_cj_object_dir}/stdx/crypto.common.o)
 set_target_properties(stdx.crypto.common PROPERTIES LINKER_LANGUAGE C)
 install(TARGETS stdx.crypto.common DESTINATION ${output_triple_name}_${CJNATIVE_BACKEND}/static/stdx)
 
