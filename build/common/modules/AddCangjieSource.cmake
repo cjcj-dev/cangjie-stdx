@@ -323,10 +323,6 @@ function(add_cangjie_library target_name
         list(APPEND cangjie_compile_flags "-g")
     elseif(CMAKE_BUILD_TYPE MATCHES RelWithDebInfo)
         list(APPEND cangjie_compile_flags "-g")
-        if(CANGJIE_CODEGEN_CJNATIVE_BACKEND)
-            # The -g will enable aggressive-parallel-compile, so we need limit --apc to 1 to disable it forcibly.
-            list(APPEND cangjie_compile_flags "--apc=1")
-        endif()
     else()
        if(NOT CANGJIE_BUILD_STDLIB_WITH_COVERAGE)
             list(APPEND cangjie_compile_flags "--trimpath")
@@ -353,6 +349,8 @@ function(add_cangjie_library target_name
 
     if(CANGJIE_CODEGEN_CJNATIVE_BACKEND)
         list(APPEND cangjie_compile_flags "--output-type=staticlib")
+        # Post-build extraction expects a single object file inside the static archive.
+        list(APPEND cangjie_compile_flags "--apc=1")
     endif()
 
     if(TRIPLE STREQUAL "arm-linux-ohos")

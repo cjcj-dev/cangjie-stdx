@@ -235,6 +235,7 @@ if(STDX_HOST_CLOSURE_ENABLED)
                 --no-sub-pkg
                 --trimpath ${CMAKE_SOURCE_DIR}/src/
                 --output-type=staticlib
+                --apc=1
                 -Woff=all
                 ${_host_cjc_opt_flags}
                 ${_host_sources}
@@ -298,6 +299,7 @@ if(STDX_HOST_CLOSURE_ENABLED)
                 --no-sub-pkg
                 --trimpath ${_fb_src}/
                 --output-type=staticlib
+                --apc=1
                 -Woff=all
                 ${_host_fb_opt}
                 -p ${_fb_src}
