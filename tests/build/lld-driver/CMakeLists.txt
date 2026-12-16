@@ -16,12 +16,10 @@ set(CJNATIVE_BACKEND cjnative)
 set(TARGET_TRIPLE_DIRECTORY_PREFIX linux_x86_64)
 set(TRIPLE x86_64-linux-gnu)
 set(LINKER_OPTION_PREFIX -Wl,)
-add_custom_target(boundscheck)
 
 if(STDX_BUILD)
     enable_language(C)
     include("${root}/libs/MakeHostCJNATIVESharedLib.cmake")
-    configure_file("${STDX_BUILD}/lib/libboundscheck.so" lib/libboundscheck.so COPYONLY)
     make_cangjie_lib(encoding.hex IS_SHARED
         CANGJIE_STD_LIB_LINK std-core
         OBJECTS "${STDX_BUILD}/modules/linux_x86_64_cjnative/stdx/encoding.hex.o")
