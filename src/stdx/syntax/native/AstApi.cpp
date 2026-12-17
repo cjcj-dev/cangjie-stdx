@@ -219,7 +219,7 @@ ParseRes* CJ_ParseAnnotationArguments(const uint8_t* tokensBytes)
     diag.DisableScopeCheck();
     diag.SetDisableWarning(true);
     diag.EnableCheckRangeErrorCodeRatherICE();
-    Parser parser(tokens, diag, sm, false, false);
+    Parser parser(tokens, diag, sm, false);
     auto node = parser.ParseCustomAnnotation();
 
     ParseRes* result = static_cast<ParseRes*>(malloc(sizeof(ParseRes)));
