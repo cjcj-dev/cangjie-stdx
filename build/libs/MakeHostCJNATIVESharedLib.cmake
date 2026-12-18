@@ -178,6 +178,7 @@ if(STDX_HOST_CLOSURE_ENABLED)
         endif()
         if(EXISTS "${STDX_HOST_CJ_LIB_PATH}/cjld.shared.lds")
             list(APPEND STDX_HOST_BASE_LINK_FLAGS "-Wl,-T,${STDX_HOST_CJ_LIB_PATH}/cjld.shared.lds")
+            list(APPEND STDX_HOST_STARTUP_DEPENDS "${STDX_HOST_CJ_LIB_PATH}/cjld.shared.lds")
         endif()
         list(APPEND STDX_HOST_BASE_LINK_FLAGS
             "${STDX_HOST_CJ_LIB_PATH}/cjstart.o"
@@ -186,7 +187,6 @@ if(STDX_HOST_CLOSURE_ENABLED)
             -Wl,--disable-new-dtags
             "-Wl,-rpath=$ORIGIN")
         list(APPEND STDX_HOST_STARTUP_DEPENDS
-            "${STDX_HOST_CJ_LIB_PATH}/cjld.shared.lds"
             "${STDX_HOST_CJ_LIB_PATH}/cjstart.o")
         list(APPEND STDX_HOST_BASE_LINK_LIBS -lm)
     endif()
