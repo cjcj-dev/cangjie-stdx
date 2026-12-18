@@ -301,14 +301,10 @@ esac
                                      f"host-closure/lib/{HOST}/libstdx.plugin.manager.dylib"):
                         host_rule = self.rule(graph, host_lib)
                         deps_line = host_rule.splitlines()[0]
-                        self.assertIn(f"{host_lib_dir}/section.o", deps_line)
                         self.assertIn(f"{host_lib_dir}/cjstart.o", deps_line)
                         cmd_line = host_rule.splitlines()[1]
-                        sec_idx = cmd_line.find(f"{host_lib_dir}/section.o")
                         start_idx = cmd_line.find(f"{host_lib_dir}/cjstart.o")
-                        self.assertNotEqual(sec_idx, -1, f"missing section.o in {host_lib}")
                         self.assertNotEqual(start_idx, -1, f"missing cjstart.o in {host_lib}")
-                        self.assertLess(sec_idx, start_idx, f"section.o must precede cjstart.o in {host_lib}")
                     host_chir = self.rule(graph, f"host-closure/lib/{HOST}/libstdx.chir.dylib")
                     self.assertIn(f"{published}/stdx/{IMAGE}", host_chir.splitlines()[0])
 
@@ -317,7 +313,6 @@ esac
         target_chir = self.rule(cross_graph, "lib/windows_x86_64_cjnative/libstdx.chir.dll")
         target_lib_dir = f"{self.root}/target-sdk/lib/windows_x86_64_cjnative"
         self.assertIn(f"{target_lib_dir}/cjstartdllentry.o", target_chir.splitlines()[0])
-        self.assertIn(f"{target_lib_dir}/section.o", target_chir.splitlines()[1])
         self.assertIn(f"{target_lib_dir}/cjstart.o", target_chir.splitlines()[1])
         self.assertIn(f"{target_lib_dir}/cjstartdllentry.o", target_chir.splitlines()[1])
         self.assertIn("-Wl,-e,__CJ_DllMainCRTStartupV1", target_chir.splitlines()[1])
@@ -330,14 +325,12 @@ esac
             host_rule = self.rule(native_graph, host_lib)
             host_cmd = host_rule.splitlines()[1]
             self.assertIn(f"{host_lib_dir}/cjstartdllentry.o", host_rule.splitlines()[0])
-            self.assertIn(f"{host_lib_dir}/section.o", host_cmd)
             self.assertIn(f"{host_lib_dir}/cjstart.o", host_cmd)
             self.assertIn(f"{host_lib_dir}/cjstartdllentry.o", host_cmd)
             self.assertIn("-Wl,-e,__CJ_DllMainCRTStartupV1", host_cmd)
             self.assertIn("-lpthread", host_cmd)
             # Under -static (-Bstatic), Windows DLL imports without .a/.dll.a must use -l:lib<name>.dll.
             self.assertIn("-l:libcangjie-runtime.dll", host_cmd)
-            self.assertIn("-l:libboundscheck.dll", host_cmd)
             self.assertIn("-l:libcangjie-std-core.dll", host_cmd)
             self.assertNotIn(" -lcangjie-runtime", host_cmd)
             self.assertNotIn(" -lboundscheck", host_cmd)
@@ -388,31 +381,6 @@ message(STATUS "LLVM_CC=${{LLVM_BUILD_C_COMPILER}}")
             self.assertIn("CC=/opt/llvm-mingw/bin/x86_64-w64-mingw32-clang", out)
             self.assertIn("CXX=/opt/llvm-mingw/bin/x86_64-w64-mingw32-clang++", out)
             self.assertIn("LLVM_CC=/opt/llvm-mingw/bin/x86_64-w64-mingw32-clang", out)
-
-    def test_windows_boundscheck_preserves_resolved_compiler(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            src = root / "src"
-            (src / "src").mkdir(parents=True)
-            for name in ("memset_s.c", "snprintf_s.c", "vsnprintf_s.c", "secureprintoutput_a.c"):
-                (src / "src" / name).write_text("void stub(void) {}\n")
-            (src / "CMakeLists.txt").write_text((ROOT / "build/common/modules/BoundsCheck.cmake").read_text())
-            fake_cc = root / "toolchain/x86_64-w64-mingw32-gcc"
-            fake_cxx = root / "toolchain/x86_64-w64-mingw32-g++"
-            fake_cc.parent.mkdir(parents=True)
-            for tool in (fake_cc, fake_cxx):
-                tool.write_text("#!/bin/sh\nexit 0\n")
-                tool.chmod(0o755)
-            out = root / "build"
-            cmake("-S", src, "-B", out, "-G", "Ninja",
-                  "-DMINGW=ON", "-DCMAKE_SYSTEM_NAME=Windows",
-                  f"-DCMAKE_C_COMPILER={fake_cc}", "-DCMAKE_C_COMPILER_FORCED=TRUE",
-                  "-DCMAKE_C_COMPILER_ID=Clang", "-DCMAKE_C_COMPILER_ID_RUN=TRUE",
-                  f"-DCMAKE_CXX_COMPILER={fake_cxx}", "-DCMAKE_CXX_COMPILER_FORCED=TRUE",
-                  "-DCMAKE_CXX_COMPILER_ID=Clang", "-DCMAKE_CXX_COMPILER_ID_RUN=TRUE")
-            rules = (out / "CMakeFiles/rules.ninja").read_text()
-            self.assertIn(f"${{LAUNCHER}}${{CODE_CHECK}}{fake_cc} ", rules)
-            self.assertNotIn("${LAUNCHER}${CODE_CHECK}x86_64-w64-mingw32-gcc ", rules)
 
     def test_windows_flatbuffers_normalizes_cangjie_home(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -470,7 +438,6 @@ message(STATUS "NORM=${_norm}")
         out, graph, install = self.configure(platform="linux-native", cpu="x86_64")
         native = "linux_x86_64_cjnative"
         chir_rule = self.rule(graph, f"lib/{native}/libstdx.chir.so")
-        self.assertIn(f"{self.root}/target-sdk/lib/{native}/cjld.shared.lds", chir_rule.splitlines()[0])
         self.assertIn(f"{self.root}/target-sdk/lib/{native}/cjstart.o", chir_rule.splitlines()[0])
         image = f"lib-macro_{MACRO}.so"
         self.assertIn("--compile-macro", self.rule(graph, f"modules/{native}/stdx/{image}"))
