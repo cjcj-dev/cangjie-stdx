@@ -18,7 +18,7 @@ public class Client
 public prop autoRedirect: Bool
 ```
 
-功能：客户端是否会自动进行重定向，304 状态码默认不重定向。
+功能：客户端是否会自动进行重定向，304 状态码默认不重定向。自动重定向最多跟随 11 次；若第 11 次重定向后的响应仍要求重定向，则终止并抛出 [HttpException](http_package_exceptions.md#class-httpexception)，异常信息含 "Redirect loop exceeded 10 times"。
 
 类型：Bool
 
@@ -95,7 +95,7 @@ main(): Unit {
 public prop cookieJar: ?CookieJar
 ```
 
-功能：用于存储客户端所有 [Cookie](http_package_classes.md#class-cookie)，如果配置为 None，则不会启用 [Cookie](http_package_classes.md#class-cookie)。
+功能：用于存储客户端所有 [Cookie](http_package_classes.md#class-cookie)。未设置时使用内置默认 [CookieJar](http_package_interfaces.md#interface-cookiejar)（自动存储并回发 [Cookie](http_package_classes.md#class-cookie)，容量与淘汰规则见 [CookieJar.storeCookies](http_package_interfaces.md#func-storecookiesurl-arraylistcookie) 说明）；设置为 None 则完全不存储 [Cookie](http_package_classes.md#class-cookie)。
 
 类型：?[CookieJar](http_package_interfaces.md#interface-cookiejar)
 
@@ -218,7 +218,7 @@ main(): Unit {
 public prop httpProxy: String
 ```
 
-功能：获取客户端 http 代理，默认使用系统环境变量 http_proxy 的值，用字符串表示，格式为：`"http://host:port"`，例如：`"http://192.168.1.1:80"`。
+功能：获取客户端 http 代理，仅对目标 URL 为 `http` 协议的请求生效；[httpsProxy](#prop-httpsproxy) 未配置时，`https` 协议的目标将直连、不会回退使用该代理。默认使用系统环境变量 http_proxy 的值，用字符串表示，格式为：`"http://host:port"`，例如：`"http://192.168.1.1:80"`。该值（含环境变量的值）必须以 `http://` 开头，否则构建 [Client](http_package_classes.md#class-client) 时抛出 IllegalArgumentException。
 
 类型：String
 
@@ -267,7 +267,7 @@ main(): Unit {
 public prop httpsProxy: String
 ```
 
-功能：获取客户端 https 代理，默认使用系统环境变量 https_proxy 的值，用字符串表示，格式为：`"http://host:port"`，例如：`"http://192.168.1.1:443"`。
+功能：获取客户端 https 代理，仅对目标 URL 为 `https` 协议的请求（含基于 TLS 的 HTTP/2）生效；[httpProxy](#prop-httpproxy) 未配置时，`http` 协议的目标将直连、不会回退使用该代理。默认使用系统环境变量 https_proxy 的值，用字符串表示，格式为：`"http://host:port"`，例如：`"http://192.168.1.1:443"`。该值（含环境变量的值）必须以 `http://` 开头而非 `https://`（参数名中的 https 指该代理仅对目标请求协议生效，代理地址本身必须使用 http scheme），否则构建 [Client](http_package_classes.md#class-client) 时抛出 IllegalArgumentException。
 
 类型：String
 
@@ -471,7 +471,11 @@ main(): Unit {
 public prop maxHeaderListSize: UInt32
 ```
 
-功能：获取客户端支持的 HTTP/2 最大头部（Header）大小。这个大小指的是响应头部中所有头部字段（Header Field）的最大允许长度之和，其中包括所有字段名称（name）的长度、字段值（value）的长度以及每个字段自动添加的伪头开销（通常每个字段会有 32 字节的开销，这包括了 HTTP/2 协议本身为头部字段添加的伪头部信息）。默认情况下，这个最大长度被设置为 UInt32.Max。
+功能：获取客户端支持的 HTTP/2 最大头部（Header）大小。这个大小指的是响应头部中所有头部字段（Header Field）的最大允许长度之和，其中包括所有字段名称（name）的长度、字段值（value）的长度以及每个字段自动添加的伪头开销（通常每个字段会有 32 字节的开销，这包括了 HTTP/2 协议本身为头部字段添加的伪头部信息）。默认情况下，这个最大长度被设置为 UInt32.Max。
+
+该配置仅作用于接收方向（即客户端接收的响应头部）。发送方向（即客户端发送的请求头与 trailer）的头部列表总大小上限由服务端通过 HTTP/2 设置帧 SETTINGS_MAX_HEADER_LIST_SIZE 宣告，发送超限时将抛出 HttpException。
+
+此外，为防御恶意构造的头部块耗尽内存，客户端在解码前还会对头部块的 HPACK 编码字节数施加独立上限：接收方向的头部块（从 HEADERS 帧到全部 CONTINUATION 帧）的累计编码字节数超过 min(maxHeaderListSize × 4, 256 KiB) 时，连接将被关闭（ENHANCE_YOUR_CALM）。由于该上限取二者较小值，即使本配置保持默认 UInt32.Max，单个头部块的编码字节数也不能超过 256 KiB，该硬上限不可通过本配置调整。
 
 类型：UInt32
 
@@ -510,7 +514,9 @@ main(): Unit {
 public prop poolSize: Int64
 ```
 
-功能：配置 HTTP/1.1 客户端使用的连接池的大小，亦可表示对同一个主机（host:port）同时存在的连接数的最大值。
+功能：配置 HTTP/1.1 客户端使用的连接池的大小，亦可表示对同一个主机（host:port）同时在用的活跃连接数的最大值，空闲连接不计入该额度。
+
+当对同一主机的并发请求超过该上限时，超出的请求将排队等待空闲连接，而不会直接抛出异常。排队等待不受 readTimeout/writeTimeout 约束；当客户端关闭，或连接建立失败时，等待中的请求会收到相应异常。该上限按主机（host:port）统计，明文与 TLS 连接共享同一额度。当该主机下已保留的空闲连接数达到 poolSize 时，新归还的连接将被直接关闭，不再保留为空闲连接。
 
 类型：Int64
 
@@ -1470,6 +1476,7 @@ public func send(req: HttpRequest): HttpResponse
 > - HTTP/1.1 默认对同一个服务器的连接数不超过 10 个。response 的 body 需要用户调用 `body.read(buf: Array<Byte>)` 函数去读。body 被读完后，连接才能被客户端对象复用，否则请求相同的服务器也会新建连接。新建连接时如果连接数超出限制则会抛出 [HttpException](http_package_exceptions.md#class-httpexception)；
 > - body.read 函数将 body 读完之后返回 0，如果读的时候连接断开会抛出 [ConnectionException](http_package_exceptions.md#class-connectionexception)；
 > - HTTP/1.1 的升级请求如果收到 101 响应，则表示切换协议，此连接便不归 client 管理；
+> - HTTP/2 场景下发送请求体受对端流控约束：当对端的流控窗口为 0（例如对端将 SETTINGS_INITIAL_WINDOW_SIZE 设置为 0 且尚未发送 WINDOW_UPDATE）或窗口已被耗尽时，客户端会阻塞等待对端发送 WINDOW_UPDATE 开窗后再继续发送，不会丢弃或截断请求体；若在写超时时间内窗口仍未打开，请求将以 [HttpTimeoutException](http_package_exceptions.md#class-httptimeoutexception) 结束。空请求体不受此约束：零长度 DATA 帧不占用流控额度，流已处于 EOF 时会立即发送空 DATA 帧结束请求。注意阻塞会一直占用调用线程：写超时取默认值（15 秒）或其他有限值时可正常解除阻塞；若将写超时设置为 Duration.Max（此时不创建写超时定时器），恶意或异常的对端（如始终不开窗）可导致客户端无限期阻塞，存在 DoS 风险，请按业务场景设置合理的写超时；
 > - 下文的快捷请求函数的注意点与 send 相同。
 
 参数：
@@ -1657,6 +1664,10 @@ public class ClientBuilder {
 >
 > 该类提供了一系列配置参数的函数，配置完成后调用 [build](./http_package_classes.md#func-build) 函数构造出 [Client](./http_package_classes.md#class-client) 实例。配置函数中说明了参数的取值范围，但配置函数本身不做参数合法性校验，[build](./http_package_classes.md#func-build) 时统一进行校验。
 
+> **注意：**
+>
+> 客户端默认对服务端响应施加以下大小限制（当前不可配置）：响应状态行/单个响应头（单行）最大 32768 字节、响应头总大小最大 8192 字节；超出时抛出 [HttpException](http_package_exceptions.md#class-httpexception)（如 'ReadLine size ... exceeds limit 32768.'、'Response header size ... exceeds limit 8192.'）。与下发超大响应头的服务端交互将导致请求失败。
+
 ### init()
 
 ```cangjie
@@ -1682,7 +1693,7 @@ main(): Unit {
 public func autoRedirect(auto: Bool): ClientBuilder
 ```
 
-功能：配置客户端是否会自动进行重定向。重定向会请求 Location 头的资源，协议规定，Location 只能包含一个 URI 引用 Location = URI-reference，详见 [RFC 9110 10.2.2.](https://httpwg.org/specs/rfc9110.html#rfc.section.10.2.2)。304 状态码默认不重定向。
+功能：配置客户端是否会自动进行重定向。重定向会请求 Location 头的资源，协议规定，Location 只能包含一个 URI 引用 Location = URI-reference，详见 [RFC 9110 10.2.2.](https://httpwg.org/specs/rfc9110.html#rfc.section.10.2.2)。304 状态码默认不重定向。若重定向响应缺少 Location 头，则不会进行重定向，该响应将原样返回给调用方（见 [RFC 9110 10.11](https://httpwg.org/specs/rfc9110.html#rfc.section.10.11)，Location 头是可选的）。自动重定向最多跟随 11 次；若第 11 次重定向后的响应仍要求重定向，则终止并抛出 [HttpException](http_package_exceptions.md#class-httpexception)，异常信息含 "Redirect loop exceeded 10 times"。
 
 参数：
 
@@ -1757,7 +1768,7 @@ public func cookieJar(cookieJar: ?CookieJar): ClientBuilder
 
 参数：
 
-- cookieJar: ?[CookieJar](http_package_interfaces.md#interface-cookiejar) - 默认使用一个空的 [CookieJar](http_package_interfaces.md#interface-cookiejar)，如果配置为 None 则不会启用 [Cookie](http_package_classes.md#class-cookie)。
+- cookieJar: ?[CookieJar](http_package_interfaces.md#interface-cookiejar) - 默认使用内置的 [CookieJar](http_package_interfaces.md#interface-cookiejar)（初始为空，会随请求自动存储并回发 [Cookie](http_package_classes.md#class-cookie)）；如果配置为 None 则完全不存储 [Cookie](http_package_classes.md#class-cookie)。
 
 返回值：
 
@@ -1813,7 +1824,7 @@ public func headerTableSize(size: UInt32): ClientBuilder
 public func httpProxy(addr: String): ClientBuilder
 ```
 
-功能：设置客户端 http 代理，默认使用系统环境变量 http_proxy 的值。
+功能：设置客户端 http 代理，仅对目标 URL 为 `http` 协议的请求生效；[httpsProxy](#func-httpsproxystring) 未配置时，`https` 协议的目标将直连、不会回退使用该代理。默认使用系统环境变量 http_proxy 的值。参数 `addr`（以及默认读取的系统环境变量 `http_proxy` 的值）必须以 `http://` 开头（如 `http://192.168.1.1:8081`），`https://` scheme 或省略 scheme 的 `host:port` 形式均不被接受，否则 [build](./http_package_classes.md#func-build) 时抛出 IllegalArgumentException。
 
 参数：
 
@@ -1833,7 +1844,7 @@ public func httpProxy(addr: String): ClientBuilder
 public func httpsProxy(addr: String): ClientBuilder
 ```
 
-功能：设置客户端 https 代理，默认使用系统环境变量 https_proxy 的值。
+功能：设置客户端 https 代理，仅对目标 URL 为 `https` 协议的请求（含基于 TLS 的 HTTP/2）生效；[httpProxy](#func-httpproxystring) 未配置时，`http` 协议的目标将直连、不会回退使用该代理。默认使用系统环境变量 https_proxy 的值。参数 `addr`（以及默认读取的系统环境变量 `https_proxy` 的值）同样必须以 `http://` 开头，而非 `https://`——参数名中的 https 指该代理仅对目标请求协议生效，代理地址本身必须使用 http scheme（如 `http://192.168.1.1:443`）；`https://` scheme 或省略 scheme 的 `host:port` 形式均不被接受，否则 [build](./http_package_classes.md#func-build) 时抛出 IllegalArgumentException。经该代理访问 https 目标时，若代理对 CONNECT 隧道请求返回非 2xx 状态码，抛出的 HttpException 携带代理响应的状态码、原因短语及 Proxy-Authenticate 响应头（如存在）。
 
 参数：
 
@@ -1945,7 +1956,11 @@ public func maxFrameSize(size: UInt32): ClientBuilder
 public func maxHeaderListSize(size: UInt32): ClientBuilder
 ```
 
-功能：获取客户端支持的 HTTP/2 最大头部（Header）大小。这个大小指的是响应头部中所有头部字段（Header Field）的最大允许长度之和，其中包括所有字段名称（name）的长度、字段值（value）的长度以及每个字段自动添加的伪头开销（通常每个字段会有 32 字节的开销，这包括了 HTTP/2 协议本身为头部字段添加的伪头部信息）。默认情况下，这个最大长度被设置为 UInt32.Max。
+功能：获取客户端支持的 HTTP/2 最大头部（Header）大小。这个大小指的是响应头部中所有头部字段（Header Field）的最大允许长度之和，其中包括所有字段名称（name）的长度、字段值（value）的长度以及每个字段自动添加的伪头开销（通常每个字段会有 32 字节的开销，这包括了 HTTP/2 协议本身为头部字段添加的伪头部信息）。默认情况下，这个最大长度被设置为 UInt32.Max。
+
+该配置仅作用于接收方向（即客户端接收的响应头部）。发送方向（即客户端发送的请求头与 trailer）的头部列表总大小上限由服务端通过 HTTP/2 设置帧 SETTINGS_MAX_HEADER_LIST_SIZE 宣告，发送超限时将抛出 HttpException。
+
+此外，为防御恶意构造的头部块耗尽内存，客户端在解码前还会对头部块的 HPACK 编码字节数施加独立上限：接收方向的头部块（从 HEADERS 帧到全部 CONTINUATION 帧）的累计编码字节数超过 min(maxHeaderListSize × 4, 256 KiB) 时，连接将被关闭（ENHANCE_YOUR_CALM）。由于该上限取二者较小值，即使本配置保持默认 UInt32.Max，单个头部块的编码字节数也不能超过 256 KiB，该硬上限不可通过本配置调整。
 
 参数：
 
@@ -2004,7 +2019,9 @@ main(): Unit {
 public func poolSize(size: Int64): ClientBuilder
 ```
 
-功能：配置 HTTP/1.1 客户端使用的连接池的大小，亦可表示对同一个主机（host:port）同时存在的连接数的最大值。
+功能：配置 HTTP/1.1 客户端使用的连接池的大小，亦可表示对同一个主机（host:port）同时在用的活跃连接数的最大值，空闲连接不计入该额度。
+
+当对同一主机的并发请求超过该上限时，超出的请求将排队等待空闲连接，而不会直接抛出异常。排队等待不受 readTimeout/writeTimeout 约束；当客户端关闭，或连接建立失败时，等待中的请求会收到相应异常。该上限按主机（host:port）统计，明文与 TLS 连接共享同一额度。当该主机下已保留的空闲连接数达到 poolSize 时，新归还的连接将被直接关闭，不再保留为空闲连接。
 
 参数：
 
@@ -2048,7 +2065,7 @@ public func readTimeout(timeout: Duration): ClientBuilder
 public func tlsConfig(config: TlsConfig): ClientBuilder
 ```
 
-功能：设置 TLS 层配置，默认不对其进行设置。当 TLS 客户端配置未指定 serverName 时，客户端将使用请求 URL 中的主机名作为 SNI 并校验服务器证书；主机名为空时 TLS 握手失败。
+功能：设置 TLS 层配置，默认不对其进行设置。当 TLS 客户端配置未指定 serverName 时，客户端将使用请求 URL 中的主机名作为 SNI 并校验服务器证书；根据 RFC 6066 第 3 节，URL 主机名为 IP 字面量时不发送 SNI，带尾随点的主机名会先剥离尾随点再作为 SNI 发送；主机名为空时 TLS 握手失败。
 
 参数：
 
@@ -2249,7 +2266,7 @@ public init(name: String, value: String, expires!: ?DateTime = None, maxAge!: ?I
 
 功能：[Cookie](http_package_classes.md#class-cookie) 构造器。
 
-该构造器会检查传入的各项属性是否满足协议要求，如果不满足则会产生 IllegalArgumentException。具体要求见 [RFC 6265 4.1.1.](https://httpwg.org/specs/rfc6265.html#sane-set-cookie-syntax)。
+该构造器会检查传入的各项属性是否满足协议要求，如果不满足则会产生 IllegalArgumentException。具体要求见 [RFC 6265 4.1.1.](https://httpwg.org/specs/rfc6265.html#sane-set-cookie-syntax)。其中 maxAge 例外：RFC 6265 4.1.1 的 `max-age-av` 语法仅约束服务端发送；按 RFC 6265 [5.2.2](https://httpwg.org/specs/rfc6265.html#cookie-av) 的接收规则，0 和负数是合法输入，语义为该 [Cookie](http_package_classes.md#class-cookie) 立即过期，因此构造器同样接受 maxAge 小于等于 0 的输入。
 
 > **注意：**
 >
@@ -2278,7 +2295,7 @@ public init(name: String, value: String, expires!: ?DateTime = None, maxAge!: ?I
     ```
 
 - expires!: ?DateTime - 设置 [Cookie](http_package_classes.md#class-cookie) 的过期时间，默认为 None，时间必须在 1601 年之后。
-- maxAge!: ?Int64 - [Cookie](http_package_classes.md#class-cookie) 的最大生命周期，默认为 None，如果 [Cookie](http_package_classes.md#class-cookie) 既有 expires 属性，也有 maxAge，这两个过期时间都会失效，[Cookie](http_package_classes.md#class-cookie) 会被降级为会话级，Client 打开期间有效，Client 关闭后就失效。
+- maxAge!: ?Int64 - [Cookie](http_package_classes.md#class-cookie) 的最大生命周期，默认为 None，如果 [Cookie](http_package_classes.md#class-cookie) 既有 expires 属性，也有 maxAge，这两个过期时间都会失效，[Cookie](http_package_classes.md#class-cookie) 会被降级为会话级，Client 打开期间有效，Client 关闭后就失效。maxAge 支持 0 和负数：当 maxAge 小于等于 0 时，该 [Cookie](http_package_classes.md#class-cookie) 存入 [CookieJar](http_package_interfaces.md#interface-cookiejar) 后立即过期，用于删除同名、同 domain、同 path 的已存 [Cookie](http_package_classes.md#class-cookie)，见 RFC 6265 5.2.2。注意如果需要通过 `Set-Cookie` 下发该 [Cookie](http_package_classes.md#class-cookie)，RFC 6265 4.1.1 要求服务端发送的 Max-Age 值为正整数。
 
     ```text
     max-age-av     = "Max-Age=" non-zero-digit *DIGIT
@@ -2396,7 +2413,7 @@ public class FileHandler <: HttpRequestHandler {
 
 文件下载：
 
-- 构造 [FileHandler](http_package_classes.md#class-filehandler) 时需要传入待下载文件的路径，目前一个 [FileHandler](http_package_classes.md#class-filehandler) 只能处理一个文件的下载；
+- 构造 [FileHandler](http_package_classes.md#class-filehandler) 时需要传入待下载文件的路径，目前一个 [FileHandler](http_package_classes.md#class-filehandler) 只能处理一个文件的下载；不支持传入目录路径提供静态文件服务——传入目录路径时，直接请求该路由将因目录无法按文件打开而失败（500），子路径请求因未注册对应路由而返回 404，如需下载多个文件请为每个文件分别注册 [FileHandler](http_package_classes.md#class-filehandler)；
 - 下载文件只能使用 GET 请求，其他请求返回 400 状态码；
 - 文件如果不存在，将返回 404 状态码。
 
@@ -2424,7 +2441,7 @@ public init(path: String, handlerType!: FileHandlerType = DownLoad, bufferSize!:
 
 参数：
 
-- path: String - [FileHandler](http_package_classes.md#class-filehandler) 构造时需要传入的文件或者目录路径字符串，上传模式中只能传入存在的目录路径；路径中存在../时，用户需要确认标准化后的绝对路径是期望传入的路径。
+- path: String - [FileHandler](http_package_classes.md#class-filehandler) 构造时需要传入的路径字符串：DownLoad 模式仅支持单个已存在的文件路径（不支持目录，详见 [FileHandler](http_package_classes.md#class-filehandler) 类说明）；UpLoad 模式仅支持传入一个存在的目录路径，上传到服务端的文件将保存在该目录中；路径中存在../时，用户需要确认标准化后的绝对路径是期望传入的路径。
 - handlerType!: [FileHandlerType](http_package_enums.md#enum-filehandlertype) - 构造 [FileHandler](http_package_classes.md#class-filehandler) 时指定当前 [FileHandler](http_package_classes.md#class-filehandler) 的工作模式，默认为 DownLoad 下载模式。
 - bufferSize!: Int64 - 内部从网络读取或者写入的缓冲区大小，默认值为 64*1024（64k），若小于 4096，则使用 4096 作为缓冲区大小。
 
@@ -2503,7 +2520,7 @@ public init(path: String, handlerType!: FileHandlerType = DownLoad, bufferSize!:
 
 参数：
 
-- path: String - [FileHandler](http_package_classes.md#class-filehandler) 构造时需要传入的文件或者目录路径字符串，上传模式中只能传入存在的目录路径；路径中存在../时，用户需要确认标准化后的绝对路径是期望传入的路径。
+- path: String - [FileHandler](http_package_classes.md#class-filehandler) 构造时需要传入的路径字符串：DownLoad 模式仅支持单个已存在的文件路径（不支持目录，详见 [FileHandler](http_package_classes.md#class-filehandler) 类说明）；UpLoad 模式仅支持传入一个存在的目录路径，上传到服务端的文件将保存在该目录中；路径中存在../时，用户需要确认标准化后的绝对路径是期望传入的路径。
 - handlerType!: [FileHandlerType](http_package_enums.md#enum-filehandlertype) - 构造 [FileHandler](http_package_classes.md#class-filehandler) 时指定当前 [FileHandler](http_package_classes.md#class-filehandler) 的工作模式，默认为 DownLoad 下载模式。
 - bufferSize!: Int64 - 内部从网络读取或者写入的缓冲区大小，默认值为 64*1024（64k），若小于 4096，则使用 4096 作为缓冲区大小。
 - validator!: (String) -> Bool - 用户自定义的文件名校验函数，仅上传模式有效。入参是上传的文件在 multipart 数据报文中的 filename，返回值是用户自定义函数的校验结果。如果校验结果是 false，则中断上传请求，并返回“400 Bad Request”，同时删除本次请求已上传到 path 目录的文件。
@@ -4061,6 +4078,13 @@ public func addTrailers(trailers: HttpHeaders): HttpRequestBuilder
 
 功能：向请求 trailer 添加参数 [HttpHeaders](http_package_classes.md#class-httpheaders) 中的键值对。
 
+> **说明：**
+>
+> - 设置了 trailers 的请求：HTTP/1.1 下将自动以 chunked 方式发送（无需手工声明 Transfer-Encoding 或 Trailer 头），HTTP/2 下以 trailers HEADERS 帧发送。
+> - 请求同时显式设置 Content-Length 与 trailers 时会抛出 HttpException；TRACE/CONNECT 方法不允许携带 trailers。
+> - trailer 字段名不允许使用 HTTP 语义禁止的字段（类别涵盖消息分帧、路由、认证、条件请求、逐跳、响应控制、载荷编码/类型等，完整清单见 TRAILER_EXCLUDE_LIST），否则抛出 HttpException。
+> - 重定向时 trailers 的转发规则：同源（scheme/host/port 一致）且方法不变（如 307/308 重放 body）时正常转发；跨源（含 https 降级到 http）或方法改为 GET（301/302/303，body 被丢弃）时不转发（trailers 可能包含完整性元数据，属于原请求的私有信息）。
+
 参数：
 
 - trailers: [HttpHeaders](http_package_classes.md#class-httpheaders) - 传入的 trailer 对象。
@@ -5073,6 +5097,8 @@ public class HttpResponse <: ToString
 
 此类定义了 http 中响应 Response 的相关接口，客户端用该类读取服务端返回的响应。
 
+使用完响应后，应读取完全部 body 或调用 [close](http_package_classes.md#func-close) 释放底层连接；直接丢弃响应对象（既不读取 body 也不调用 close）会导致底层连接无法及时归还连接池，详见 [close](http_package_classes.md#func-close) 说明。
+
 父类型：
 
 - ToString
@@ -5392,7 +5418,10 @@ public func close(): Unit
 
 > **注意：**
 >
-> 如果使用者已读完 body，无需调用此接口再释放资源。
+> - 如果使用者已读完 body，无需调用此接口再释放资源。
+> - HTTP/1.1 下，body 读完时底层连接已归还到 Client 的连接池中，供同一 Client 的后续请求复用；此时再调用本接口不会关闭该连接，本响应 body 的 Resource 在调用本接口后 isClosed() 返回 true。
+> - 底层连接的生命周期由 Client 管理，同一连接可能被多个响应依次复用：已读完 body 的响应调用本接口不会关闭底层连接，因此不会改变共享过该连接的其他响应 body 的 Resource 的 isClosed() 返回值；若响应的 body 未读完，调用本接口会关闭底层连接，此后共享过该连接的其他响应 body 的 Resource 的 isClosed() 将返回 true；连接因其他原因真实关闭时（如 client.close()、空闲超时），效果相同。
+> - 若既不读取 body 也不调用本接口而直接丢弃响应对象，底层连接不会归还连接池，将保持占用直至该请求的 `readTimeout` 到期被强制关闭；期间其占用的连接池槽位不可复用，`poolSize` 个这样的丢弃会使后续请求停滞至 `readTimeout` 超时。
 
 示例：
 
@@ -7287,7 +7316,11 @@ HTTP/2 最大帧大小：16384
 public prop maxHeaderListSize: UInt32
 ```
 
-功能：获取客户端支持的 HTTP/2 最大头部（Header）大小。这个大小指的是响应头部中所有头部字段（Header Field）的最大允许长度之和，其中包括所有字段名称（name）的长度、字段值（value）的长度以及每个字段自动添加的伪头开销（通常每个字段会有 32 字节的开销，这包括了 HTTP/2 协议本身为头部字段添加的伪头部信息）。默认情况下，这个最大长度被设置为 UInt32.Max。
+功能：获取服务端支持的 HTTP/2 最大头部（Header）大小。这个大小指的是请求头部中所有头部字段（Header Field）的最大允许长度之和，其中包括所有字段名称（name）的长度、字段值（value）的长度以及每个字段自动添加的伪头开销（通常每个字段会有 32 字节的开销，这包括了 HTTP/2 协议本身为头部字段添加的伪头部信息）。默认情况下，这个最大长度被设置为 8192。
+
+服务端会将该值通过 HTTP/2 设置帧 SETTINGS_MAX_HEADER_LIST_SIZE 宣告给客户端，客户端发送的请求头与 trailer 的头部列表总大小超过该值时，客户端将抛出 HttpException。
+
+此外，为防御恶意构造的头部块耗尽内存，服务端在解码前还会对头部块的 HPACK 编码字节数施加独立上限：接收方向的头部块（从 HEADERS 帧到全部 CONTINUATION 帧）的累计编码字节数超过 min(maxHeaderListSize × 4, 256 KiB)（默认配置下即 32768 字节）时，连接将被关闭（ENHANCE_YOUR_CALM）。该硬上限中的 256 KiB 部分不可通过本配置调整。
 
 类型：UInt32
 
@@ -7474,7 +7507,7 @@ main(): Unit {
 public prop readTimeout: Duration
 ```
 
-功能：获取服务器设定的读取整个请求的超时时间。
+功能：获取服务器设定的读取整个请求的超时时间。对于已成功升级的流（WebSocket 升级或 CONNECT 隧道），升级成功后该请求级超时即被取消，不再约束升级后的会话；需要有界会话生命周期的应用应在会话层自行管理超时并显式关闭。
 
 类型：Duration
 
@@ -7575,7 +7608,7 @@ main(): Unit {
 public prop writeTimeout: Duration
 ```
 
-功能：获取服务器设定的写响应的超时时间。
+功能：获取服务器设定的写响应的超时时间。对于已成功升级的流（WebSocket 升级或 CONNECT 隧道），升级成功后该请求级超时即被取消，不再约束升级后的会话；需要有界会话生命周期的应用应在会话层自行管理超时并显式关闭。
 
 类型：Duration
 
@@ -7793,7 +7826,7 @@ h1 request 检查和处理：
 - 请求头 "trailer" 中，value 不允许存在 "transfer-encoding"，"trailer"，"content-length"；
 - 请求头 "expect" 中，value 中存在非 "100-continue" 的值，将会返回 417 响应；
 - HTTP/1.0 默认短连接，若想保持长连接需要包含请求头 "connection: keep-alive" 与 "keep-alive: timeout = XX, max = XX"，将会自动保持 timeout 时长的连接。HTTP/1.1 默认长连接，当解析 request 失败则关闭连接；
-- 仅允许在 chunked 模式下存在 trailer，且 trailer 中条目的 name 必须被包含在 "trailer" 请求头中，否则将自动删除。
+- 仅允许在 chunked 模式下存在 trailer；trailer 中条目的 name 若被包含在 "trailer" 请求头中则保留，未声明的条目不再自动删除，但 HTTP 语义禁止的字段（完整清单见 TRAILER_EXCLUDE_LIST，涵盖消息分帧、路由、认证、条件请求、逐跳、响应控制、载荷编码/类型等类别）仍会被忽略。注意：trailers 内容来自对端（客户端），服务端处理时应视为不可信输入，按字段名白名单使用。
 
 h1 response 检查和处理：
 
@@ -7820,8 +7853,9 @@ h2 request 检查和处理：
 - 如果有 "trailer" header，其值不能包含 "transfer-encoding"，"trailer"，"content-length"，否则关闭流；
 - 仅在升级 [WebSocket](http_package_classes.md#class-websocket) 场景下支持 CONNECT 方法，否则关闭流；
 - pseudo headers 中，必须包含 ":method"、":scheme"、":path"，其中 ":method" 值必须由 tokens 字符组成，":scheme" 值必须为 "https"，":path" 不能为空，否则关闭流；
-- trailer 中条目的 name 必须被包含在 "trailer" 头中，否则将自动删除；
-- request headers 大小不能超过 maxHeaderListSize，否则关闭连接。
+- trailer 中条目的 name 若被包含在 "trailer" 头中则保留，未声明的条目不再自动删除，但 HTTP 语义禁止的字段仍会被忽略；
+- request headers 大小不能超过 maxHeaderListSize，否则关闭连接；
+- request headers 头部块（从 HEADERS 帧到全部 CONTINUATION 帧）的累计 HPACK 编码字节数不能超过 min(maxHeaderListSize × 4, 256 KiB)，否则关闭连接（ENHANCE_YOUR_CALM）。
 
 h2 response 检查和处理：
 
@@ -7834,7 +7868,6 @@ h2 response 检查和处理：
     - headers 包含 "content-length"，但 "content-length" 不合法（无法被解析为 Int64 值，或包含多个不同值），如果用户调用 [HttpResponseWriter](http_package_classes.md#class-httpresponsewriter) 类的 write 函数，将抛出 [HttpException](http_package_exceptions.md#class-httpexception)，如果用户 handler 已经结束，将打印日志；
     - headers 包含 "content-length"，同时 response.body.length 不为 -1，"content-length" 值与 body.length 不符，同 6.1 处理；
     - headers 包含 "content-length"，同时 response.body.length 为 -1，或 body.length 与 "content-length" 值一致，则保留 "content-length" header；
-- trailer 中条目必须被包含在 "trailer" 头中，否则将自动删除；
 - 如果 handler 中抛出异常，且用户未调用 write 发送部分响应，将返回 500 响应。如果用户已经调用 write 发送部分响应，将发送 RST 帧关闭 stream。
 
 h2 server 发完 response 之后，如果 stream 状态不是 CLOSED，会发送带 NO_ERROR 错误码的 RST 帧关闭 stream，避免已经处理完毕的 stream 继续占用服务器资源。
@@ -8326,6 +8359,10 @@ public class ServerBuilder {
 >
 > 该类提供了一系列配置参数的函数，配置完成后调用 [build](./http_package_classes.md#func-build-3) 函数构造出 [Server](./http_package_classes.md#class-server) 实例。配置函数中说明了参数的取值范围，但配置函数本身不做参数合法性校验，[build](./http_package_classes.md#func-build-3) 时统一进行校验。
 
+> **注意：**
+>
+> `ServerBuilder` 的各层超时默认值均为 `Duration.Max`，即默认不进行任何超时限制（设置为 `Duration.Max` 时不会创建对应的超时定时器），连接可以被无限期保持。生产环境必须显式配置有限的超时时间（如 `readTimeout`、`writeTimeout`、`readHeaderTimeout`、`httpKeepAliveTimeout`），否则恶意客户端可通过慢速发送请求等方式长期占用连接与服务端资源（如 slowloris 攻击），可能导致服务不可用（参见 CWE-400）。
+
 ### init()
 
 ```cangjie
@@ -8604,7 +8641,7 @@ headerTableSize: 8192
 public func httpKeepAliveTimeout(timeout: Duration): ServerBuilder
 ```
 
-功能：HTTP/1.1 专用，设定服务端连接保活时长，该时长内客户端未再次发送请求，服务端将关闭长连接，默认不进行限制。
+功能：HTTP/1.1 专用，设定服务端连接保活时长，该时长内客户端未再次发送请求，服务端将关闭长连接。默认值为 `Duration.Max`，即不进行超时限制（此时不会创建保活超时定时器），空闲长连接会被无限期保持；生产环境建议显式设置有限的超时时间，避免空闲连接长期占用服务端资源。
 
 参数：
 
@@ -8826,7 +8863,11 @@ main(): Unit {
 public func maxHeaderListSize(size: UInt32): ServerBuilder
 ```
 
-功能：获取客户端支持的 HTTP/2 最大头部（Header）大小。这个大小指的是响应头部中所有头部字段（Header Field）的最大允许长度之和，其中包括所有字段名称（name）的长度、字段值（value）的长度以及每个字段自动添加的伪头开销（通常每个字段会有 32 字节的开销，这包括了 HTTP/2 协议本身为头部字段添加的伪头部信息）。默认情况下，这个最大长度被设置为 UInt32.Max。
+功能：设定服务端支持的 HTTP/2 最大头部（Header）大小。这个大小指的是请求头部中所有头部字段（Header Field）的最大允许长度之和，其中包括所有字段名称（name）的长度、字段值（value）的长度以及每个字段自动添加的伪头开销（通常每个字段会有 32 字节的开销，这包括了 HTTP/2 协议本身为头部字段添加的伪头部信息）。默认情况下，这个最大长度被设置为 8192。
+
+服务端会将该值通过 HTTP/2 设置帧 SETTINGS_MAX_HEADER_LIST_SIZE 宣告给客户端，客户端发送的请求头与 trailer 的头部列表总大小超过该值时，客户端将抛出 HttpException。
+
+此外，为防御恶意构造的头部块耗尽内存，服务端在解码前还会对头部块的 HPACK 编码字节数施加独立上限：接收方向的头部块（从 HEADERS 帧到全部 CONTINUATION 帧）的累计编码字节数超过 min(maxHeaderListSize × 4, 256 KiB)（默认配置下即 32768 字节）时，连接将被关闭（ENHANCE_YOUR_CALM）。该硬上限中的 256 KiB 部分不可通过本配置调整。
 
 参数：
 
@@ -8902,7 +8943,11 @@ main(): Unit {
 public func maxRequestHeaderSize(size: Int64): ServerBuilder
 ```
 
-功能：设定服务端允许客户端发送单个请求的请求头最大长度，请求头长度超过该值时，将返回状态码为 431 的响应；仅对 HTTP/1.1 生效，HTTP/2 中有专门的配置 maxHeaderListSize。
+功能：设定服务端允许客户端发送的单个请求的请求头总大小上限，默认值为 8192 字节，请求头总大小超过该值时，将返回状态码为 431 的响应（响应体包含 'Total header size exceeds limit' 及具体限制数值）；仅对 HTTP/1.1 生效，HTTP/2 中有专门的配置 maxHeaderListSize。
+
+> **注意：**
+>
+> 除请求头总大小限制外，单个请求头（单行）大小固定上限为 32768 字节且不可配置；该限制在逐行读取请求头时先于总大小限制生效，超出时同样返回 431（响应体包含 'Single header size exceeds limit'）。
 
 参数：
 
@@ -9042,7 +9087,7 @@ public func protocolServiceFactory(factory: ProtocolServiceFactory): ServerBuild
 public func readHeaderTimeout(timeout: Duration): ServerBuilder
 ```
 
-功能：设定服务端读取客户端发送一个请求的请求头最大时长，超过该时长将不再进行读取并关闭连接，默认不进行限制。
+功能：设定服务端读取客户端发送一个请求的请求头最大时长，超过该时长将不再进行读取并关闭连接。默认值为 `Duration.Max`，即不进行超时限制（此时不会创建读请求头超时定时器）；不配置该值时，服务端可能因客户端慢速发送请求头而长期占用连接和资源，增加遭受慢速攻击（如 slowloris）的风险，生产环境建议显式设置有限的超时时间。超时后服务端直接关闭连接，不发送响应。
 
 参数：
 
@@ -9078,7 +9123,7 @@ main(): Unit {
 public func readTimeout(timeout: Duration): ServerBuilder
 ```
 
-功能：设定服务端读取一个请求的最大时长，超过该时长将不再进行读取并关闭连接，默认不进行限制。建议在生产环境中显式设置该值。若不配置，服务端可能因慢速请求长期占用连接和资源，增加遭受慢请求类攻击的风险。
+功能：设定服务端读取一个请求的最大时长，超过该时长将不再进行读取并关闭连接。默认值为 `Duration.Max`，即不进行超时限制（此时不会创建读超时定时器）。该时长覆盖从等待请求到请求读取完成的整个过程，连接空闲等待下一个请求的时长同样计入；超时后服务端直接关闭连接，不发送响应。建议在生产环境中显式设置该值。若不配置，服务端可能因慢速请求长期占用连接和资源，增加遭受慢请求类攻击的风险。
 
 参数：
 
@@ -9217,7 +9262,7 @@ main(): Unit {
 public func writeTimeout(timeout: Duration): ServerBuilder
 ```
 
-功能：设定服务端发送一个响应的最大时长，超过该时长将不再进行写入并关闭连接，默认不进行限制。建议在生产环境中显式设置该值。若不配置，服务端可能因慢速读写长期占用连接和资源，增加遭受慢连接类攻击的风险。
+功能：设定服务端发送一个响应的最大时长，超过该时长将不再进行写入并关闭连接。默认值为 `Duration.Max`，即不进行超时限制（此时不会创建写超时定时器）。建议在生产环境中显式设置该值。若不配置，服务端可能因慢速读写长期占用连接和资源，增加遭受慢连接类攻击的风险。
 
 参数：
 
@@ -9258,7 +9303,7 @@ public class WebSocket
 - 调用 `read()` 读取一个 [WebSocketFrame](http_package_classes.md#class-websocketframe)，用户可通过 [WebSocketFrame](http_package_classes.md#class-websocketframe).frameType 来知晓帧的类型，通过 [WebSocketFrame](http_package_classes.md#class-websocketframe).fin 来知晓是否是分段帧。
 - 调用 `write(frameType: WebSocketFrameType, byteArray: Array<UInt8>)`，传入消息类型和消息内容（字节数组）来发送 [WebSocket](http_package_classes.md#class-websocket) 数据。控制帧不会被分段发送，数据帧（Text、Binary）则会按底层 buffer 大小分段（分成多个 fragment）发送。
 
-详细说明见下文接口说明，接口行为以 RFC 6455 为准。
+详细说明见下文接口说明，接口行为以 RFC 6455 为准。WebSocket 升级握手与帧掩码依赖已注册的全局 crypto kit：全局套件未注册时，建立 WebSocket 连接将抛出 [CryptoException](../../../crypto/common/crypto_common_package_api/crypto_common_package_exceptions.md#class-cryptoexception)。使用默认 crypto kit 时需导入 stdx.crypto.kit 包；自定义实现可通过 [setGlobalCryptoKit](../../../crypto/common/crypto_common_package_api/crypto_common_package_funcs.md#func-setglobalcryptokitcryptokit) 注册。
 
 ### prop logger
 
@@ -9319,6 +9364,7 @@ public static func upgradeFromClient(client: Client, url: URL, version!: Protoco
 - SocketException - 底层连接错误时抛出异常。
 - [HttpException](http_package_exceptions.md#class-httpexception) - 握手时 HTTP 请求过程中出现错误时抛出异常。
 - [WebSocketException](http_package_exceptions.md#class-websocketexception) - 升级失败，升级响应验证不通过时抛出异常。
+- [CryptoException](../../../crypto/common/crypto_common_package_api/crypto_common_package_exceptions.md#class-cryptoexception) - 全局 crypto kit 未注册时抛出（WebSocket 升级握手与帧掩码依赖全局 crypto kit）。使用默认 crypto kit 时需导入 stdx.crypto.kit 包；自定义实现可通过 [setGlobalCryptoKit](../../../crypto/common/crypto_common_package_api/crypto_common_package_funcs.md#func-setglobalcryptokitcryptokit) 注册。
 
 示例：
 
@@ -9537,6 +9583,7 @@ read 函数返回一个 [WebSocketFrame](http_package_classes.md#class-websocket
 > **注意：**
 >
 > - 数据帧（Text，Binary）可以分段。用户需多次调用 read 读取所有分段帧（收到 fin == true 时表示消息完整），然后将各分段帧的 payload 按顺序拼接。Text 帧的 payload 为 UTF-8 编码，可调用 String.fromUtf8 转为字符串；Binary 帧的 payload 含义由应用定义，直接传给上层处理；
+> - 收到 Ping 帧时，用户需调用 writePongFrame 以相同 payload 回应 Pong 帧，RFC 6455 5.5.2 要求端点必须回应 Ping，未回应可能导致对端心跳超时断开连接；
 > - 控制帧（Close，Ping，Pong）不可分段；
 > - 控制帧本身不可分段，但其可以穿插在分段的数据帧之间。分段的数据帧之间不可出现其他数据帧，如果用户收到穿插的分段数据帧，则需要当作错误处理；
 > - 客户端收到 masked 帧，服务器收到 unmasked 帧，断开底层连接并抛出异常；
@@ -9544,6 +9591,7 @@ read 函数返回一个 [WebSocketFrame](http_package_classes.md#class-websocket
 > - 收到无法理解的帧类型（只支持 Continuation，Text，Binary，Close，Ping，Pong），断开底层连接并抛出异常；
 > - 收到分段或 payload 长度大于 125 bytes 的控制帧（Close，Ping，Pong），断开底层连接并抛出异常；
 > - 收到 payload 长度大于 20M 的帧，断开底层连接并抛出异常；
+> - 收到 payload 不是合法 UTF-8 编码的 Text 帧（分片 Text 消息按整条消息增量校验，多字节 UTF-8 序列允许被分片帧边界切分），断开底层连接并抛出异常；
 > - WebSocket 没有分段帧聚合消息大小限制，即由多个分段帧组成的完整消息的总大小没有限制；
 > - closeConn 关闭连接后继续调用读，抛出异常。
 
@@ -9575,7 +9623,8 @@ public func write(frameType: WebSocketFrameType, byteArray: Array<UInt8>, frameS
 >
 > - 发送数据帧（Text，Binary）时，若 byteArray 大于 frameSize（默认 4 * 1024 bytes），会将其切分为不超过 frameSize 的 payload 并以分段帧形式发送；否则不分段；
 > - 如果发送控制帧（Close，Ping，Pong），传入的 byteArray 的大小需要小于等于 125 bytes，Close 帧的前两个字节为状态码，可用的状态码见 RFC 6455 7.4. Status Codes 协议规定，Close 帧发送之后，禁止再发送数据帧，如果发送则会抛出异常；
-> - 用户需要自己保证其传入的 byteArray 符合协议，如 Text 帧的 payload 需要是 UTF-8 编码，如果数据帧设置了 frameSize，那么需要大于 0，否则抛出异常；
+> - 用户需要自己保证其传入的 byteArray 符合协议，如果数据帧设置了 frameSize，那么需要大于 0，否则抛出异常；
+> - 发送 Text 帧时，payload 必须是合法的 UTF-8 编码（对整个消息校验，多字节 UTF-8 序列允许被分片帧边界切分），否则抛出异常；
 > - 发送数据帧时，frameSize 小于等于 0，抛出异常；
 > - 用户发送控制帧时，传入的数据大于 125 bytes，抛出异常；
 > - 用户传入非 Text，Binary，Close，Ping，Pong 类型的帧类型，抛出异常；

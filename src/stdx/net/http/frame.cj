@@ -899,7 +899,6 @@ class ConnectRstStreamFrame <: Frame {
     }
 }
 
-// for server
 class UnblockFrame <: Frame {
     public func toString(): String {
         return "unblock frame"

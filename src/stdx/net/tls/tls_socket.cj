@@ -49,6 +49,11 @@ public class TlsSocket <: TlsConnection & Equatable<TlsSocket> & Hashable {
 
     /**
      * Creates a client TLS stream connected to the specified peer.
+     * The peer host name should be provided via TlsClientConfig.serverName for
+     * SNI and certificate hostname verification; without it, no hostname
+     * verification is performed. The verification is skipped when verifyMode
+     * is TrustAll, and with CustomVerify the user callback is responsible for
+     * certificate verification including the host name.
      * Can be optionally configured to resume a TLS session by TlsClientSession instance.
      * However having a session doesn't guarantee that it will be successfully resumed,
      * in which case a full TLS handshake will happen and handshake() still may fail for some reason.
@@ -294,7 +299,10 @@ public class TlsSocket <: TlsConnection & Equatable<TlsSocket> & Hashable {
     }
 
     /**
-     * Returns the number of bytes read from TLS socket or 0 if closed or reached EOF
+     * Returns the number of bytes read from TLS socket or 0 if closed or reached EOF.
+     * A peer that closes the underlying connection without sending close_notify
+     * is a truncated TLS stream (RFC 8446 section 6.1) and throws TlsException
+     * instead of reporting a clean EOF.
      *
      * Bypass exceptions from the underlying socket.
      * Note that due to the TLS protocol nature, this may both read and write with the underlying socket.
@@ -499,10 +507,18 @@ public class TlsSocket <: TlsConnection & Equatable<TlsSocket> & Hashable {
                 }
                 if (let Some(hostname) <- cfg.serverName) {
                     if (!hostname.isEmpty()) {
-                        stream.setRequestedHostName(hostname)
+                        // RFC 6066 section 3: an SNI 'HostName' must be a DNS
+                        // name without a trailing dot and must not be an IP
+                        // literal, so only the sanitized name is requested.
+                        if (let Some(sniName) <- hostnameInSNI(hostname)) {
+                            stream.setRequestedHostName(sniName)
+                        }
                         match (cfg.verifyMode) {
                             case TrustAll => ()
-                            case _ => stream.setHostNameForVerify(hostname)
+                            // the same trailing-dot normalization as the SNI
+                            // name: 'example.com.' must match the SAN
+                            // 'example.com', see hostnameForVerify for details.
+                            case _ => stream.setHostNameForVerify(hostnameForVerify(hostname))
                         }
                     }
                 }

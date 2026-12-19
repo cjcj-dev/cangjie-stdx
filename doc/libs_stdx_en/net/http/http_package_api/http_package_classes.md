@@ -18,7 +18,7 @@ Functionality: Sends HTTP requests, allows immediate closure, etc. Users can sen
 public prop autoRedirect: Bool
 ```
 
-Functionality: Determines whether the client will automatically follow redirects. Status code 304 does not trigger redirection by default.
+Functionality: Determines whether the client will automatically follow redirects. Status code 304 does not trigger redirection by default. At most 11 automatic redirects can be followed; if the response after the 11th redirect still requires a redirect, the process terminates and an [HttpException](http_package_exceptions.md#class-httpexception) is thrown, with the message containing "Redirect loop exceeded 10 times".
 
 Type: Bool
 
@@ -38,7 +38,7 @@ Type: (SocketAddress) -> StreamingSocket
 public prop cookieJar: ?CookieJar
 ```
 
-Functionality: Used to store all client [Cookie](http_package_classes.md#class-cookie) instances. If set to None, [Cookie](http_package_classes.md#class-cookie) functionality will be disabled.
+Functionality: Used to store all client [Cookie](http_package_classes.md#class-cookie) instances. When unset, a built-in default [CookieJar](http_package_interfaces.md#interface-cookiejar) is used (which automatically stores and sends back [Cookie](http_package_classes.md#class-cookie)s; for capacity and eviction rules, see the [CookieJar.storeCookies](http_package_interfaces.md#func-storecookiesurl-arraylistcookie) description). If set to None, no [Cookie](http_package_classes.md#class-cookie) will be stored at all.
 
 Type: ?[CookieJar](http_package_interfaces.md#interface-cookiejar)
 
@@ -68,7 +68,7 @@ Type: UInt32
 public prop httpProxy: String
 ```
 
-Functionality: Gets the client's HTTP proxy. By default uses the system environment variable `http_proxy`. Represented as a string in the format: `"http://host:port"`, e.g., `"http://192.168.1.1:80"`.
+Functionality: Gets the client's HTTP proxy, which applies only to requests whose target URL uses the `http` scheme; when [httpsProxy](#prop-httpsproxy) is not configured, `https` targets connect directly and do not fall back to this proxy. By default uses the system environment variable `http_proxy`. Represented as a string in the format: `"http://host:port"`, e.g., `"http://192.168.1.1:80"`. This value (including the environment variable's value) must start with `http://`, otherwise an IllegalArgumentException is thrown when building the [Client](http_package_classes.md#class-client).
 
 Type: String
 
@@ -78,7 +78,7 @@ Type: String
 public prop httpsProxy: String
 ```
 
-Functionality: Gets the client's HTTPS proxy. By default uses the system environment variable `https_proxy`. Represented as a string in the format: `"http://host:port"`, e.g., `"http://192.168.1.1:443"`.
+Functionality: Gets the client's HTTPS proxy, which applies only to requests whose target URL uses the `https` scheme (including HTTP/2 over TLS); when [httpProxy](#prop-httpproxy) is not configured, `http` targets connect directly and do not fall back to this proxy. By default uses the system environment variable `https_proxy`. Represented as a string in the format: `"http://host:port"`, e.g., `"http://192.168.1.1:443"`. This value (including the environment variable's value) must start with `http://` rather than `https://` (the https in the name refers to the target protocol the proxy applies to; the proxy address itself must use the http scheme), otherwise an IllegalArgumentException is thrown when building the [Client](http_package_classes.md#class-client).
 
 Type: String
 
@@ -130,6 +130,10 @@ public prop maxHeaderListSize: UInt32
 
 Functionality: Gets the maximum HTTP/2 header size supported by the client. This size refers to the maximum allowed total length of all header fields in the response headers, including the length of field names (name), field values (value), and the pseudo-header overhead automatically added for each field (typically 32 bytes per field, which includes the pseudo-header information added by the HTTP/2 protocol itself). By default, this maximum length is set to UInt32.Max.
 
+This configuration only applies to the receiving direction (i.e., the response headers received by the client). The total size limit of the header list in the sending direction (i.e., the request headers and trailers sent by the client) is advertised by the server through the HTTP/2 SETTINGS_MAX_HEADER_LIST_SIZE setting, and an HttpException is thrown when the limit is exceeded.
+
+In addition, to defend against memory exhaustion caused by maliciously crafted header blocks, the client also enforces an independent limit on the HPACK-encoded byte count of a header block before decoding: when the cumulative encoded size of a header block (from the HEADERS frame through all CONTINUATION frames) exceeds min(maxHeaderListSize × 4, 256 KiB), the connection is closed (ENHANCE_YOUR_CALM). Because this limit takes the smaller of the two values, a single header block cannot exceed 256 KiB of encoded bytes even if this configuration keeps its default UInt32.Max; this hard limit cannot be adjusted through this configuration.
+
 Type: UInt32
 
 ### prop poolSize
@@ -138,7 +142,9 @@ Type: UInt32
 public prop poolSize: Int64
 ```
 
-Functionality: Configures the size of the connection pool used by the HTTP/1.1 client, which also represents the maximum number of simultaneous connections to the same host (host:port).
+Functionality: Configures the size of the connection pool used by the HTTP/1.1 client, which also represents the maximum number of simultaneously active (in-use) connections to the same host (host:port). Pooled idle connections do not consume this limit.
+
+When concurrent requests to the same host exceed this limit, the excess requests queue up and wait for a free connection instead of throwing an exception directly. The waiting phase is not bounded by readTimeout/writeTimeout; waiting requests receive the corresponding exception when the client is closed or the connection establishment fails. The limit is accounted per host (host:port) and shared by plain and TLS connections. When the number of pooled idle connections for the host reaches poolSize, a newly returned connection is closed instead of being kept as idle.
 
 Type: Int64
 
@@ -449,6 +455,7 @@ Function: General request function that sends [HttpRequest](http_package_classes
 > - HTTP/1.1 defaults to a maximum of 10 connections to the same server. The response body must be read by calling `body.read(buf: Array<Byte>)`. The connection can only be reused by the client object after the body is fully read; otherwise, new connections will be created for requests to the same server. If the connection limit is exceeded when creating a new connection, [HttpException](http_package_exceptions.md#class-httpexception) will be thrown.
 > - The body.read function returns 0 after the body is fully read. If the connection is interrupted during reading, [ConnectionException](http_package_exceptions.md#class-connectionexception) will be thrown.
 > - For HTTP/1.1 upgrade requests, receiving a 101 response indicates a protocol switch, and this connection is no longer managed by the client.
+> - For HTTP/2, sending a request body is subject to the peer's flow control: when the peer's flow-control window is 0 (for example, the peer advertises SETTINGS_INITIAL_WINDOW_SIZE as 0 and has not sent a WINDOW_UPDATE yet) or the window is exhausted, the client blocks waiting for the peer to send a WINDOW_UPDATE before sending more data; the request body is never dropped or truncated. If the window does not open within the write timeout, the request ends with [HttpTimeoutException](http_package_exceptions.md#class-httptimeoutexception). An empty request body is not subject to this blocking: a zero-length DATA frame consumes no flow-control credit, so when the stream is already at EOF the empty DATA frame is sent immediately to finish the request. Note that the blocking holds the calling thread: with the default write timeout (15 seconds) or any other finite value, the blocking is released normally; if the write timeout is set to Duration.Max (in which case no write-timeout timer is created), a malicious or misbehaving peer (for example, one that never opens the window) may keep the client blocked indefinitely, which is a DoS risk. Configure a reasonable write timeout for your scenario.
 > - The notes for the following convenience request functions are the same as for send.
 
 Parameters:
@@ -519,6 +526,10 @@ Function: Used to construct [Client](http_package_classes.md#class-client) insta
 >
 > This class provides a series of functions to configure parameters. After configuration, call the [build](./http_package_classes.md#func-build) function to construct a [Client](./http_package_classes.md#class-client) instance. The configuration functions specify parameter value ranges but do not perform parameter validity checks; these are performed uniformly during [build](./http_package_classes.md#func-build).
 
+> **Note:**
+>
+> The client enforces the following default size limits on server responses (currently not configurable): the response status line / a single response header (one line) is limited to 32768 bytes, and the total response header size is limited to 8192 bytes; exceeding them throws an [HttpException](http_package_exceptions.md#class-httpexception) (for example, 'ReadLine size ... exceeds limit 32768.' or 'Response header size ... exceeds limit 8192.'). Interacting with servers that send oversized response headers will cause requests to fail.
+
 ### init()
 
 ```cangjie
@@ -533,7 +544,7 @@ Function: Creates a new [ClientBuilder](http_package_classes.md#class-clientbuil
 public func autoRedirect(auto: Bool): ClientBuilder
 ```
 
-Function: Configures whether the client automatically follows redirects. Redirects will request the resource specified in the Location header. The protocol specifies that Location can only contain one URI reference (Location = URI-reference), as detailed in [RFC 9110 10.2.2.](https://httpwg.org/specs/rfc9110.html#rfc.section.10.2.2). Status code 304 does not redirect by default.
+Function: Configures whether the client automatically follows redirects. Redirects will request the resource specified in the Location header. The protocol specifies that Location can only contain one URI reference (Location = URI-reference), as detailed in [RFC 9110 10.2.2.](https://httpwg.org/specs/rfc9110.html#rfc.section.10.2.2). Status code 304 does not redirect by default. If a redirect response lacks the Location header, no redirect is performed and the response is returned to the caller as-is (see [RFC 9110 10.11](https://httpwg.org/specs/rfc9110.html#rfc.section.10.11); the Location header is optional). At most 11 automatic redirects can be followed; if the response after the 11th redirect still requires a redirect, the process terminates and an [HttpException](http_package_exceptions.md#class-httpexception) is thrown, with the message containing "Redirect loop exceeded 10 times".
 
 Parameters:
 
@@ -587,7 +598,7 @@ Function: Used to store all client [Cookie](http_package_classes.md#class-cookie
 
 Parameters:
 
-- cookieJar: ?[CookieJar](http_package_interfaces.md#interface-cookiejar) - Defaults to an empty [CookieJar](http_package_interfaces.md#interface-cookiejar). If set to None, [Cookie](http_package_classes.md#class-cookie) functionality will be disabled.
+- cookieJar: ?[CookieJar](http_package_interfaces.md#interface-cookiejar) - Defaults to the built-in [CookieJar](http_package_interfaces.md#interface-cookiejar) (initially empty; it automatically stores and sends back [Cookie](http_package_classes.md#class-cookie)s as requests proceed). If set to None, no [Cookie](http_package_classes.md#class-cookie) will be stored at all.
 
 Return Value:
 
@@ -631,7 +642,7 @@ Return Value:
 public func httpProxy(addr: String): ClientBuilder
 ```
 
-Function: Set the client's HTTP proxy. By default, it uses the value of the system environment variable `http_proxy`.
+Function: Set the client's HTTP proxy, which applies only to requests whose target URL uses the `http` scheme; when [httpsProxy](#func-httpsproxystring) is not configured, `https` targets connect directly and do not fall back to this proxy. By default, it uses the value of the system environment variable `http_proxy`. The `addr` parameter (as well as the value of the system environment variable `http_proxy` read by default) must start with `http://` (for example, `http://192.168.1.1:8081`); the `https://` scheme or a bare `host:port` form is not accepted, otherwise an IllegalArgumentException is thrown at [build](./http_package_classes.md#func-build) time.
 
 Parameters:
 
@@ -647,7 +658,7 @@ Return Value:
 public func httpsProxy(addr: String): ClientBuilder
 ```
 
-Function: Set the client's HTTPS proxy. By default, it uses the value of the system environment variable `https_proxy`.
+Function: Set the client's HTTPS proxy, which applies only to requests whose target URL uses the `https` scheme (including HTTP/2 over TLS); when [httpProxy](#func-httpproxystring) is not configured, `http` targets connect directly and do not fall back to this proxy. By default, it uses the value of the system environment variable `https_proxy`. The `addr` parameter (as well as the value of the system environment variable `https_proxy` read by default) must likewise start with `http://` rather than `https://` — the https in the name refers to the target protocol the proxy applies to, and the proxy address itself must use the http scheme (for example, `http://192.168.1.1:443`); the `https://` scheme or a bare `host:port` form is not accepted, otherwise an IllegalArgumentException is thrown at [build](./http_package_classes.md#func-build) time. When accessing an HTTPS target through this proxy, if the proxy replies to the CONNECT tunnel request with a non-2xx status code, the thrown HttpException carries the proxy's status code, reason phrase, and the Proxy-Authenticate header (if present).
 
 Parameters:
 
@@ -729,6 +740,10 @@ public func maxHeaderListSize(size: UInt32): ClientBuilder
 
 Function: Get the maximum header size supported by the client's HTTP/2. This size refers to the maximum allowed total length of all header fields in the response headers, including the length of all field names (name), field values (value), and the pseudo-header overhead automatically added for each field (typically 32 bytes per field, which includes the pseudo-header information added by the HTTP/2 protocol itself). By default, this maximum length is set to UInt32.Max.
 
+This configuration only applies to the receiving direction (i.e., the response headers received by the client). The total size limit of the header list in the sending direction (i.e., the request headers and trailers sent by the client) is advertised by the server through the HTTP/2 SETTINGS_MAX_HEADER_LIST_SIZE setting, and an HttpException is thrown when the limit is exceeded.
+
+In addition, to defend against memory exhaustion caused by maliciously crafted header blocks, the client also enforces an independent limit on the HPACK-encoded byte count of a header block before decoding: when the cumulative encoded size of a header block (from the HEADERS frame through all CONTINUATION frames) exceeds min(maxHeaderListSize × 4, 256 KiB), the connection is closed (ENHANCE_YOUR_CALM). Because this limit takes the smaller of the two values, a single header block cannot exceed 256 KiB of encoded bytes even if this configuration keeps its default UInt32.Max; this hard limit cannot be adjusted through this configuration.
+
 Parameters:
 
 - size: UInt32 - The maximum length of HTTP/2 response headers that the client can receive.
@@ -755,7 +770,9 @@ Return Value:
 public func poolSize(size: Int64): ClientBuilder
 ```
 
-Function: Configure the size of the connection pool used by the HTTP/1.1 client, which also represents the maximum number of simultaneous connections to the same host (host:port).
+Function: Configure the size of the connection pool used by the HTTP/1.1 client, which also represents the maximum number of simultaneously active (in-use) connections to the same host (host:port). Pooled idle connections do not consume this limit.
+
+When concurrent requests to the same host exceed this limit, the excess requests queue up and wait for a free connection instead of throwing an exception directly. The waiting phase is not bounded by readTimeout/writeTimeout; waiting requests receive the corresponding exception when the client is closed or the connection establishment fails. The limit is accounted per host (host:port) and shared by plain and TLS connections. When the number of pooled idle connections for the host reaches poolSize, a newly returned connection is closed instead of being kept as idle.
 
 Parameters:
 
@@ -791,7 +808,7 @@ Return Value:
 public func tlsConfig(config: TlsConfig): ClientBuilder
 ```
 
-Function: Set the TLS layer configuration. By default, it is not configured. When serverName is not specified in the TLS client configuration, the client uses the host name from the request URL as the SNI and verifies the server certificate against it; the TLS handshake fails if the host name is empty.
+Function: Set the TLS layer configuration. By default, it is not configured. When serverName is not specified in the TLS client configuration, the client uses the host name from the request URL as the SNI and verifies the server certificate against it; according to RFC 6066 section 3, no SNI is sent when the URL host is an IP literal, and a host name with trailing dots has the dots stripped before being sent as the SNI; the TLS handshake fails if the host name is empty.
 
 Parameters:
 
@@ -934,7 +951,7 @@ public init(name: String, value: String, expires!: ?DateTime = None, maxAge!: ?I
 
 Function: [Cookie](http_package_classes.md#class-cookie) constructor.
 
-This constructor checks whether the input attributes comply with protocol requirements. If not, it throws an IllegalArgumentException. Specific requirements are detailed in [RFC 6265 4.1.1.](https://httpwg.org/specs/rfc6265.html#sane-set-cookie-syntax).
+This constructor checks whether the input attributes comply with protocol requirements. If not, it throws an IllegalArgumentException. Specific requirements are detailed in [RFC 6265 4.1.1.](https://httpwg.org/specs/rfc6265.html#sane-set-cookie-syntax). Note the exception for maxAge: the `max-age-av` syntax in RFC 6265 4.1.1 only constrains the server side when sending; according to the receiving rules in [RFC 6265 5.2.2](https://httpwg.org/specs/rfc6265.html#cookie-av), zero and negative values are valid inputs indicating that the [Cookie](http_package_classes.md#class-cookie) expires immediately, so the constructor also accepts a maxAge less than or equal to 0.
 
 > **Note:**
 >
@@ -963,7 +980,7 @@ Parameters:
     ```
 
 - expires!: ?DateTime - Sets the expiration time of the [Cookie](http_package_classes.md#class-cookie). Default is None. The time must be after 1601.
-- maxAge!: ?Int64 - The maximum lifecycle of the [Cookie](http_package_classes.md#class-cookie). Default is None. If the [Cookie](http_package_classes.md#class-cookie) has both expires and maxAge attributes, it will only persist until the session ends (until the [Client](http_package_classes.md#class-client) closes; after closure, expired [Cookie](http_package_classes.md#class-cookie) will no longer be maintained).
+- maxAge!: ?Int64 - The maximum lifecycle of the [Cookie](http_package_classes.md#class-cookie). Default is None. If the [Cookie](http_package_classes.md#class-cookie) has both expires and maxAge attributes, it will only persist until the session ends (until the [Client](http_package_classes.md#class-client) closes; after closure, expired [Cookie](http_package_classes.md#class-cookie) will no longer be maintained). maxAge supports zero and negative values: when maxAge is less than or equal to 0, the [Cookie](http_package_classes.md#class-cookie) expires immediately after being stored in the [CookieJar](http_package_interfaces.md#interface-cookiejar), which is used to delete a stored [Cookie](http_package_classes.md#class-cookie) with the same name, domain, and path, see RFC 6265 5.2.2. Note that if the [Cookie](http_package_classes.md#class-cookie) is to be delivered via `Set-Cookie`, RFC 6265 4.1.1 requires the server to send a positive Max-Age value.
 
     ```cangjie
     max-age-av     = "Max-Age=" non-zero-digit *DIGIT
@@ -1037,7 +1054,7 @@ Function: Handles file downloads or uploads.
 
 File Download:
 
-- When constructing [FileHandler](http_package_classes.md#class-filehandler), provide the path of the file to download. Currently, one [FileHandler](http_package_classes.md#class-filehandler) can only handle one file download.
+- When constructing [FileHandler](http_package_classes.md#class-filehandler), provide the path of the file to download. Currently, one [FileHandler](http_package_classes.md#class-filehandler) can only handle one file download. Directory paths are not supported for static file serving: when a directory path is passed, requests to the route fail with a 500 status code (the directory cannot be opened as a file), and sub-path requests return 404 because no route is registered for them; register one [FileHandler](http_package_classes.md#class-filehandler) per file to serve multiple downloads.
 - Only GET requests are allowed for downloads; other requests return a 400 status code.
 - If the file does not exist, a 404 status code is returned.
 
@@ -1065,7 +1082,7 @@ Function: Constructor for [FileHandler](http_package_classes.md#class-filehandle
 
 Parameters:
 
-- path: String - The file or directory path string for [FileHandler](http_package_classes.md#class-filehandler) construction. In upload mode, only existing directory paths are allowed. If the path contains "../", ensure the normalized absolute path matches the intended input.
+- path: String - The path string for [FileHandler](http_package_classes.md#class-filehandler) construction: in DownLoad mode, only a single existing file path is supported (directories are not supported; see the [FileHandler](http_package_classes.md#class-filehandler) class description); in upload mode, only one existing directory path is allowed, and uploaded files will be saved in that directory. If the path contains "../", ensure the normalized absolute path matches the intended input.
 - handlerType!: [FileHandlerType](http_package_enums.md#enum-filehandlertype) - Specifies the working mode of [FileHandler](http_package_classes.md#class-filehandler). Default is DownLoad mode.
 - bufferSize!: Int64 - Internal buffer size for network read/write operations. Default is 64*1024 (64k). If less than 4096, 4096 is used.
 
@@ -1084,7 +1101,7 @@ Function: Constructor for [FileHandler](http_package_classes.md#class-filehandle
 
 Parameters:
 
-- path: String - The file or directory path string for [FileHandler](http_package_classes.md#class-filehandler) construction. In upload mode, only existing directory paths are allowed. If the path contains "../", ensure the normalized absolute path matches the intended input.
+- path: String - The path string for [FileHandler](http_package_classes.md#class-filehandler) construction: in DownLoad mode, only a single existing file path is supported (directories are not supported; see the [FileHandler](http_package_classes.md#class-filehandler) class description); in upload mode, only one existing directory path is allowed, and uploaded files will be saved in that directory. If the path contains "../", ensure the normalized absolute path matches the intended input.
 - handlerType!: [FileHandlerType](http_package_enums.md#enum-filehandlertype) - Specifies the working mode of [FileHandler](http_package_classes.md#class-filehandler). Default is DownLoad mode.
 - bufferSize!: Int64 - Internal buffer size for network read/write operations. Default is 64*1024 (64k). If less than 4096, 4096 is used.
 - validator!: (String) -> Bool - The user-defined file name validation function(only effective in upload mode). It takes the filename of the uploaded file as the parameter from the multipart request, and returns the validation result from the user-defined function. If the result is false, the upload request is interrupted, a '400 Bad Request' response is returned, and any files already uploaded to the path directory are deleted. 
@@ -1552,6 +1569,13 @@ public func addTrailers(trailers: HttpHeaders): HttpRequestBuilder
 
 Function: Adds key-value pairs from the [HttpHeaders](http_package_classes.md#class-httpheaders) parameter to the request trailers.
 
+> **Note:**
+>
+> - A request with trailers set: on HTTP/1.1 it is automatically sent with chunked transfer-coding (no manual Transfer-Encoding or Trailer header is required); on HTTP/2 it is sent as trailers HEADERS frames.
+> - Setting Content-Length explicitly together with trailers throws HttpException; the TRACE/CONNECT methods also reject trailers.
+> - Trailer field names must not use fields forbidden by HTTP semantics (categories: message framing, routing, authentication, conditional requests, hop-by-hop, response control, payload encoding/type; the full list is TRAILER_EXCLUDE_LIST), otherwise HttpException is thrown.
+> - Redirect trailer forwarding rules: forwarded when same-origin (scheme/host/port unchanged) and the method is preserved (e.g. 307/308 body replay); not forwarded when the target is cross-origin (including an https->http downgrade) or the method is switched to GET (301/302/303, body dropped). Trailers may carry integrity metadata that belongs to the original request.
+
 Parameters:
 
 - trailers: [HttpHeaders](http_package_classes.md#class-httpheaders) - The trailer object to be added.
@@ -1926,6 +1950,8 @@ Function: HTTP response class.
 
 This class defines interfaces related to the Response in HTTP. Clients use this class to read responses returned by the server.
 
+After using a response, read the entire body or call [close](http_package_classes.md#func-close) to release the underlying connection; dropping the response object directly (without reading the body or calling close) keeps the underlying connection from being returned to the connection pool in time. See the [close](http_package_classes.md#func-close) description for details.
+
 Parent Type:
 
 - `ToString`
@@ -2034,7 +2060,10 @@ Function：If the user no longer needs the unread body data, they can call this 
 
 > **Note：**
 >
-> There is no need to call this API to release resources again if the user has already read the body.
+> - There is no need to call this API to release resources again if the user has already read the body.
+> - In HTTP/1.1, when the body has been fully read, the underlying connection has already been returned to the Client's connection pool for reuse by subsequent requests of the same Client; calling this API again does not close that connection, and the isClosed() method on the Resource view of this response's body still returns true after this call.
+> - The lifecycle of the underlying connection is managed by the Client, and the same connection may be reused by multiple responses in sequence: calling this API on a response whose body has been fully read does not close the underlying connection, so it does not change the isClosed() result of the body Resource of other responses that have shared this connection; if the caller's body has not been fully read, calling this API closes the underlying connection, and the isClosed() method on the body Resource of other responses that have shared this connection then returns true; the same applies when the connection is actually closed for other reasons (such as client.close() or idle timeout).
+> - If the response object is dropped directly without reading the body or calling this API, the underlying connection is not returned to the connection pool and stays occupied until the request's `readTimeout` expires and force-closes it; during that time the connection-pool slot it occupies cannot be reused, and `poolSize` such dropped responses will stall subsequent requests until `readTimeout` expires.
 
 ### func toString()
 
@@ -2734,7 +2763,11 @@ Type: UInt32
 public prop maxHeaderListSize: UInt32
 ```
 
-Functionality: Gets the maximum HTTP/2 header size supported by the client. This size refers to the maximum allowed total length of all header fields in the response headers, including the length of field names, values, and the pseudo-header overhead automatically added for each field (typically 32 bytes per field, including pseudo-header information added by the HTTP/2 protocol itself). By default, this maximum length is set to UInt32.Max.
+Functionality: Gets the maximum HTTP/2 header size supported by the server. This size refers to the maximum allowed total length of all header fields in the request headers, including the length of field names, values, and the pseudo-header overhead automatically added for each field (typically 32 bytes per field, including pseudo-header information added by the HTTP/2 protocol itself). By default, this maximum length is set to 8192.
+
+The server advertises this value to clients through the HTTP/2 SETTINGS_MAX_HEADER_LIST_SIZE setting. When the total size of the request headers and trailers sent by the client exceeds this value, the client will throw an HttpException.
+
+In addition, to defend against memory exhaustion caused by maliciously crafted header blocks, the server also enforces an independent limit on the HPACK-encoded byte count of a header block before decoding: when the cumulative encoded size of a header block (from the HEADERS frame through all CONTINUATION frames) exceeds min(maxHeaderListSize × 4, 256 KiB) (32768 bytes under the default configuration), the connection is closed (ENHANCE_YOUR_CALM). The 256 KiB part of this hard limit cannot be adjusted through this configuration.
 
 Type: UInt32
 
@@ -2794,7 +2827,7 @@ Type: Duration
 public prop readTimeout: Duration
 ```
 
-Functionality: Gets the server-set timeout for reading the entire request. It is recommended to configure this explicitly in production. If left unlimited by default, slow requests may hold server connections and resources for a long time, increasing the risk of slow-request attacks.
+Functionality: Gets the server-set timeout for reading the entire request. It is recommended to configure this explicitly in production. If left unlimited by default, slow requests may hold server connections and resources for a long time, increasing the risk of slow-request attacks. For a successfully upgraded stream (WebSocket upgrade or CONNECT tunnel), this request-level timeout is cancelled once the upgrade succeeds and no longer constrains the subsequent session; applications requiring a bounded session lifetime should manage session-level timeouts on their own and close the session explicitly.
 
 Type: Duration
 
@@ -2824,7 +2857,7 @@ Type: [TransportConfig](http_package_structs.md#struct-transportconfig)
 public prop writeTimeout: Duration
 ```
 
-Function: Get the server's configured write response timeout duration. It is recommended to configure this explicitly in production. If left unlimited by default, slow reads or writes may hold server connections and resources for a long time, increasing the risk of slow-connection attacks.
+Function: Get the server's configured write response timeout duration. It is recommended to configure this explicitly in production. If left unlimited by default, slow reads or writes may hold server connections and resources for a long time, increasing the risk of slow-connection attacks. For a successfully upgraded stream (WebSocket upgrade or CONNECT tunnel), this request-level timeout is cancelled once the upgrade succeeds and no longer constrains the subsequent session; applications requiring a bounded session lifetime should manage session-level timeouts on their own and close the session explicitly.
 
 Type: Duration
 
@@ -2902,7 +2935,7 @@ h1 Request Validation and Processing:
 - For "trailer" header, values cannot include "transfer-encoding", "trailer", or "content-length";
 - For "expect" header, values containing anything other than "100-continue" will return 417 response;
 - HTTP/1.0 defaults to short-lived connections. To maintain persistent connections, include headers "connection: keep-alive" and "keep-alive: timeout = XX, max = XX" to automatically maintain connections for specified timeout duration. HTTP/1.1 defaults to persistent connections. Failed request parsing closes the connection;
-- Trailers are only allowed in chunked mode, and trailer entry names must be included in the "trailer" header, otherwise they will be automatically removed.
+- Trailers are only allowed in chunked mode; trailer entry names declared in the "trailer" request header are kept, undeclared entries are no longer automatically removed, but fields forbidden by HTTP semantics (content-length, transfer-encoding, trailer, host, authorization, cookie, content-encoding, content-type, content-range, expect, max-forwards, cache-control, set-cookie, www-authenticate, proxy-authenticate) are still ignored. Note: trailer content comes from the peer (client side) and should be treated as untrusted input by the server - process by field-name allowlist.
 
 h1 Response Validation and Processing:
 
@@ -2929,8 +2962,9 @@ h2 Request Validation and Processing:
 - If "trailer" header exists, its values cannot contain "transfer-encoding", "trailer", or "content-length", otherwise closes stream;
 - CONNECT method is only supported in [WebSocket](http_package_classes.md#class-websocket) upgrade scenarios, otherwise closes stream;
 - Pseudo-headers must include ":method", ":scheme", ":path". ":method" value must consist of token characters, ":scheme" must be "https", ":path" cannot be empty, otherwise closes stream;
-- Trailer entry names must be included in "trailer" header, otherwise automatically removed;
-- Request headers size cannot exceed maxHeaderListSize, otherwise closes connection.
+- Trailer entry names declared in the "trailer" header are kept, undeclared entries are no longer automatically removed, but fields forbidden by HTTP semantics are still ignored;
+- Request headers size cannot exceed maxHeaderListSize, otherwise closes connection;
+- The cumulative HPACK-encoded size of a request header block (from the HEADERS frame through all CONTINUATION frames) cannot exceed min(maxHeaderListSize × 4, 256 KiB), otherwise closes connection (ENHANCE_YOUR_CALM).
 
 h2 Response Validation and Processing:
 
@@ -2943,7 +2977,6 @@ h2 Response Validation and Processing:
     - If headers contain "content-length" but value is invalid (not parsable as Int64 or contains multiple unequal values), calling [HttpResponseWriter](http_package_classes.md#class-httpresponsewriter)'s write function throws [HttpException](http_package_exceptions.md#class-httpexception). If user handler has already completed, logs will be printed;
     - If headers contain "content-length" and response.body.length ≠ -1, but values don't match, same handling as 6.1;
     - If headers contain "content-length" and response.body.length = -1 or matches "content-length" value, retains "content-length" header;
-- Trailer entries must be included in "trailer" header, otherwise automatically removed;
 - If handler throws exception and user hasn't called write to send partial response, returns 500 response. If user has sent partial response, sends RST frame to close stream.
 
 After h2 server sends response, if stream state isn't CLOSED, sends RST frame with NO_ERROR code to close stream, preventing processed streams from consuming server resources.
@@ -3062,6 +3095,10 @@ Configurations not explicitly marked for specific versions in [ServerBuilder](ht
 >
 > This class provides a series of configuration functions. After configuration, call [build](./http_package_classes.md#func-build-3) to construct a [Server](./http_package_classes.md#class-server) instance. Configuration functions specify parameter ranges but don't validate them - validation occurs during [build](./http_package_classes.md#func-build-3).
 
+> **Note:**
+>
+> All timeout settings of `ServerBuilder` default to `Duration.Max`, which means no timeout is enforced by default (no timeout timer is created for `Duration.Max`), and connections can be held indefinitely. Production environments must explicitly configure finite timeout values (such as `readTimeout`, `writeTimeout`, `readHeaderTimeout`, and `httpKeepAliveTimeout`). Otherwise, malicious clients can hold connections and server resources for a long time by sending requests slowly (for example, slowloris attacks), potentially making the service unavailable (see CWE-400).
+
 ### init()
 
 ```cangjie
@@ -3177,7 +3214,7 @@ Return Value:
 public func httpKeepAliveTimeout(timeout: Duration): ServerBuilder
 ```
 
-Function: HTTP/1.1 specific. Sets the server's connection keep-alive duration. The server will close persistent connections if no subsequent requests are received within this duration. Default is unlimited.
+Function: HTTP/1.1 specific. Sets the server's connection keep-alive duration. The server will close persistent connections if no subsequent requests are received within this duration. The default value is `Duration.Max`, which means no timeout is enforced (no keep-alive timeout timer is created in this case) and idle persistent connections are held indefinitely. It is recommended to explicitly configure a finite timeout in production to prevent idle connections from occupying server resources for a long time.
 
 Parameters:
 
@@ -3273,7 +3310,11 @@ Return Value:
 public func maxHeaderListSize(size: UInt32): ServerBuilder
 ```
 
-Function: Gets the client-supported maximum HTTP/2 header size. This size refers to the maximum allowed total length of all header fields in the response, including field names, values, and pseudo-header overhead (typically 32 bytes per field). Default is UInt32.Max.
+Function: Sets the maximum HTTP/2 header size supported by the server. This size refers to the maximum allowed total length of all header fields in the request headers, including field names, values, and pseudo-header overhead (typically 32 bytes per field). Default is 8192.
+
+The server advertises this value to clients through the HTTP/2 SETTINGS_MAX_HEADER_LIST_SIZE setting. When the total size of the request headers and trailers sent by the client exceeds this value, the client will throw an HttpException.
+
+In addition, to defend against memory exhaustion caused by maliciously crafted header blocks, the server also enforces an independent limit on the HPACK-encoded byte count of a header block before decoding: when the cumulative encoded size of a header block (from the HEADERS frame through all CONTINUATION frames) exceeds min(maxHeaderListSize × 4, 256 KiB) (32768 bytes under the default configuration), the connection is closed (ENHANCE_YOUR_CALM). The 256 KiB part of this hard limit cannot be adjusted through this configuration.
 
 Parameters:
 
@@ -3309,7 +3350,11 @@ Exceptions:
 public func maxRequestHeaderSize(size: Int64): ServerBuilder
 ```
 
-Function: Sets the maximum allowed request header size for client requests. Returns a 431 status code if exceeded. Only applies to HTTP/1.1 (HTTP/2 uses maxHeaderListSize).
+Function: Sets the total request header size limit for a single client request received by the server. The default value is 8192 bytes. When the total request header size exceeds this limit, a 431 response is returned (with a body containing 'Total header size exceeds limit' and the concrete limit value). Only applies to HTTP/1.1 (HTTP/2 uses maxHeaderListSize).
+
+> **Note:**
+>
+> In addition to the total request header size limit, a single request header (one line) has a fixed maximum size of 32768 bytes, which is not configurable; this limit takes effect while reading request headers line by line, before the total size limit, and exceeding it also returns a 431 response (with a body containing 'Single header size exceeds limit').
 
 Parameters:
 
@@ -3377,7 +3422,7 @@ Return Value:
 public func readHeaderTimeout(timeout: Duration): ServerBuilder
 ```
 
-Function: Sets the maximum duration for reading a request header. Closes connection if exceeded. Default is unlimited.
+Function: Sets the maximum duration for reading a request header. Closes connection if exceeded. The default value is `Duration.Max`, which means no timeout is enforced (no header-read timeout timer is created in this case). Without this configuration, clients sending request headers slowly may keep connections and server resources occupied for a long time, increasing the risk of slow attacks (for example, slowloris); it is recommended to explicitly configure a finite timeout in production. When the timeout expires, the server closes the connection directly without sending a response.
 
 Parameters:
 
@@ -3393,7 +3438,7 @@ Return Value:
 public func readTimeout(timeout: Duration): ServerBuilder
 ```
 
-Function: Sets the maximum duration for reading a complete request. Closes connection if exceeded. Default is unlimited. It is recommended to set this explicitly in production. Otherwise, slow requests may keep connections and server resources occupied for too long, increasing the risk of slow-request attacks.
+Function: Sets the maximum duration for reading a complete request. Closes connection if exceeded. The default value is `Duration.Max`, which means no timeout is enforced (no read timeout timer is created in this case). The duration covers the entire process from waiting for a request until the request is fully read, including the idle time waiting for the next request on a keep-alive connection; when the timeout expires, the server closes the connection directly without sending a response. It is recommended to set this explicitly in production. Otherwise, slow requests may keep connections and server resources occupied for too long, increasing the risk of slow-request attacks.
 
 Parameters:
 
@@ -3457,7 +3502,7 @@ Return Value:
 public func writeTimeout(timeout: Duration): ServerBuilder
 ```
 
-Function: Set the maximum duration for the server to send a response. Exceeding this duration will stop writing and close the connection. By default, there is no limit. It is recommended to set this explicitly in production. Otherwise, slow reads or writes may keep connections and server resources occupied for too long, increasing the risk of slow-connection attacks.
+Function: Set the maximum duration for the server to send a response. Exceeding this duration will stop writing and close the connection. The default value is `Duration.Max`, which means no timeout is enforced (no write timeout timer is created in this case). It is recommended to set this explicitly in production. Otherwise, slow reads or writes may keep connections and server resources occupied for too long, increasing the risk of slow-connection attacks.
 
 Parameters:
 
@@ -3478,7 +3523,7 @@ Function: Provides a class for [WebSocket](http_package_classes.md#class-websock
 - Call `read()` to read a [WebSocketFrame](http_package_classes.md#class-websocketframe). Users can determine the frame type via [WebSocketFrame](http_package_classes.md#class-websocketframe).frameType and whether it is a fragmented frame via [WebSocketFrame](http_package_classes.md#class-websocketframe).fin.
 - Call `write(frameType: WebSocketFrameType, byteArray: Array<UInt8>)` to send [WebSocket](http_package_classes.md#class-websocket) messages by specifying the message type and message bytes. Control frames are sent without fragmentation, while data frames (Text, Binary) are fragmented according to the underlying buffer size (split into multiple fragments).
 
-Detailed descriptions are provided in the interface documentation below. Interface behavior follows RFC 6455.
+Detailed descriptions are provided in the interface documentation below. Interface behavior follows RFC 6455. The WebSocket upgrade handshake and frame masking rely on a registered global crypto kit: if no global crypto kit is registered, establishing a WebSocket connection throws a [CryptoException](../../../crypto/common/crypto_common_package_api/crypto_common_package_exceptions.md#class-cryptoexception). Import the stdx.crypto.kit package when using the default crypto kit; a custom implementation can be registered via [setGlobalCryptoKit](../../../crypto/common/crypto_common_package_api/crypto_common_package_funcs.md#func-setglobalcryptokitcryptokit).
 
 ### prop logger
 
@@ -3532,6 +3577,7 @@ Exceptions:
 - SocketException - Thrown for underlying connection errors.
 - [HttpException](http_package_exceptions.md#class-httpexception) - Thrown for HTTP request errors during the handshake.
 - [WebSocketException](http_package_exceptions.md#class-websocketexception) - Thrown if the upgrade fails due to invalid response verification.
+- [CryptoException](../../../crypto/common/crypto_common_package_api/crypto_common_package_exceptions.md#class-cryptoexception) - Thrown when no global crypto kit is registered (WebSocket upgrade handshake and frame masking rely on the global crypto kit). Import the stdx.crypto.kit package when using the default crypto kit; a custom implementation can be registered via [setGlobalCryptoKit](../../../crypto/common/crypto_common_package_api/crypto_common_package_funcs.md#func-setglobalcryptokitcryptokit).
 
 ### static func upgradeFromServer(HttpContext, ArrayList\<String>, ArrayList\<String>, (HttpRequest) -> HttpHeaders)
 
@@ -3589,6 +3635,7 @@ The `read` function returns a [WebSocketFrame](http_package_classes.md#class-web
 > **Note:**
 >
 > - Data frames (Text, Binary) can be fragmented. Users must call `read` multiple times to receive all fragments (referred to as receiving a complete message) and concatenate the payloads in order. Text frame payloads are UTF-8 encoded. After receiving a complete message, users can convert the concatenated payload to a string using `String.fromUtf8`. Binary frame payloads are application-specific. After receiving a complete message, users pass the concatenated payload to the upper-layer application.
+> - Upon receiving a Ping frame, users must call writePongFrame to respond with a Pong frame carrying identical payload data. RFC 6455 5.5.2 requires an endpoint to respond to a Ping; failing to respond may cause the peer to close the connection on heartbeat timeout.
 > - Control frames (Close, Ping, Pong) cannot be fragmented.
 > - Control frames cannot be fragmented but can be interleaved between fragmented data frames. Fragmented data frames cannot be interleaved with other data frames. If interleaved fragments are received, treat as an error.
 > - Clients must receive masked frames; servers must receive unmasked frames. Otherwise, the underlying connection is closed, and an exception is thrown.
@@ -3596,6 +3643,7 @@ The `read` function returns a [WebSocketFrame](http_package_classes.md#class-web
 > - If an unrecognized frame type is received (only Continuation, Text, Binary, Close, Ping, Pong are supported), the underlying connection is closed, and an exception is thrown.
 > - If a fragmented or payload length exceeds 125 bytes for control frames (Close, Ping, Pong), the underlying connection is closed, and an exception is thrown.
 > - If a payload length exceeds 20MB, the underlying connection is closed, and an exception is thrown.
+> - If a Text frame whose payload is not valid UTF-8 is received (fragmented Text messages are validated incrementally as a whole message, and multi-byte UTF-8 sequences may be split across fragment boundaries), the underlying connection is closed, and an exception is thrown.
 > - For fragmented data frames (messages composed of multiple continuation frames), there is no limit on the total size of the complete message after assembling all fragments.
 > - If `read` is called after `closeConn` closes the connection, an exception is thrown.
 
@@ -3623,7 +3671,8 @@ Function: Sends data. Not thread-safe (i.e., multi-threaded writing on the same 
 >
 > - For data frames (Text, Binary), if the `byteArray` exceeds `frameSize` (default 4 * 1024 bytes), it is split into payloads of `frameSize` or smaller and sent as fragmented frames. Otherwise, no fragmentation occurs.
 > - For control frames (Close, Ping, Pong), the `byteArray` size must not exceed 125 bytes. Close frames include a 2-byte status code (valid codes are listed in RFC 6455 7.4. Status Codes). After sending a Close frame, sending data frames is prohibited and will throw an exception.
-> - Users must ensure the `byteArray` complies with the protocol (e.g., Text frame payloads must be UTF-8 encoded). If `frameSize` is set for data frames, it must be greater than 0; otherwise, an exception is thrown.
+> - Users must ensure the `byteArray` complies with the protocol. If `frameSize` is set for data frames, it must be greater than 0; otherwise, an exception is thrown.
+> - When sending a Text frame, the payload must be valid UTF-8 encoding (the whole message is validated, and multi-byte UTF-8 sequences may be split across fragment boundaries); otherwise, an exception is thrown.
 > - If `frameSize` is less than or equal to 0 for data frames, an exception is thrown.
 > - If a control frame's data exceeds 125 bytes, an exception is thrown.
 > - If an unsupported frame type (not Text, Binary, Close, Ping, Pong) is passed, an exception is thrown.
