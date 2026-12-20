@@ -25,8 +25,6 @@ public enum JsonKind {
  * JsonValue abstract class used for JSON manipulations.
  */
 sealed abstract class JsonValue <: ToString {
-    public init() {}
-
     /**
      * Convert JsonValue to String.
      *
@@ -90,22 +88,6 @@ sealed abstract class JsonValue <: ToString {
      * @since 0.17.4
      */
     public func kind(): JsonKind
-
-    public func estimateCapacity(): Int64 {
-        return calculateCapacity()
-    }
-
-    /**
-     * Calculate capacity (to be overridden by subclasses)
-     */
-    protected func calculateCapacity(): Int64
-
-    /**
-     * Invalidate cached capacity when structure changes
-     */
-    protected func invalidateCapacity(): Unit {
-        return
-    }
 
     /**
      * Convert JsonValue to JsonNull. If the failure occurs, Exception will be throwed.
@@ -217,128 +199,6 @@ sealed abstract class JsonValue <: ToString {
         match (this) {
             case jsonObject: JsonObject => jsonObject
             case _ => throw JsonException("Failed to convert JsonValue to JsonObject.")
-        }
-    }
-
-    // Local-mode overloads are declared after every pre-existing member. In a class that can be
-    // inherited, a dispatch slot is occupied by every non-private static member and by every
-    // public/protected `open`, `abstract` or `override` member; a member's position in the type
-    // body determines its slot index. Appending the overloads here keeps the dispatch slots of
-    // the released API at their original indices. Non-open non-static members do not occupy a
-    // slot, but they are kept above as well so the ordering rule stays simple.
-    @When[local_mode_api == "on"]
-    public exclave init(this @local!) {}
-
-    // An owned argument is parsed directly; the shared overload materialises an owned
-    // copy first. Overload resolution stays unambiguous: a literal or a heap String binds
-    // the plain overload declared above, `@local!` binds this one, `@local?` binds the shared
-    // one. The same-name overloads are required by the local-mode adaptation, so the shadow
-    // warning does not apply.
-    @When[local_mode_api == "on"]
-    public exclave static func fromStr(s: String @local!): JsonValue @local! { // cjlint-ignore !G.DCL.01
-        parseString(s)
-    }
-
-    @When[local_mode_api == "on"]
-    public exclave static func fromStr(s: String @local?): JsonValue @local! { // cjlint-ignore !G.DCL.01
-        let ls: String @local! = s.toString()
-        parseString(ls)
-    }
-
-    @When[local_mode_api == "on"]
-    public open func toString(this @local?): String @local! {
-        throw UnimplementedException("JsonValue.toString(this @local?) not implemented")
-    }
-
-    @When[local_mode_api == "on"]
-    public open func toJsonString(this @local!): String @local! {
-        throw UnimplementedException("JsonValue.toJsonString(this @local!) not implemented")
-    }
-
-    @When[local_mode_api == "on"]
-    public open func toStringWithoutEscaping(this @local!): String @local! {
-        throw UnimplementedException("JsonValue.toStringWithoutEscaping(this @local!) not implemented")
-    }
-
-    @When[local_mode_api == "on"]
-    public open func toJsonStringWithoutEscaping(this @local!): String @local! {
-        throw UnimplementedException("JsonValue.toJsonStringWithoutEscaping(this @local!) not implemented")
-    }
-
-    @When[local_mode_api == "on"]
-    public open func kind(this @local?): JsonKind {
-        throw UnimplementedException("JsonValue.kind(this @local?) not implemented")
-    }
-
-    @When[local_mode_api == "on"]
-    public func estimateCapacity(this @local?): Int64 {
-        return calculateCapacity()
-    }
-
-    @When[local_mode_api == "on"]
-    protected func calculateCapacity(this @local?): Int64
-
-    @When[local_mode_api == "on"]
-    protected func invalidateCapacity(this @local!): Unit {
-        return
-    }
-
-    @When[local_mode_api == "on"]
-    public exclave func asNull(this @local!): JsonNull @local! {
-        match (this) {
-            case jsonNull: JsonNull => jsonNull
-            case _ => throw JsonException("Fail to convert to JsonNull")
-        }
-    }
-
-    @When[local_mode_api == "on"]
-    public exclave func asBool(this @local!): JsonBool @local! {
-        match (this) {
-            case jsonBool: JsonBool => jsonBool
-            case _ => throw JsonException("Fail to convert to JsonBool")
-        }
-    }
-
-    @When[local_mode_api == "on"]
-    public exclave func asInt(this @local!): JsonInt @local! {
-        match (this) {
-            case jsonInt: JsonInt => jsonInt
-            case _ => throw JsonException("Fail to convert to JsonInt")
-        }
-    }
-
-    @When[local_mode_api == "on"]
-    public exclave func asFloat(this @local!): JsonFloat @local! {
-        match (this) {
-            case jsonFloat: JsonFloat => jsonFloat
-            case jsonInt: JsonInt =>
-                let value: Int64 @local! = jsonInt.getValue()
-                JsonFloat(value) @local!
-            case _ => throw JsonException("Fail to convert to JsonFloat")
-        }
-    }
-
-    @When[local_mode_api == "on"]
-    public exclave func asString(this @local!): JsonString @local! {
-        match (this) {
-            case jsonString: JsonString => jsonString
-            case _ => throw JsonException("Fail to convert to JsonString")
-        }
-    }
-
-    @When[local_mode_api == "on"]
-    public exclave func asArray(this @local!): JsonArray @local! {
-        match (this) {
-            case jsonArray: JsonArray => jsonArray
-            case _ => throw JsonException("Fail to convert to JsonArray")
-        }
-    }
-
-    @When[local_mode_api == "on"]
-    public exclave func asObject(this @local!): JsonObject @local! {
-        match (this) {
-            case jsonObject: JsonObject => jsonObject
-            case _ => throw JsonException("Fail to convert to JsonObject")
         }
     }
 }
