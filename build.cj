@@ -176,9 +176,13 @@ func generateFlatbuffersCjSources(): Int64 {
         return 1
     }
 
+    let (_, helpOut, helpErr) = executeWithOutput(flatc, ["--help"])
+    let hasPackageOpt = String.fromUtf8(helpOut).contains("--cangjie-package") ||
+        String.fromUtf8(helpErr).contains("--cangjie-package")
+
     // Local schema for stdx.syntax; chir schema is shipped with the compiler SDK.
-    // The package name is passed explicitly: both schemas are generated into
-    // packages that already exist, so the .fbs namespace must not be used as-is.
+    // Pass --cangjie-package when flatc supports it; older patched flatc binaries
+    // map CHIRFormat/SyntaxFormat namespaces to stdx.chir/stdx.syntax directly.
     let jobs: Array<(String, String, String)> = [
         ("schema/StdxSyntaxFormat.fbs", "src/stdx/syntax", "stdx.syntax"),
         (home + "/schema/StdxChirFormat.fbs", "src/stdx/chir", "stdx.chir")
@@ -189,7 +193,11 @@ func generateFlatbuffersCjSources(): Int64 {
             return 1
         }
         println("generating flatbuffers Cangjie sources from ${schema} ...")
-        let code = execute(flatc, "--no-warnings", "--cangjie", "--cangjie-package", packageName, "-o", outDir, schema)
+        let code = if (hasPackageOpt) {
+            execute(flatc, "--no-warnings", "--cangjie", "--cangjie-package", packageName, "-o", outDir, schema)
+        } else {
+            execute(flatc, "--no-warnings", "--cangjie", "-o", outDir, schema)
+        }
         if (code != 0) {
             println("Error: flatc failed for ${schema} (exit ${code})")
             return code

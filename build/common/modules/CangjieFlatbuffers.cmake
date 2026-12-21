@@ -48,6 +48,31 @@ endif()
 message(STATUS "Cangjie flatbuffers dir: ${CANGJIE_FLATBUFFERS_DIR}")
 message(STATUS "Cangjie flatbuffers flatc: ${CANGJIE_FLATBUFFERS_FLATC}")
 
+function(cangjie_flatc_package_args OUT_VAR PACKAGE_NAME)
+    if(NOT PACKAGE_NAME)
+        set(${OUT_VAR} "" PARENT_SCOPE)
+        return()
+    endif()
+    if(NOT DEFINED _CANGJIE_FLATC_HAS_PACKAGE_OPT)
+        execute_process(
+            COMMAND "${CANGJIE_FLATBUFFERS_FLATC}" --help
+            OUTPUT_VARIABLE _fb_flatc_help
+            ERROR_VARIABLE _fb_flatc_help_err
+            OUTPUT_STRIP_TRAILING_WHITESPACE)
+        string(CONCAT _fb_flatc_help_all "${_fb_flatc_help}" "\n" "${_fb_flatc_help_err}")
+        if(_fb_flatc_help_all MATCHES "--cangjie-package")
+            set(_CANGJIE_FLATC_HAS_PACKAGE_OPT TRUE CACHE INTERNAL "Whether flatc supports --cangjie-package")
+        else()
+            set(_CANGJIE_FLATC_HAS_PACKAGE_OPT FALSE CACHE INTERNAL "Whether flatc supports --cangjie-package")
+        endif()
+    endif()
+    if(_CANGJIE_FLATC_HAS_PACKAGE_OPT)
+        set(${OUT_VAR} --cangjie-package "${PACKAGE_NAME}" PARENT_SCOPE)
+    else()
+        set(${OUT_VAR} "" PARENT_SCOPE)
+    endif()
+endfunction()
+
 # Generate *_generated.cj from a .fbs schema into OUTPUT_DIR (no vendored runtime embed).
 # Usage:
 #   cangjie_add_flatbuffers_cj_outputs(
@@ -74,11 +99,9 @@ function(cangjie_add_flatbuffers_cj_outputs)
     set(_fb_tmp_cj "${CMAKE_BINARY_DIR}/${_fb_name}_generated.cj")
 
     # Generated into a package that already exists, so the .fbs namespace must not be
-    # used as-is; the caller passes the real package name.
-    set(_fb_package_arg)
-    if(FB_PACKAGE)
-        set(_fb_package_arg --cangjie-package "${FB_PACKAGE}")
-    endif()
+    # used as-is; pass --cangjie-package when flatc supports it, otherwise rely on
+    # flatc's built-in namespace-to-package mapping (e.g. CHIRFormat -> stdx.chir).
+    cangjie_flatc_package_args(_fb_package_arg "${FB_PACKAGE}")
 
     add_custom_command(
         OUTPUT "${_fb_gen_cj}"

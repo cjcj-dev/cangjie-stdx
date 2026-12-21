@@ -36,9 +36,10 @@ add_custom_command(
 set(SYNTAX_CJ_DIR "${CMAKE_CURRENT_SOURCE_DIR}/..")
 set(SYNTAX_GENERATED_CJ "${SYNTAX_CJ_DIR}/${FILENAME}_generated.cj")
 set(FLATC_CJ_TMP "${CMAKE_BINARY_DIR}/${FILENAME}_generated.cj")
+cangjie_flatc_package_args(_syntax_package_arg "stdx.syntax")
 add_custom_command(
     OUTPUT ${SYNTAX_GENERATED_CJ}
-    COMMAND ${FLATC_EXECUTABLE} --no-warnings --cangjie --cangjie-package stdx.syntax -o "${CMAKE_BINARY_DIR}" ${SCHEMA_SRC}
+    COMMAND ${FLATC_EXECUTABLE} --no-warnings --cangjie ${_syntax_package_arg} -o "${CMAKE_BINARY_DIR}" ${SCHEMA_SRC}
     COMMAND ${CMAKE_COMMAND} -E copy_if_different ${FLATC_CJ_TMP} ${SYNTAX_GENERATED_CJ}
     DEPENDS ${FLATC_EXECUTABLE} ${SCHEMA_SRC}
     COMMENT "generate and install StdxSyntaxFormat_generated.cj"
