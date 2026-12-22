@@ -128,6 +128,17 @@ endif()
 if(WITH_OPENSSL)
     include(PrepareOpenSSL)
 endif()
+if(WITH_CANGJIE)
+    set(TARGET_TRIPLE_DIRECTORY_PREFIX darwin_aarch64)
+    set(CANGJIE_CODEGEN_CJNATIVE_BACKEND ON)
+    include(AddCangjieSource)
+    include({ROOT}/build/libs/AddAndCombineStaticLib.cmake)
+    include({ROOT}/build/libs/MakeHostCJNATIVESharedLib.cmake)
+    add_custom_target(host_cangjie_flatbuffers)
+    add_cangjie_library(package IS_PACKAGE IS_CJNATIVE_BACKEND PACKAGE_NAME package MODULE_NAME stdx SOURCE_DIR ${{CMAKE_SOURCE_DIR}})
+    add_cangjie_macro_library_in_local(macro HOST_CLOSURE PACKAGE_NAME macro MODULE_NAME stdx SOURCE_DIR ${{CMAKE_SOURCE_DIR}})
+    add_and_combine_static_lib(TARGET combined OUTPUT_NAME libcombined.a LIBRARIES libf.a)
+endif()
 add_library(f SHARED f.c)
 add_library(g SHARED f.c)
 target_link_libraries(g f)
@@ -137,8 +148,8 @@ message(STATUS "framework: ${{CMAKE_FIND_FRAMEWORK}}")
 message(STATUS "tools: ${{CMAKE_AR}} ${{CMAKE_RANLIB}} ${{CMAKE_STRIP}}")
 """)
 
-    def configure(self, toolchain, sdk, *definitions, **env):
-        out = Path(tempfile.mkdtemp(dir=self.root))
+    def configure(self, toolchain, sdk, *definitions, out=None, **env):
+        out = out or Path(tempfile.mkdtemp(dir=self.root))
         inherited = {k: v for k, v in os.environ.items() if not k.startswith(("OPENSSL_", "CMAKE_", "MACOS"))}
         result = subprocess.run(
             ["cmake", "-S", self.root, "-B", out, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release",
@@ -172,6 +183,49 @@ message(STATUS "tools: ${{CMAKE_AR}} ${{CMAKE_RANLIB}} ${{CMAKE_STRIP}}")
                 # LLVM tools do not renew the signature of an arm64 image that is edited after linking.
                 self.assertNotIn("install-name-tool", (out / "cmake_install.cmake").read_text())
                 self.assertFalse((self.root / "xcrun.log").exists())
+
+    def test_linker_path_survives_reconfiguration(self):
+        linker = self.root / "bin/ld64.lld-20"
+        executable(linker)
+        out = None
+        for run in (1, 2):
+            with self.subTest(run=run):
+                result, out = self.configure("darwin_aarch64_toolchain.cmake", "MacOSX.sdk", out=out,
+                                             LDFLAGS="-fuse-ld=lld", CMAKE_LINKER=str(linker))
+                self.assertEqual(result.returncode, 0, result.stdout)
+                # CMake caches LDFLAGS, so the toolchain file finds -fuse-ld=lld already set in the second run.
+                self.assertRegex((out / "CMakeCache.txt").read_text(), "CMAKE_SHARED_LINKER_FLAGS:STRING=.*-fuse-ld=lld")
+                links = [line for line in (out / "build.ninja").read_text().splitlines() if "LINK_FLAGS =" in line]
+                self.assertEqual(len(links), 2, links)
+                for link in links:
+                    self.assertEqual(link.split().count("-fuse-ld=lld"), 1, link)
+                    self.assertEqual(link.split().count(f"--ld-path={linker}"), 1, link)
+
+    def test_cangjie_commands(self):
+        host = self.root / "host-sdk"
+        executable(host / "bin/cjc")
+        archiver = self.root / "custom/llvm-ar"
+        archiver.parent.mkdir()
+        archiver.symlink_to(LLVM / "llvm-ar")
+        sdk = f"{self.root}/MacOSX.sdk"
+        for definitions in ([], ["-DCANGJIE_TARGET_SYSROOT=", f"-DCMAKE_SYSROOT={sdk}"]):
+            with self.subTest(definitions=definitions):
+                result, out = self.configure(
+                    "darwin_aarch64_toolchain.cmake", "MacOSX.sdk", "-DWITH_CANGJIE=ON",
+                    f"-DCANGJIE_TARGET_TOOLCHAIN={LLVM}", *definitions, CMAKE_AR=str(archiver),
+                    STDX_HOST_CANGJIE_HOME=str(host), PATH=f"{host}/bin{os.pathsep}{os.environ['PATH']}")
+                self.assertEqual(result.returncode, 0, result.stdout)
+                commands = [line for line in (out / "build.ninja").read_text().splitlines() if "COMMAND =" in line]
+                target = [line for line in commands if "--output-type=staticlib" in line]
+                macro = [line for line in commands if "--compile-macro" in line]
+                combine = [line for line in commands if "MergeArchives.cmake" in line]
+                self.assertEqual((len(target), len(macro), len(combine)), (1, 1, 1), commands)
+                self.assertIn(f" --target=arm64-apple-darwin -B{LLVM} --sysroot={sdk} ", target[0])
+                # The macro runs inside cjc on this host.
+                self.assertIn(f" {host}/bin/cjc --compile-macro ", macro[0])
+                self.assertNotIn("--target=", macro[0])
+                self.assertNotIn("--sysroot", macro[0])
+                self.assertIn(f" ARCHIVER {archiver} ", combine[0])
 
     def test_ios_uses_the_given_sdk(self):
         result, out = self.configure("ios_arm64_toolchain.cmake", "iPhoneOS17.5.sdk")

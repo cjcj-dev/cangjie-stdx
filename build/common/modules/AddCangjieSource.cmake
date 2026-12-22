@@ -425,8 +425,9 @@ function(add_cangjie_library target_name
             set(COMPILE_CMD ${COMPILE_CMD} "-B${CANGJIE_TARGET_TOOLCHAIN}")
         endif()
         # cjc has no default Apple SDK on this host. A value in CANGJIE_BUILD_ARGS wins.
-        if(CANGJIE_APPLE_CROSS AND CANGJIE_TARGET_SYSROOT AND NOT "${CANGJIE_BUILD_ARGS}" MATCHES "--sysroot")
-            list(APPEND COMPILE_CMD "--sysroot=${CANGJIE_TARGET_SYSROOT}")
+        # apple_cross.cmake sets CMAKE_SYSROOT from CANGJIE_TARGET_SYSROOT if that is given.
+        if(CANGJIE_APPLE_CROSS AND CMAKE_SYSROOT AND NOT "${CANGJIE_BUILD_ARGS}" MATCHES "--sysroot")
+            list(APPEND COMPILE_CMD "--sysroot=${CMAKE_SYSROOT}")
         endif()
     endif()
 

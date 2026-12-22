@@ -104,11 +104,14 @@ endif()
 
 # Name the linker as well: Clang only looks for an unversioned ld64.lld in its own search path.
 # These flags also replace the obsolete ld64 option -s set for release executables.
-set(apple_cross_link_flags "-fuse-ld=lld --ld-path=${CMAKE_LINKER}")
-set(CMAKE_EXE_LINKER_FLAGS "${LINK_FLAGS} ${apple_cross_link_flags}")
+set(CMAKE_EXE_LINKER_FLAGS "${LINK_FLAGS} -fuse-ld=lld --ld-path=${CMAKE_LINKER}")
 foreach(kind SHARED MODULE)
-    # The nested zlib project already receives the flags of this project.
+    # The nested zlib project already receives the flags of this project. LDFLAGS, which CMake caches,
+    # may contain only one of them.
     if(NOT CMAKE_${kind}_LINKER_FLAGS MATCHES "-fuse-ld=lld")
-        string(APPEND CMAKE_${kind}_LINKER_FLAGS " ${apple_cross_link_flags}")
+        string(APPEND CMAKE_${kind}_LINKER_FLAGS " -fuse-ld=lld")
+    endif()
+    if(CMAKE_LINKER AND NOT CMAKE_${kind}_LINKER_FLAGS MATCHES "--ld-path=")
+        string(APPEND CMAKE_${kind}_LINKER_FLAGS " --ld-path=${CMAKE_LINKER}")
     endif()
 endforeach()
