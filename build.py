@@ -135,6 +135,7 @@ def generate_cmake_defs(args):
         "-DCANGJIE_BUILD_WITHOUT_CHIR=" + bool_to_opt(args.without_chir),
         "-DCANGJIE_BUILD_WITHOUT_PLUGIN=" + bool_to_opt(args.without_plugin),
         "-DCANGJIE_BUILD_WITHOUT_ASPECT_CJ=" + bool_to_opt(args.without_aspect_cj),
+        "-DCANGJIE_ENABLE_LOCAL_MODE_API=" + bool_to_opt(args.local_mode_api),
         "-DCANGJIE_BUILD_STDLIB_WITH_COVERAGE=" + bool_to_opt(args.stdlib_coverage),
         "-DCANGJIE_BUILD_ARGS=" + (";".join(args.build_args) if args.build_args else ""),
         "-DBUILD_GCC_TOOLCHAIN=" + (args.gcc_toolchain if args.gcc_toolchain and args.target is None else ""),
@@ -445,6 +446,10 @@ def main():
     )
     parser_build.add_argument(
         "--gcc-toolchain", dest="gcc_toolchain", help="Specify GCC toolchain for Clang to use"
+    )
+    parser_build.add_argument(
+        "--local-mode-api", dest="local_mode_api", action="store_true",
+        help="expose local-mode APIs using the paired compiler, std and runtime"
     )
     parser_build.set_defaults(func=build)
 

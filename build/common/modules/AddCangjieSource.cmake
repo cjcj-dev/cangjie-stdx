@@ -333,6 +333,24 @@ function(add_cangjie_library target_name
         endif()
     endif()
 
+    if("${CANGJIELIB_MODULE_NAME}" STREQUAL "stdx" AND "${CANGJIELIB_PACKAGE_NAME}" STREQUAL "encoding.json")
+        # @When[local_mode_api == ...] needs a value and the local! syntax needs both
+        # flags in either mode. A value given through CANGJIE_BUILD_ARGS wins.
+        if(NOT "${CANGJIE_BUILD_ARGS}" MATCHES "--experimental")
+            list(APPEND cangjie_compile_flags "--experimental")
+        endif()
+        if(NOT "${CANGJIE_BUILD_ARGS}" MATCHES "--enable-local-mode")
+            list(APPEND cangjie_compile_flags "--enable-local-mode")
+        endif()
+        if(NOT "${CANGJIE_BUILD_ARGS}" MATCHES "local_mode_api=")
+            if(CANGJIE_ENABLE_LOCAL_MODE_API)
+                list(APPEND cangjie_compile_flags "--cfg" "local_mode_api=on")
+            else()
+                list(APPEND cangjie_compile_flags "--cfg" "local_mode_api=off")
+            endif()
+        endif()
+    endif()
+
     if(NOT ("${CANGJIELIB_MODULE_NAME}" STREQUAL ""))
         set(output_full_name "${output_dir}/${CANGJIELIB_MODULE_NAME}.${CANGJIELIB_PACKAGE_NAME}")
     else()
