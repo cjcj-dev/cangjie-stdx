@@ -403,7 +403,9 @@ class Stream {
             cleanDataQueue()
             // headers haven't been sent, send response with status code STATUS_INTERNAL_SERVER_ERROR
             if (!ctx.responseFlushedByUser && !ctx.upgraded) {
-                ctx.responseBuilder.status(HttpStatusCode.STATUS_INTERNAL_SERVER_ERROR).body(e.message)
+                // Do not send the exception message to the client, it may contain sensitive information.
+                // Keep consistent with the HTTP/1.1 server, which returns a generic error message.
+                ctx.responseBuilder.status(HttpStatusCode.STATUS_INTERNAL_SERVER_ERROR).body("Internal Server Error")
                 engine.writeResponse(ctx) // throw HttpException, if responseQueue is closed, log and return
                 return
             }
@@ -633,7 +635,8 @@ class HttpEngineConn2 <: HttpEngineConn & InputStream {
     var connectUpgraded = false
     // whether response with streamEnd has been sent on stream
     var responded = false
-    // in case trailer processed before headers, trailer will be removed because there is no trailer header
+    // in case trailer processed before headers, forbidden fields will still
+    // be dropped once the trailer is merged (checkTrailer runs unconditionally)
     // use SyncCounter to ensure header processed first
     var headerSyncCounter = SyncCounter(1)
 
@@ -695,22 +698,33 @@ class HttpEngineConn2 <: HttpEngineConn & InputStream {
     }
 
     /********************************************* construct request *********************************************/
-    func constructRequest(fields: FieldsList): Unit { //read headers
-        var pseudoHeadersNum = 0
-        for ((name, _) in fields) {
-            if (name.startsWith(":")) {
-                pseudoHeadersNum++
-            } else {
-                break
+    /*
+     * read headers and construct the request object
+     *
+     * @throws HttpStreamException, if the request head is malformed: pseudo headers
+     *     not found, duplicated or invalid, or a regular header is invalid.
+     */
+    func constructRequest(fields: FieldsList): Unit {
+        try {
+            var pseudoHeadersNum = 0
+            for ((name, _) in fields) {
+                if (name.startsWith(":")) {
+                    pseudoHeadersNum++
+                } else {
+                    break
+                }
             }
-        }
-        if (pseudoHeadersNum == 0) {
-            throw HttpStreamException(ProtocolError, "Malformed request: pseudo headers not found.")
-        }
-        checkAndSetPseudoHeaders(fields[..pseudoHeadersNum])
-        if (pseudoHeadersNum < fields.size) {
-            checkAndSetRequestHeaders(fields[pseudoHeadersNum..])
-        } else {
+            if (pseudoHeadersNum == 0) {
+                throw HttpStreamException(ProtocolError, "Malformed request: pseudo headers not found.")
+            }
+            checkAndSetPseudoHeaders(fields[..pseudoHeadersNum])
+            if (pseudoHeadersNum < fields.size) {
+                checkAndSetRequestHeaders(fields[pseudoHeadersNum..])
+            }
+        } finally {
+            // the connection read thread parks on headerSyncCounter.waitUntilZero()
+            // when trailers arrive; every exit path of header validation must release
+            // it, otherwise the whole connection would be wedged forever
             headerSyncCounter.dec()
         }
 
@@ -808,26 +822,22 @@ class HttpEngineConn2 <: HttpEngineConn & InputStream {
     private func checkAndSetRequestHeaders(toCheck: ArrayList<(String, String)>): Unit {
         for ((name, value) in toCheck) {
             if (name.startsWith(":")) {
-                headerSyncCounter.dec()
                 throw HttpStreamException(ProtocolError,
                     "Malformed request: HTTP/2 pseudoHeaders '${name}' appears after headers.")
             }
 
             if (name.hasUpper()) {
-                headerSyncCounter.dec()
                 throw HttpStreamException(ProtocolError, "Malformed request: HTTP/2 headers are not lowercase.")
             }
 
             // should not contain connection, proxy-connection, keep-alive, transfer-encoding, upgrade
             if (H2_EXCLUDE_HEADERS.contains(name)) {
-                headerSyncCounter.dec()
                 throw HttpStreamException(ProtocolError, "Malformed request: HTTP/2 headers cannot contain '${name}'.")
             }
 
             // TE header field can exist, value of TE MUST NOT contain any value other than "trailers"
             // te: trailers means client allow server to send trailers
             if (name == "te" && value != "trailers") {
-                headerSyncCounter.dec()
                 throw HttpStreamException(ProtocolError,
                     "Malformed request: TE header field value '${value}' is invalid: only 'trailers' is allowed.")
             }
@@ -835,7 +845,6 @@ class HttpEngineConn2 <: HttpEngineConn & InputStream {
             // if :authority is set, value of Host must be the same with value of :authority
             if (name == "host") {
                 if (!requestAuthority.isEmpty() && requestAuthority != value) {
-                    headerSyncCounter.dec()
                     throw HttpStreamException(ProtocolError,
                         "Malformed request: value of ':authority' and 'host' must be the same.")
                 }
@@ -853,8 +862,7 @@ class HttpEngineConn2 <: HttpEngineConn & InputStream {
             }
 
             if (name == "trailer") {
-                if (!Str(value).splitAllMatch(SYMBOL_COMMA, {v => !TrailerExcludeList.contains(v)})) {
-                    headerSyncCounter.dec()
+                if (!Str(value).splitAllMatch(SYMBOL_COMMA, {v => !trailerNameForbidden(v.trim())})) {
                     throw HttpStreamException(ProtocolError, "Malformed request: invalid trailer value in header.")
                 }
             }
@@ -864,12 +872,10 @@ class HttpEngineConn2 <: HttpEngineConn & InputStream {
             try {
                 request.headers.add(name, value) // may throw HttpException
             } catch (e: HttpException) {
-                headerSyncCounter.dec()
                 throw HttpStreamException(ProtocolError, "Malformed request: ${e.message}")
             }
         }
 
-        headerSyncCounter.dec()
         try {
             if (let Some(headers) <- request._headers) {
                 stream.reqContentLength = checkCl(headers) ?? -1
@@ -895,11 +901,11 @@ class HttpEngineConn2 <: HttpEngineConn & InputStream {
             for ((k, v) in fields) {
                 trailers.add(k, v) // throw HttpException, if k or v contain invalid elements
             }
-            // remove trailers, name of which is absent in header "trailer"
+            // forbidden fields are always dropped, regardless of any "Trailer"
+            // declaration (RFC 9110 6.5.1); checkTrailer does not depend on the
+            // request headers, so it is called unconditionally
             headerSyncCounter.waitUntilZero()
-            if (let Some(headers) <- request._headers) {
-                checkTrailer(request)
-            }
+            checkTrailer(request)
         } catch (e: HttpException) {
             throw HttpStreamException(ProtocolError, "Invalid trailer field: ${e.message}")
         }
@@ -1382,7 +1388,13 @@ func parsePriority(value: String): Int64 {
     }
     if (let Some(u) <- pMap.get("u")) {
         try {
-            urgency = Int64.parse(u) //may throw IllegalArgumentException
+            let parsed = Int64.parse(u) //may throw IllegalArgumentException
+            // RFC 9218: the urgency parameter must be an integer in 0..7; any
+            // out-of-range value is invalid and treated as absent (default 3),
+            // otherwise `MAX_URGENCY - urgency` below may overflow
+            if (parsed >= 0 && parsed <= MAX_URGENCY) {
+                urgency = parsed
+            }
         } catch (e: IllegalArgumentException) {}
     }
 

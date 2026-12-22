@@ -820,11 +820,32 @@ class HttpServer2 <: ProtocolService {
             // when stream is closed, but hasn't been purged yet, for example, write timeout,
             // queued data and fields frames should be discarded, in order to avoid blocking due to connection flow control
             if (stream.value.isClosed()) {
+                toWriteFrames.remove(at: index)
+                continue
+            }
+            // PUSH_PROMISE frames (FieldsFrame with a non-zero pushId) carry the parent
+            // stream's ID but are not part of the parent stream's response sequence: they
+            // must be written before the promised stream's response frames regardless of
+            // the parent's flow-control state, otherwise the client receives response
+            // HEADERS on an unreserved stream, which is a connection error (PROTOCOL_ERROR)
+            let isPushPromise = match (waitingFrame) {
+                case f: FieldsFrame => f.pushId != 0
+                case _ => false
+            }
+            if (!isPushPromise && blockedStreams.contains(waitingFrame.streamId)) {
+                // keep frames of a flow-control blocked stream queued behind its blocked
+                // DATA frame to preserve per-stream frame ordering
+                index++
                 continue
             }
             if (!writeFrame(waitingFrame, stream.value)) {
-                break
+                // not enough window on connection level: keep the frame queued and wait for
+                // the next UnblockFrame triggered by a connection-level WINDOW_UPDATE
+                blockedStreams.add(waitingFrame.streamId)
+                index++
+                continue
             }
+            toWriteFrames.remove(at: index)
         }
         return true
     }

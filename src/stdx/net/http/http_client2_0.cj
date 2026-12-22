@@ -843,6 +843,20 @@ class HttpClientEngine2 {
             throw HttpException("Target HTTP/2 server doesn't allow CONNECT method.")
         }
         checkUserAgent(req._version, req.headers)
+        // sender-side validation for user-set trailers, symmetric with H1
+        checkUserTrailersForSend(req)
+        // parity with H1: validate the user-declared trailer names
+        // (isReq=false: client-side pre-validation throws HttpException,
+        //  not the server-side HttpStatusException)
+        checkTrailerInHeader(req.headers, false)
+        // parity with the H1 send path: TRACE/CONNECT must not carry trailers
+        if (req.method == "TRACE" || req.method == "CONNECT") {
+            if (let Some(tr) <- req._trailers) {
+                if (!tr.isEmpty()) {
+                    throw HttpException("Request method '${req.method}' does not support trailers.")
+                }
+            }
+        }
 
         let stream: ClientStream = match (send(req)) {
             case Some(v) => v
@@ -1178,8 +1192,11 @@ class HttpClientEngine2 {
 
     private func onPingRead(frame: PingFrame): Unit {
         if (frame.ack) {
+            // RFC 9113 6.7: a PING ack with no outstanding PING is a protocol
+            // error. dequeue() would park here forever on an unsolicited ack,
+            // so tryDequeue fails fast and the loop guard closes the engine.
             let timer = pingWaitingqueue
-                .dequeue()
+                .tryDequeue()
                 .getOrThrow({
                     => HttpConnectionException(ProtocolError, "No ping in queue when receive ack.")
                 })
@@ -1227,8 +1244,12 @@ class HttpClientEngine2 {
     private func onSettingsRead(frame: SettingsFrame): Unit {
         // apply settings when receive ack and stop timeout task
         if (frame.ack) {
+            // RFC 9113 6.5: a SETTINGS ack with no outstanding SETTINGS is a
+            // protocol error. dequeue() would park here forever on an
+            // unsolicited ack, so tryDequeue fails fast and the loop guard
+            // closes the engine.
             let (setting, timer) = settingsWaitingQueue
-                .dequeue()
+                .tryDequeue()
                 .getOrThrow({
                     => HttpConnectionException(ProtocolError, "No settings in queue when receive ack.")
                 })

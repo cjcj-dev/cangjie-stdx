@@ -47,6 +47,15 @@ public class WebSocket {
     let readMutex = Mutex()
     let isClosed = AtomicBool(false)
     let isSentCloseFrame = AtomicBool(false)
+    // incremental UTF-8 validation state for fragmented Text messages,
+    // as a multi-byte UTF-8 sequence may be split across frame boundaries.
+    // RFC 6455 8.1.
+    let utf8Validator = Utf8Validator()
+    var inTextMessage = false
+    // fragmentation state of the message being received, guarded by readMutex.
+    // true between a non-final data frame and the final continuation frame.
+    // RFC 6455 5.6.
+    var fragmentInProgress = false
 
     init(conn: WebSocketConn, subProtocol: String, isClient: Bool) {
         this.conn = conn
@@ -143,7 +152,20 @@ public class WebSocket {
                     }
                 case _ => ()
             }
+
+            // a data frame must not be received before the previous fragmented
+            // message is finished, and a continuation frame must have a preceding
+            // data frame.
+            // RFC 6455 5.6.
+            checkFragmentationState(frame)
+
             readFramePayload(frame)
+            validateTextFrameUtf8(frame)
+
+            // the body of a Close frame must contain a valid status code and
+            // UTF-8 reason.
+            // RFC 6455 5.5.1 / 7.4.
+            validateCloseFrame(frame)
         }
         return frame
     }
@@ -197,6 +219,111 @@ public class WebSocket {
 
     // cjlint-ignore -start !G.OTH.03
     /**
+     * validate the UTF-8 conformance of Text data incrementally.
+     * an endpoint MUST validate the UTF-8 conformance of all Text data
+     * in the message. if a validity check fails, then the endpoint MUST
+     * _fail the websocket connection_ (close code 1007 INVALID_DATA).
+     * a multi-byte UTF-8 sequence may be split across the frame boundaries
+     * of a fragmented message, so the validation state is maintained across
+     * read() calls until the message is complete (fin == true).
+     * RFC 6455 8.1.
+     */
+    // cjlint-ignore -end
+    private func validateTextFrameUtf8(frame: WebSocketFrame): Unit {
+        match (frame.frameType) {
+            case TextWebFrame =>
+                utf8Validator.reset()
+                validateFramePayloadUtf8(frame)
+                inTextMessage = !frame.fin
+            case ContinuationWebFrame =>
+                if (inTextMessage) {
+                    validateFramePayloadUtf8(frame)
+                    if (frame.fin) {
+                        inTextMessage = false
+                    }
+                }
+            case _ => ()
+        }
+    }
+
+    private func validateFramePayloadUtf8(frame: WebSocketFrame): Unit {
+        if (!utf8Validator.feed(frame.payload)) {
+            failTheWebSocketConnection(WebSocketStatusCode.INVALID_DATA, "invalid UTF-8 in Text message")
+        }
+        if (frame.fin && !utf8Validator.isComplete()) {
+            failTheWebSocketConnection(WebSocketStatusCode.INVALID_DATA, "invalid UTF-8 in Text message")
+        }
+    }
+
+    /**
+     * check the frame against the fragmentation state of the message being
+     * received, to reject orphan continuation frames and new data frames
+     * interleaved into a fragmented message.
+     * RFC 6455 5.6.
+     */
+    private func checkFragmentationState(frame: WebSocketFrame): Unit {
+        match (frame.frameType) {
+            case ContinuationWebFrame =>
+                if (!fragmentInProgress) {
+                    failTheWebSocketConnection(WebSocketStatusCode.PROTOCOL_ERROR,
+                        "continuation frame received without an initial data frame")
+                }
+                if (frame.fin) {
+                    // the fragmented message is finished, new data frames are
+                    // allowed again.
+                    // RFC 6455 5.6.
+                    fragmentInProgress = false
+                }
+            case TextWebFrame | BinaryWebFrame =>
+                if (fragmentInProgress) {
+                    failTheWebSocketConnection(WebSocketStatusCode.PROTOCOL_ERROR,
+                        "data frame received before the previous fragmented message was finished")
+                }
+                if (!frame.fin) {
+                    fragmentInProgress = true
+                }
+            case _ => () // control frames are already checked to be unfragmented
+        }
+    }
+
+    /**
+     * validate the received Close frame body: the payload length must be 0 or
+     * at least 2, the status code must not be a reserved one, and the reason
+     * must be valid UTF-8.
+     * RFC 6455 5.5.1 / 7.4.
+     */
+    private func validateCloseFrame(frame: WebSocketFrame): Unit {
+        if (frame.frameType != CloseWebFrame) {
+            return
+        }
+        let payload = frame.payload
+        // the first two bytes of the body must be a 2-byte unsigned integer.
+        if (payload.size == 1) {
+            failTheWebSocketConnection(WebSocketStatusCode.PROTOCOL_ERROR,
+                "close frame payload length '1' is invalid, expected 0 or at least 2")
+        }
+        if (payload.size >= 2) {
+            let status = toUInt16(payload[..2])
+            // valid status code ranges defined in RFC 6455 7.4.1/7.4.2.
+            // 1004 is reserved, 1005, 1006, 1015 are reserved values and must not
+            // appear on the wire, 1016-1999 are reserved for extensions and
+            // 2000-2999 are reserved for versions of the protocol.
+            if (status < 1000 || status >= 5000 || status == 1004 || status == 1005 || status == 1006 ||
+                status == 1015 || (status >= 1016 && status <= 2999)) {
+                failTheWebSocketConnection(WebSocketStatusCode.PROTOCOL_ERROR,
+                    "invalid close status code '${status}'")
+            }
+            // the body may contain UTF-8-encoded data with value reason.
+            // RFC 6455 5.5.1.
+            if (payload.size > 2 && !isValidUtf8Message(payload[2..])) {
+                failTheWebSocketConnection(WebSocketStatusCode.INVALID_DATA,
+                    "close frame reason contains invalid UTF-8 data")
+            }
+        }
+    }
+
+    // cjlint-ignore -start !G.OTH.03
+    /**
      * Implementations that have implementation- and/or platform-specific
      * limitations regarding the frame size or total message size after
      * reassembly from multiple frames MUST protect themselves against
@@ -233,10 +360,24 @@ public class WebSocket {
         }
 
         match (frameType) {
-            // control frames cannot be fragmented and must have a payload length of 125 bytes or less.
-            // an unfragmented message consists of a single frame with th FIN bit set and an opcode other than 0.
-            // unfragment
-            //                          FIN = 1, Opcode != 0
+            case PingWebFrame | PongWebFrame | CloseWebFrame =>
+                writeControlFrame(frameType, byteArray)
+            case TextWebFrame | BinaryWebFrame =>
+                writeDataFrames(frameType, byteArray, frameSize)
+            case _ => throw WebSocketException("Invalid frame type '${frameType}'.")
+        }
+    }
+
+    /**
+     * Sends a control frame (Ping/Pong/Close). Control frames cannot be
+     * fragmented and must have a payload length of 125 bytes or less.
+     * RFC 6455 5.5.
+     *
+     * @throws WebSocketException if the control frame payload exceeds 125 bytes,
+     *          or the frame type or close status code is invalid.
+     */
+    private func writeControlFrame(frameType: WebSocketFrameType, byteArray: Array<UInt8>): Unit {
+        match (frameType) {
             case PingWebFrame | PongWebFrame =>
                 if (byteArray.size > 125) {
                     throw WebSocketException("Control frame payload length '${byteArray.size}' exceeds maximum 125.")
@@ -245,74 +386,117 @@ public class WebSocket {
             case CloseWebFrame =>
                 match {
                     // the first two bytes of the body must be 2-byte unsigned integer.
-                    case byteArray.size == 0 => writeFrame(true, CloseWebFrame, byteArray, isClient)
+                    case byteArray.size == 0 => writeFrame(true, CloseWebFrame, byteArray, isClient, markClose: true)
                     case byteArray.size == 1 => throw WebSocketException("Invalid close frame payload: length is '1'.")
                     case byteArray.size <= 125 =>
                         let status = toUInt16(byteArray[..2])
-                        // valid status code ranges defined in
-                        // RFC 6455 7.4.2.
-                        // status must between 1000 and 4999,
-                        // 1005, 1006, 1015 are reserved values and must not be
-                        // set as status code in a Close control frame by an endpoint.
+                        // valid status code ranges defined in RFC 6455 7.4.2.
+                        // status must between 1000 and 4999, 1005, 1006, 1015 are reserved
+                        // values and must not be set as status code in a Close control
+                        // frame by an endpoint.
                         if (status >= 5000 || status < 1000 || status == 1005 || status == 1006 || status == 1015) {
                             throw WebSocketException("Invalid close status code '${status}'.")
                         }
-                        writeFrame(true, CloseWebFrame, byteArray, isClient)
+                        writeFrame(true, CloseWebFrame, byteArray, isClient, markClose: true)
                     case _ => throw WebSocketException(
                         "Control frame payload length '${byteArray.size}' exceeds maximum 125.")
                 }
-                isSentCloseFrame.store(true)
-            // a fragmented message consists of a single frame with the FIN bit
-            // clear and an opcode other than 0, followed by zero or more frames
-            // with the FIN bit clear and the opcode set to 0, and terminated by
-            // a single frame with the FIN bit set and an opcode of 0.
-            case TextWebFrame | BinaryWebFrame =>
-                // must not send any more data frames after sending a Close frame
-                // RFC 6455 5.1.1.
-                if (isSentCloseFrame.load()) {
-                    throw WebSocketException("Cannot send data frames after Close frame.")
-                }
-                if (frameSize <= 0) {
-                    throw WebSocketException(
-                        "Invalid argument 'frameSize': expected a positive value, got '${frameSize}'.")
-                }
-                // unfragment
-                //                      FIN = 1, Opcode != 0
-                if (byteArray.size <= frameSize) {
-                    writeFrame(true, frameType, byteArray, isClient)
-                    return
-                }
-                // fragment
-                // first frame:        FIN = 0, Opcode != 0
-                writeFrame(false, frameType, byteArray.slice(0, frameSize), isClient)
-                var sendLen = frameSize
-                // intermediate frame:  FIN = 0, Opcode = 0
-                while (sendLen + frameSize < byteArray.size) {
-                    writeFrame(false, ContinuationWebFrame, byteArray.slice(sendLen, frameSize), isClient)
-                    sendLen += frameSize
-                }
-                // last frame:          FIN = 1, Opcode = 0
-                writeFrame(true, ContinuationWebFrame, byteArray.slice(sendLen, (byteArray.size - sendLen)), isClient)
             case _ => throw WebSocketException("Invalid frame type '${frameType}'.")
         }
     }
 
-    private func writeFrame(fin: Bool, frameType: WebSocketFrameType, byteArray: Array<UInt8>, isClient: Bool) {
+    /**
+     * Sends a Text/Binary data frame, fragmenting when the payload exceeds
+     * frameSize. A fragmented message consists of a single frame with the FIN
+     * bit clear and an opcode other than 0, followed by zero or more frames
+     * with the FIN bit clear and the opcode set to 0, and terminated by a
+     * single frame with the FIN bit set and an opcode of 0. RFC 6455 5.4.
+     *
+     * @throws WebSocketException if data frames are sent after a Close frame,
+     *          'frameSize' is not a positive value,
+     *          or the Text frame payload is not valid UTF-8.
+     */
+    private func writeDataFrames(frameType: WebSocketFrameType, byteArray: Array<UInt8>, frameSize: Int64): Unit {
+        // must not send any more data frames after sending a Close frame.
+        // RFC 6455 5.5.1.
+        // this is only a fast-path check; the authoritative check is
+        // performed under writeMutex in writeFrame.
+        if (isSentCloseFrame.load()) {
+            throw WebSocketException("Cannot send data frames after Close frame.")
+        }
+        if (frameSize <= 0) {
+            throw WebSocketException(
+                "Invalid argument 'frameSize': expected a positive value, got '${frameSize}'.")
+        }
+        // the payload of a Text frame must be valid UTF-8.
+        // the whole message is validated before fragmentation,
+        // as a multi-byte UTF-8 sequence may be split across
+        // frame boundaries of the fragmented frames.
+        // RFC 6455 5.6.
+        if (frameType == TextWebFrame && !isValidUtf8Message(byteArray)) {
+            throw WebSocketException("Invalid UTF-8 in Text frame payload.")
+        }
+        // unfragmented message: FIN = 1, Opcode != 0
+        if (byteArray.size <= frameSize) {
+            writeFrame(true, frameType, byteArray, isClient)
+            return
+        }
+        // first frame:        FIN = 0, Opcode != 0
+        writeFrame(false, frameType, byteArray.slice(0, frameSize), isClient)
+        var sendLen = frameSize
+        // intermediate frame:  FIN = 0, Opcode = 0
+        while (sendLen + frameSize < byteArray.size) {
+            writeFrame(false, ContinuationWebFrame, byteArray.slice(sendLen, frameSize), isClient)
+            sendLen += frameSize
+        }
+        // last frame:          FIN = 1, Opcode = 0
+        writeFrame(true, ContinuationWebFrame, byteArray.slice(sendLen, (byteArray.size - sendLen)), isClient)
+    }
+
+    /**
+     * write a single frame, atomic with the close-flag store under
+     * writeMutex: a data frame (Text/Binary/Continuation) either reaches the
+     * wire before the Close frame, or is rejected here once the close flag
+     * has been stored by the markClose store below. for a fragmented message
+     * this also re-checks the flag between fragments.
+     * RFC 6455 5.5.1.
+     *
+     * @throws WebSocketException if data frames are sent after the Close
+     *          frame has been sent.
+     */
+    private func writeFrame(fin: Bool, frameType: WebSocketFrameType, byteArray: Array<UInt8>, isClient: Bool,
+        markClose!: Bool = false) {
         synchronized(writeMutex) {
+            if (isDataWebFrame(frameType) && isSentCloseFrame.load()) {
+                throw WebSocketException("Cannot send data frames after Close frame.")
+            }
             let frameBytesExceptPayload = toWebSocketFrameBytesExceptPayload(fin, frameType, byteArray.size, isClient)
             conn.writeRaw(frameBytesExceptPayload)
-            if (byteArray.isEmpty()) {
-                return
+            if (!byteArray.isEmpty()) {
+                // client must mask data frames sent to server.
+                let payload = if (isClient) {
+                    // last 4 bytes is maskingKey.
+                    maskOrUnmask(frameBytesExceptPayload[frameBytesExceptPayload.size - 4..], byteArray)
+                } else {
+                    byteArray
+                }
+                conn.writeRaw(payload)
             }
-            // client must mask data frames sent to server.
-            let payload = if (isClient) {
-                // last 4 bytes is maskingKey.
-                maskOrUnmask(frameBytesExceptPayload[frameBytesExceptPayload.size - 4..], byteArray)
-            } else {
-                byteArray
+            if (markClose) {
+                // store the flag right after the Close frame is on the wire,
+                // within the same critical section: a concurrent data writer
+                // either precedes the Close frame on the wire, or is rejected
+                // by the check above. on a write failure the flag stays unset,
+                // so a retry re-attempts the send and later data writes
+                // surface the underlying socket error.
+                // RFC 6455 5.5.1.
+                isSentCloseFrame.store(true)
             }
-            conn.writeRaw(payload)
         }
+    }
+
+    private func isDataWebFrame(frameType: WebSocketFrameType): Bool {
+        frameType == TextWebFrame || frameType == BinaryWebFrame || frameType == ContinuationWebFrame
     }
 
     /**
@@ -334,8 +518,7 @@ public class WebSocket {
         // status none means the Close frame contains no body.
         let statusCode = match (status) {
             case None =>
-                writeFrame(true, CloseWebFrame, Array<UInt8>(), isClient)
-                isSentCloseFrame.store(true)
+                writeFrame(true, CloseWebFrame, Array<UInt8>(), isClient, markClose: true)
                 return
             case Some(value) => value
         }
@@ -359,8 +542,7 @@ public class WebSocket {
         let payload = Array<UInt8>(2 + reasonArr.size, repeat: 0)
         statusArr.copyTo(payload, 0, 0, 2)
         reasonArr.copyTo(payload, 0, 2, reasonArr.size)
-        writeFrame(true, CloseWebFrame, payload, isClient)
-        isSentCloseFrame.store(true)
+        writeFrame(true, CloseWebFrame, payload, isClient, markClose: true)
     }
 
     /**
