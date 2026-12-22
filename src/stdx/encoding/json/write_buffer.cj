@@ -160,7 +160,11 @@ class WriteBuffer {
 
     func appendBlank(n: Int64): WriteBuffer {
         checkAndExpend(n)
-        _size += n
+        // Float trimming and removetail() leave stale bytes past _size, so the blanks must be written.
+        for (_ in 0..n) {
+            _buffer[_size] = BLANK
+            _size++
+        }
         return this
     }
 
@@ -339,7 +343,11 @@ class WriteBuffer {
     @When[local_mode_api == "on"]
     public exclave func appendBlank(this @local!, n: Int64): WriteBuffer @local! {
         checkAndExpend(n)
-        _size += n
+        // Float trimming and removetail() leave stale bytes past _size, so the blanks must be written.
+        for (_ in 0..n) {
+            _buffer[_size] = BLANK
+            _size++
+        }
         this
     }
 
