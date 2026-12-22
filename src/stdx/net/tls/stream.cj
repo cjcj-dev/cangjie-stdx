@@ -64,10 +64,12 @@ class TlsRawSocket <: IOStream & Resource & ToString {
             throw IllegalArgumentException("Invalid argument: ssl or context is null.")
         }
 
-        this.exceptionData = ExceptionData.create()
+        let exceptionData = ExceptionData.create()
+        this.exceptionData = exceptionData
         unsafe {
             let counters = LibC.malloc<UIntNative>(count: 3)
             if (counters.isNull()) {
+                ExceptionData.free(exceptionData)
                 throw IllegalMemoryException("Failed to allocate memory.")
             }
             this.bytesProcessed = counters

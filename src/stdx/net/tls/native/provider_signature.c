@@ -936,6 +936,7 @@ static int KeylessRsaInvokeRemote(KeylessSignCtx* c, KeylessRemoteSignCb cb, uns
     int64_t written = 0;
     unsigned char* remote = (unsigned char*)cb(keyId, c->algName, payload, (int64_t)payloadLen, &written);
     if (!remote || written <= 0) {
+        free(remote);
         return 0;
     }
 
@@ -950,8 +951,8 @@ static int KeylessRsaInvokeRemote(KeylessSignCtx* c, KeylessRemoteSignCb cb, uns
         memset(sig, 0, leading_zeros);
     }
     (void)StdXCopyBytes(sig + leading_zeros, got, remote, got);
+    free(remote);
     if (siglen) {
-        free(remote);
         *siglen = modlen;
     }
     KeylessProviderLog("[keyless] RSA sign complete alg=%s wrote=%zu (padded to %zu)\n", c->algName, got, modlen);
