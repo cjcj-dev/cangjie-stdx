@@ -297,13 +297,25 @@ class WriteBuffer {
             if (p.isNull()) {
                 return this
             }
-            let cpSize = Int64(strlen(p))
-            checkAndExpend(cpSize)
-            let dest = acquireArrayRawData(_buffer)
-            memcpy(dest.pointer + _size, p, UIntNative(cpSize))
-            releaseArrayRawData(dest)
-            LibC.free(p)
-            _size += cpSize
+            try {
+                let cpSize = Int64(strlen(p))
+                checkAndExpend(cpSize)
+                if (cpSize <= 0 || cpSize > _buffer.size - _size) {
+                    throw JsonException("Failed to serialize JSON float.")
+                }
+                let dest = acquireArrayRawData(_buffer)
+                try {
+                    if (dest.pointer.isNull()) {
+                        throw JsonException("Failed to serialize JSON float.")
+                    }
+                    memcpy(dest.pointer + _size, p, UIntNative(cpSize))
+                } finally {
+                    releaseArrayRawData(dest)
+                }
+                _size += cpSize
+            } finally {
+                LibC.free(p)
+            }
         }
 
         while (_buffer[_size - 1] == b'0') {

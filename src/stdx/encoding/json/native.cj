@@ -653,8 +653,6 @@ func parseJsonString(parser: JsonParser): JsonString {
             parser.offset++
             handleEscape(parser)
             tmpStart = parser.offset + 1
-        } else if (next < 0x20) {
-            throw JsonException()
         }
         parser.offset++
         next = requireCurrentByte(parser)
@@ -825,19 +823,6 @@ exclave func parseNestedJsonKind(parser: JsonParser @local!, isObject: Bool): Js
         } else {
             parseJsonArray(parser)
         }
-    } finally {
-        parser.depth--
-    }
-}
-
-@When[local_mode_api == "on"]
-exclave func parseNestedJson(parser: JsonParser @local!, block: () -> JsonValue @local!): JsonValue @local! {
-    parser.depth++
-    if (parser.depth > MAX_JSON_PARSE_DEPTH) {
-        throw JsonException("Json nested depth exceeds ${MAX_JSON_PARSE_DEPTH}.")
-    }
-    try {
-        block()
     } finally {
         parser.depth--
     }
@@ -1227,8 +1212,6 @@ exclave func parseJsonString(parser: JsonParser @local!): JsonString @local! {
             parser.offset++
             handleEscape(parser)
             tmpStart = parser.offset + 1
-        } else if (next < 0x20) {
-            throw JsonException()
         }
         parser.offset++
         next = requireCurrentByte(parser)
