@@ -42,6 +42,7 @@ TARGET_DICTIONARY = {
     "ohos-arm": "arm-linux-ohos",
     "ohos-x86_64": "x86_64-linux-ohos",
     "windows-x86_64": "x86_64-w64-mingw32",
+    "darwin-aarch64": "arm64-apple-darwin",
     "darwin-x86_64": "x86_64-apple-darwin",
     "ios-simulator-aarch64": "arm64-apple-ios11-simulator",
     "ios-simulator-x86_64": "x86_64-apple-ios11-simulator",
@@ -60,6 +61,10 @@ def resolve_path(path):
     if os.path.isabs(path):
         return path
     return os.path.abspath(path)
+
+def is_apple_cross(target):
+    """whether an Apple target is built without the Apple toolchain of a macOS host"""
+    return not IS_MACOS and target is not None and "-apple-" in target
 
 def log_output(output, checker=None, args=[]):
     """log command output"""
@@ -92,6 +97,8 @@ def generate_cmake_defs(args):
             toolchain_file = "ohos_x86_64_clang_toolchain.cmake"
         elif args.target == "x86_64-w64-mingw32":
             toolchain_file = "mingw_x86_64_toolchain.cmake"
+        elif args.target == "arm64-apple-darwin":
+            toolchain_file = "darwin_aarch64_toolchain.cmake"
         elif args.target == "x86_64-apple-darwin":
             toolchain_file = "darwin_x86_64_toolchain.cmake"
         elif "aarch64-linux-android" in args.target:
@@ -161,6 +168,8 @@ def build(args):
     if args.target:
         args.target = TARGET_DICTIONARY[args.target]
 
+    if is_apple_cross(args.target):
+        resolve_apple_cross_paths(args)
     check_compiler(args)
 
     if args.gcc_toolchain and args.target:
@@ -178,7 +187,7 @@ def build(args):
         # ${OHOS_ROOT}/prebuilts/clang/ohos/linux-x86_64/llvm/bin/. Six /.. can bring us to the root.
         os.environ["OHOS_ROOT"] = os.path.join(args.target_toolchain, "../../../../../..")
 
-    if IS_MACOS:
+    if IS_MACOS or is_apple_cross(args.target):
         os.environ["ZERO_AR_DATE"] = "1"
         
     if IS_WINDOWS:
@@ -469,6 +478,36 @@ def main():
     args, unknown = parser.parse_known_args()
     args.func(args)
 
+def resolve_apple_cross_paths(args):
+    """validate the copied Apple SDK and resolve path options before entering the CMake build directory"""
+    sysroot = args.target_sysroot
+    if not sysroot and args.target.endswith("-darwin"):
+        sysroot = os.environ.get("MACOS_SDK_ROOT")
+    sysroot = sysroot or os.environ.get("SDKROOT")
+    if not sysroot or not os.path.isdir(sysroot):
+        LOG.error("building for {} on this host requires an Apple SDK, pass its path as --target-sysroot (got: {})"
+                  .format(args.target, sysroot))
+        sys.exit(1)
+    args.target_sysroot = resolve_path(sysroot)
+    if args.target_toolchain:
+        args.target_toolchain = resolve_path(args.target_toolchain)
+    args.target_lib = [resolve_path(path) for path in args.target_lib]
+    args.include = [resolve_path(path) for path in args.include]
+
+def find_apple_cross_compiler(toolchain_path):
+    """find Clang, the only compiler that targets Apple platforms on other hosts"""
+    if not toolchain_path and os.environ.get("CC") and os.environ.get("CXX"):
+        return os.environ["CC"], os.environ["CXX"]
+    # Distributions may only provide versioned names such as clang-19.
+    for suffix in [""] + ["-{}".format(version) for version in range(23, 14, -1)]:
+        c_compiler = shutil.which("clang" + suffix, path=toolchain_path)
+        cxx_compiler = shutil.which("clang++" + suffix, path=toolchain_path)
+        if c_compiler and cxx_compiler:
+            return c_compiler, cxx_compiler
+    LOG.error("clang and clang++ are required to build for Apple platforms, searched in {}"
+              .format(toolchain_path if toolchain_path else "$PATH"))
+    sys.exit(1)
+
 def check_compiler(args):
     # If user didn't specify --target-toolchain, we search for an available compiler in $PATH.
     # If user did specify --target-toolchain, we search in user given path ONLY. By doing so
@@ -476,6 +515,9 @@ def check_compiler(args):
     toolchain_path = args.target_toolchain if args.target_toolchain else None
     if toolchain_path and (not os.path.exists(toolchain_path)):
         LOG.error("the given toolchain path does not exist, {}".format(toolchain_path))
+    if is_apple_cross(args.target):
+        os.environ["CC"], os.environ["CXX"] = find_apple_cross_compiler(toolchain_path)
+        return
     # The gcc with the MinGW triple prefix is used for Windows native compiling.
     if IS_WINDOWS and args.target is None:
         c_compiler = shutil.which("x86_64-w64-mingw32-gcc.exe", path=toolchain_path)

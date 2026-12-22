@@ -38,8 +38,11 @@ else()
     set(CMAKE_EXE_LINKER_FLAGS "${LINK_FLAGS}")
 endif()
 
-find_program(CMAKE_AR llvm-ar REQUIRED)
-find_program(CMAKE_RANLIB llvm-ranlib REQUIRED)
+# apple_cross.cmake selects the tools on other hosts.
+if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Darwin")
+    find_program(CMAKE_AR llvm-ar REQUIRED)
+    find_program(CMAKE_RANLIB llvm-ranlib REQUIRED)
+endif()
 set(MAKE_SO_STACK_PROTECTOR_OPTION)
 set(LLVM_BUILD_C_COMPILER ${CMAKE_C_COMPILER})
 set(LLVM_BUILD_CXX_COMPILER ${CMAKE_CXX_COMPILER})

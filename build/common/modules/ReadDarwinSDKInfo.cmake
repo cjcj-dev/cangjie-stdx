@@ -6,6 +6,10 @@
 # See https://cangjie-lang.cn/pages/LICENSE for license information.
 
 function(query_macos_sdk option output)
+    if(CANGJIE_APPLE_CROSS)
+        message(FATAL_ERROR "xcrun is not available on ${CMAKE_HOST_SYSTEM_NAME}. "
+            "Pass --target-sysroot with a macOS SDK that contains a valid SDKSettings.json")
+    endif()
     execute_process(
         COMMAND xcrun --sdk macosx "${option}"
         RESULT_VARIABLE rc

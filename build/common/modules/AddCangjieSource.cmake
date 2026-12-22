@@ -424,6 +424,10 @@ function(add_cangjie_library target_name
         if(NOT ("${CANGJIE_TARGET_TOOLCHAIN}" STREQUAL ""))
             set(COMPILE_CMD ${COMPILE_CMD} "-B${CANGJIE_TARGET_TOOLCHAIN}")
         endif()
+        # cjc has no default Apple SDK on this host. A value in CANGJIE_BUILD_ARGS wins.
+        if(CANGJIE_APPLE_CROSS AND CANGJIE_TARGET_SYSROOT AND NOT "${CANGJIE_BUILD_ARGS}" MATCHES "--sysroot")
+            list(APPEND COMPILE_CMD "--sysroot=${CANGJIE_TARGET_SYSROOT}")
+        endif()
     endif()
 
     list(APPEND COMPILE_CMD "-Woff=all")
@@ -597,7 +601,9 @@ function(add_cangjie_library target_name
             set(TARGET_AR ar)
             if(CMAKE_CROSSCOMPILING)
                 if(DARWIN)
-                    if(CANGJIE_TARGET_TOOLCHAIN)
+                    if(CANGJIE_APPLE_CROSS)
+                        set(TARGET_AR ${CMAKE_AR})
+                    elseif(CANGJIE_TARGET_TOOLCHAIN)
                         set(TARGET_AR ${CANGJIE_TARGET_TOOLCHAIN}/ar)
                     endif()
                 elseif(CMAKE_C_COMPILER_ID STREQUAL "Clang")

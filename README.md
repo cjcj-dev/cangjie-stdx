@@ -172,6 +172,14 @@ python3 build.py install
 
 If the compilation is successful, a product directory named target by default will be obtained in the project directory.
 
+To build for macOS on Linux, copy a macOS SDK and an OpenSSL 3 built for the target to the Linux host. `CANGJIE_HOME` and `STDX_HOST_CANGJIE_HOME` name a Linux SDK that also contains the target standard library. LLVM with `clang`, `ld64.lld` and the LLVM binary tools is required:
+
+```shell
+python3 build.py build -t release --target darwin-aarch64 --target-toolchain=<LLVM bin directory> --target-sysroot=<path of MacOSX.sdk> --target-lib=<openssl lib directory for macOS>
+```
+
+Use `--target darwin-x86_64` for Intel Macs. Without `--target-toolchain`, `CC` and `CXX` select the compiler. `CMAKE_AR`, `CMAKE_RANLIB`, `CMAKE_STRIP`, `CMAKE_INSTALL_NAME_TOOL` and `CMAKE_LINKER` in the environment override individual tools. `OPENSSL_ROOT_DIR` can replace `--target-lib`. The `ios-*` targets accept an iOS SDK in the same way.
+
 For more information, please take a look at the [build.py](build.py) or use `--help`
 
 ##### Method 2

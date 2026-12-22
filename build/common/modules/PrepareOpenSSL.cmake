@@ -46,7 +46,13 @@ else()
     # files. Because CMake omits system paths from include directories, header files used while building completely
     # depends on the compiler. As a consequence, a build may use a mixture of OpenSSL files from different versions.
     # Here we give /usr/local a higher priority than /usr by adding it into CMAKE_PREFIX_PATH.
-    if(CMAKE_HOST_UNIX)
+    if(CANGJIE_APPLE_CROSS)
+        # Only --target-lib, OPENSSL_ROOT_DIR and the SDK can provide the target OpenSSL. Host
+        # locations would silently supply the headers of a different build.
+        set(CMAKE_FIND_USE_CMAKE_SYSTEM_PATH OFF)
+        set(CMAKE_FIND_USE_SYSTEM_ENVIRONMENT_PATH OFF)
+        set(CMAKE_DISABLE_FIND_PACKAGE_PkgConfig ON)
+    elseif(CMAKE_HOST_UNIX)
         list(APPEND CMAKE_PREFIX_PATH "/usr/local")
     endif()
     # Due to the vulnerability of OpenSSL library, we always link against shared libraries. Users are able to
@@ -68,6 +74,11 @@ else()
     set(CMAKE_PREFIX_PATH ${CMAKE_PREFIX_PATH_TEMP})
     set(CMAKE_FIND_LIBRARY_SUFFIXES ${CMAKE_FIND_LIBRARY_SUFFIXES_TEMP})
     set_property(GLOBAL PROPERTY FIND_LIBRARY_USE_LIB64_PATHS ${FIND_LIBRARY_USE_LIB64_PATHS_TEMP})
+    if(CANGJIE_APPLE_CROSS)
+        unset(CMAKE_FIND_USE_CMAKE_SYSTEM_PATH)
+        unset(CMAKE_FIND_USE_SYSTEM_ENVIRONMENT_PATH)
+        unset(CMAKE_DISABLE_FIND_PACKAGE_PkgConfig)
+    endif()
     # ld does not support `-l:<filename>` passing style on darwin. It needs to be passed in a standard way.
     if(DARWIN)
         set(OPENSSL_CRYPTO_LIBRARY_LINK_OPTION -lcrypto)

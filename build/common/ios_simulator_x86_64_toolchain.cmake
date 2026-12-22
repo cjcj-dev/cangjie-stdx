@@ -23,3 +23,7 @@ set(IOS_PLATFORM_LOCATION "iPhoneSimulator.platform")
 set(CMAKE_IOS_DEVELOPER_ROOT "/Applications/Xcode.app/Contents/Developer/Platforms/${IOS_PLATFORM_LOCATION}/Developer")
 set(CMAKE_IOS_SDK_ROOT "${CMAKE_IOS_DEVELOPER_ROOT}/SDKs/iPhoneSimulator17.5.sdk")
 set(CMAKE_OSX_SYSROOT "${CMAKE_IOS_DEVELOPER_ROOT}/SDKs/iPhoneSimulator17.5.sdk")
+
+set(APPLE_CROSS_ARCH x86_64)
+set(APPLE_CROSS_TRIPLE ${TRIPLE})
+include("${CMAKE_DIR}/apple_cross.cmake")

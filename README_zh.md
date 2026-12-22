@@ -167,6 +167,14 @@ python3 build.py install
 
 编译成功后，会在工程目录中生成默认名称为 target 的产物目录。
 
+在 Linux 上构建 macOS 版本时，需要将 macOS SDK 和目标平台的 OpenSSL 3 复制到 Linux 主机。`CANGJIE_HOME` 和 `STDX_HOST_CANGJIE_HOME` 指向同时包含目标平台标准库的 Linux SDK。还需要 LLVM 的 `clang`、`ld64.lld` 和二进制工具：
+
+```shell
+python3 build.py build -t release --target darwin-aarch64 --target-toolchain=<LLVM bin 目录> --target-sysroot=<MacOSX.sdk 路径> --target-lib=<macOS 版 openssl lib 目录>
+```
+
+Intel Mac 使用 `--target darwin-x86_64`。未指定 `--target-toolchain` 时，由 `CC` 和 `CXX` 选择编译器。环境变量 `CMAKE_AR`、`CMAKE_RANLIB`、`CMAKE_STRIP`、`CMAKE_INSTALL_NAME_TOOL` 和 `CMAKE_LINKER` 可分别覆盖对应工具。`OPENSSL_ROOT_DIR` 可代替 `--target-lib`。`ios-*` 目标以同样方式接受 iOS SDK。
+
 更多构建选项请参阅 [build.py](build.py) 或通过 `--help` 选项了解。
 
 ##### 方式二

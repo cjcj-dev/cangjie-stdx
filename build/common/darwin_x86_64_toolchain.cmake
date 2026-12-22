@@ -20,3 +20,7 @@ if("${CMAKE_SYSTEM_NAME}" STREQUAL "${CMAKE_HOST_SYSTEM_NAME}" AND "${CMAKE_SYST
                                                                    "${CMAKE_HOST_SYSTEM_PROCESSOR}")
     set(CMAKE_CROSSCOMPILING OFF)
 endif()
+
+set(APPLE_CROSS_ARCH x86_64)
+set(APPLE_CROSS_TRIPLE x86_64-apple-macos12.0)
+include("${CMAKE_DIR}/apple_cross.cmake")
