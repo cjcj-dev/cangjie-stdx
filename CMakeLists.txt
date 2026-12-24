@@ -20,8 +20,9 @@ else()
 endif()
 include(AddCangjieSource)
 
-if(CANGJIE_WASM AND "${CANGJIE_BUILD_ARGS}" MATCHES "--wasm-threads")
-    add_compile_options(-matomics -mbulk-memory)
+if(CANGJIE_WASM AND "${CANGJIE_BUILD_ARGS}" MATCHES "(^|[ ;])--wasm-threads($|[ ;])")
+    string(APPEND CMAKE_C_FLAGS " -matomics -mbulk-memory")
+    string(APPEND CMAKE_CXX_FLAGS " -matomics -mbulk-memory")
 endif()
 
 set(CMAKE_CXX_STANDARD 17)

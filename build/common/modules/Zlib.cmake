@@ -59,7 +59,7 @@ if(IOS)
             -DCMAKE_INSTALL_DOCDIR=share/doc
             -DCMAKE_BUILD_TYPE=${BUILD_TYPE}
             -DCMAKE_SHARED_LINKER_FLAGS=${CMAKE_SHARED_LINKER_FLAGS}
-            -DCMAKE_C_FLAGS=${CMAKE_C_FLAGS}
+            "-DCMAKE_C_FLAGS=${CMAKE_C_FLAGS}"
             "-DCMAKE_C_COMPILER_EXTERNAL_TOOLCHAIN=${_zlib_external_toolchain}"
             -DBUILD_SHARED_LIBS=ON
             -DZLIB_BUILD_SHARED=ON
@@ -94,7 +94,7 @@ else()
             -DCMAKE_OSX_DEPLOYMENT_TARGET=12.0.0
             -DCMAKE_BUILD_TYPE=${BUILD_TYPE}
             -DCMAKE_SHARED_LINKER_FLAGS=${CMAKE_SHARED_LINKER_FLAGS}
-            -DCMAKE_C_FLAGS=${CMAKE_C_FLAGS}
+            "-DCMAKE_C_FLAGS=${CMAKE_C_FLAGS}"
             "-DCMAKE_C_COMPILER_EXTERNAL_TOOLCHAIN=${_zlib_external_toolchain}"
             -DBUILD_SHARED_LIBS=${_zlib_build_shared}
             -DZLIB_BUILD_SHARED=${_zlib_build_shared}

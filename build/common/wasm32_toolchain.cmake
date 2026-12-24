@@ -25,17 +25,26 @@ if(NOT EXISTS "${CANGJIE_TARGET_SYSROOT}/include/wasi/api.h")
 endif()
 set(CMAKE_SYSROOT "${CANGJIE_TARGET_SYSROOT}")
 
+# Host tools live outside CMAKE_SYSROOT; never restrict program search to the WASI sysroot.
+set(CMAKE_FIND_ROOT_PATH_MODE_PROGRAM NEVER)
+
 if(CANGJIE_TARGET_TOOLCHAIN)
-    set(CMAKE_C_COMPILER "${CANGJIE_TARGET_TOOLCHAIN}/clang")
-    set(CMAKE_CXX_COMPILER "${CANGJIE_TARGET_TOOLCHAIN}/clang++")
-    set(CMAKE_AR "${CANGJIE_TARGET_TOOLCHAIN}/llvm-ar")
-    set(CMAKE_RANLIB "${CANGJIE_TARGET_TOOLCHAIN}/llvm-ranlib")
+    find_program(CMAKE_C_COMPILER NAMES clang PATHS "${CANGJIE_TARGET_TOOLCHAIN}" NO_DEFAULT_PATH)
+    find_program(CMAKE_CXX_COMPILER NAMES clang++ PATHS "${CANGJIE_TARGET_TOOLCHAIN}" NO_DEFAULT_PATH)
+    find_program(CMAKE_AR NAMES llvm-ar PATHS "${CANGJIE_TARGET_TOOLCHAIN}" NO_DEFAULT_PATH)
+    find_program(CMAKE_RANLIB NAMES llvm-ranlib PATHS "${CANGJIE_TARGET_TOOLCHAIN}" NO_DEFAULT_PATH)
 else()
     find_program(CMAKE_C_COMPILER NAMES clang HINTS "$ENV{CANGJIE_HOME}/third_party/llvm/bin")
     find_program(CMAKE_CXX_COMPILER NAMES clang++ HINTS "$ENV{CANGJIE_HOME}/third_party/llvm/bin")
     find_program(CMAKE_AR NAMES llvm-ar HINTS "$ENV{CANGJIE_HOME}/third_party/llvm/bin")
     find_program(CMAKE_RANLIB NAMES llvm-ranlib HINTS "$ENV{CANGJIE_HOME}/third_party/llvm/bin")
 endif()
+
+foreach(_tool_var IN ITEMS CMAKE_C_COMPILER CMAKE_CXX_COMPILER CMAKE_AR CMAKE_RANLIB)
+    if(NOT ${_tool_var})
+        message(FATAL_ERROR "Required Wasm toolchain tool ${_tool_var} not found (CANGJIE_TARGET_TOOLCHAIN='${CANGJIE_TARGET_TOOLCHAIN}')")
+    endif()
+endforeach()
 
 # Both wasm32-wasi and wasm32-js compile native C helpers against the WASI Preview 1 sysroot.
 set(CMAKE_C_COMPILER_TARGET wasm32-wasi)

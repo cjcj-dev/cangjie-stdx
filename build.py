@@ -68,6 +68,10 @@ def is_apple_cross(target):
     """whether an Apple target is built without the Apple toolchain of a macOS host"""
     return not IS_MACOS and target is not None and "-apple-" in target
 
+def is_wasm_target(target):
+    """whether target is a WebAssembly cross-compilation target"""
+    return target in ("wasm32-wasi", "wasm32-js")
+
 def log_output(output, checker=None, args=[]):
     """log command output"""
     while True:
@@ -521,6 +525,29 @@ def find_apple_cross_compiler(toolchain_path):
               .format(toolchain_path if toolchain_path else "$PATH"))
     sys.exit(1)
 
+def find_wasm_compiler(toolchain_path):
+    """find Clang/Clang++ for Wasm targets: --target-toolchain -> $CANGJIE_HOME/third_party/llvm/bin -> $PATH"""
+    c_name = "clang.exe" if IS_WINDOWS else "clang"
+    cxx_name = "clang++.exe" if IS_WINDOWS else "clang++"
+    if toolchain_path:
+        search_dirs = [toolchain_path]
+    else:
+        search_dirs = []
+        cangjie_home = os.environ.get("CANGJIE_HOME")
+        if cangjie_home:
+            llvm_bin = os.path.join(cangjie_home, "third_party", "llvm", "bin")
+            if os.path.isdir(llvm_bin):
+                search_dirs.append(llvm_bin)
+        search_dirs.append(None)
+    for search_dir in search_dirs:
+        c_compiler = shutil.which(c_name, path=search_dir)
+        cxx_compiler = shutil.which(cxx_name, path=search_dir)
+        if c_compiler and cxx_compiler:
+            return c_compiler, cxx_compiler
+    searched = toolchain_path if toolchain_path else "$CANGJIE_HOME/third_party/llvm/bin and $PATH"
+    LOG.error("clang and clang++ are required to build for Wasm targets, searched in {}".format(searched))
+    sys.exit(1)
+
 def check_compiler(args):
     # If user didn't specify --target-toolchain, we search for an available compiler in $PATH.
     # If user did specify --target-toolchain, we search in user given path ONLY. By doing so
@@ -530,6 +557,9 @@ def check_compiler(args):
         LOG.error("the given toolchain path does not exist, {}".format(toolchain_path))
     if is_apple_cross(args.target):
         os.environ["CC"], os.environ["CXX"] = find_apple_cross_compiler(toolchain_path)
+        return
+    if is_wasm_target(args.target):
+        os.environ["CC"], os.environ["CXX"] = find_wasm_compiler(toolchain_path)
         return
     # The gcc with the MinGW triple prefix is used for Windows native compiling.
     if IS_WINDOWS and args.target is None:
