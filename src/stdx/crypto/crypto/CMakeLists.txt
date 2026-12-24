@@ -8,3 +8,8 @@
 set(CRYPTO_SRCS
     "*.cj"
     CACHE INTERNAL "")
+
+# WebAssembly cannot load OpenSSL, so the random generator and SM4 are compiled in.
+if(CANGJIE_WASM OR "${TRIPLE}" MATCHES "^wasm32-")
+    add_subdirectory(native)
+endif()
