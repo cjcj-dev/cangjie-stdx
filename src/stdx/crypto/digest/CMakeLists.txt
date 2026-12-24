@@ -16,3 +16,8 @@ set(CRYPTODIGEST_SRCS
     sha512.cj
     sm3.cj
     CACHE INTERNAL "")
+
+# WebAssembly cannot load OpenSSL, so the digests are compiled in.
+if(CANGJIE_WASM OR "${TRIPLE}" MATCHES "^wasm32-")
+    add_subdirectory(native)
+endif()
