@@ -24,6 +24,8 @@ set(CANGJIE_WASM_STDX_PACKAGES
     string_intern
     crypto
     crypto.common
+    crypto.digest
+    crypto.crypto
     actors
     unittest
     compress.zlib
@@ -60,6 +62,12 @@ function(add_wasm_stdx_archive cjc_target package archive)
     elseif(package STREQUAL "compress.tar")
         list(APPEND inputs $<TARGET_OBJECTS:stdx.compress.tarFFI-objs>)
         list(APPEND dependencies stdx.compress.tarFFI-objs $<TARGET_OBJECTS:stdx.compress.tarFFI-objs>)
+    elseif(package STREQUAL "crypto.digest")
+        list(APPEND inputs $<TARGET_OBJECTS:stdx.crypto.digestFFI-objs>)
+        list(APPEND dependencies stdx.crypto.digestFFI-objs $<TARGET_OBJECTS:stdx.crypto.digestFFI-objs>)
+    elseif(package STREQUAL "crypto.crypto")
+        list(APPEND inputs $<TARGET_OBJECTS:stdx.crypto.cryptoFFI-objs>)
+        list(APPEND dependencies stdx.crypto.cryptoFFI-objs $<TARGET_OBJECTS:stdx.crypto.cryptoFFI-objs>)
     endif()
 
     set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lib/${TARGET_TRIPLE_DIRECTORY_PREFIX}_cjnative")

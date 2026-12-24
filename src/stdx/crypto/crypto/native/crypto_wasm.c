@@ -59,7 +59,7 @@ extern int32_t HostRandomGet(uint8_t* buf, size_t size);
 #define GCM_TAG_SIZE 16
 #define GCM_DEFAULT_NONCE_SIZE 12
 #define GCM_MAX_NONCE_SIZE 128                          /* the same limit as OpenSSL */
-#define GCM_MAX_AAD_SIZE ((uint64_t)1 << 61)            /* bytes */
+#define GCM_MAX_AAD_SIZE (((uint64_t)1 << 61) - 1)      /* bytes */
 #define GCM_MAX_TEXT_SIZE (((uint64_t)1 << 36) - 32)    /* bytes */
 
 typedef enum CipherMode {

@@ -159,20 +159,22 @@ class WasmToolchainAndPackages(unittest.TestCase):
         for expected in (
             "stdx", "encoding", "encoding.base64", "encoding.hex", "encoding.url",
             "encoding.json", "encoding.json.stream", "serialization", "serialization.serialization",
-            "log", "logger", "string_intern", "crypto", "crypto.common", "effect", "actors",
-            "unittest", "unittest.data", "compress", "compress.zlib", "compress.tar",
+            "log", "logger", "string_intern", "crypto", "crypto.common", "crypto.digest",
+            "crypto.crypto", "effect", "actors", "unittest", "unittest.data", "compress",
+            "compress.zlib", "compress.tar",
         ):
             self.assertIn(expected, pkgs)
-        for excluded in ("net.http", "net.tls", "crypto.digest", "crypto.keys", "crypto.x509", "fuzz", "chir", "syntax"):
+        for excluded in ("net.http", "net.tls", "crypto.keys", "crypto.kit", "crypto.x509", "fuzz", "chir", "syntax"):
             self.assertNotIn(excluded, pkgs)
-        self.assertEqual(len(pkgs), 21)
+        self.assertEqual(len(pkgs), 23)
 
     def test_wasm32_js_omits_fs_packages(self):
         pkgs = self.query_packages("wasm32-js")
-        self.assertIn("compress.zlib", pkgs)
+        for expected in ("compress.zlib", "crypto.digest", "crypto.crypto"):
+            self.assertIn(expected, pkgs)
         for fs_pkg in ("compress", "compress.tar", "unittest.data"):
             self.assertNotIn(fs_pkg, pkgs)
-        self.assertEqual(len(pkgs), 18)
+        self.assertEqual(len(pkgs), 20)
 
     def test_toolchain_fails_cleanly_when_tool_missing(self):
         with tempfile.TemporaryDirectory() as tmp:
