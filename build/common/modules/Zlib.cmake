@@ -25,13 +25,28 @@ if(BUILD_GCC_TOOLCHAIN AND CMAKE_C_COMPILER_ID STREQUAL "Clang")
     set(_zlib_external_toolchain "${BUILD_GCC_TOOLCHAIN}")
 endif()
 
+set(_zlib_toolchain_file "${CMAKE_TOOLCHAIN_FILE}")
+if(_zlib_toolchain_file AND NOT IS_ABSOLUTE "${_zlib_toolchain_file}"
+   AND EXISTS "${CMAKE_BINARY_DIR}/${_zlib_toolchain_file}")
+    get_filename_component(_zlib_toolchain_file "${CMAKE_BINARY_DIR}/${_zlib_toolchain_file}" REALPATH)
+endif()
+
+set(_zlib_wasm_args)
+set(_zlib_build_shared ON)
+if(CANGJIE_WASM)
+    set(_zlib_build_shared OFF)
+    list(APPEND _zlib_wasm_args
+        "-DTRIPLE=${TRIPLE}"
+        "-DCANGJIE_TARGET_SYSROOT=${CANGJIE_TARGET_SYSROOT}")
+endif()
+
 if(IOS)
     execute_process(
         COMMAND
             ${CMAKE_COMMAND}
             -G Ninja
             -DCANGJIE_TARGET_TOOLCHAIN=${CANGJIE_TARGET_TOOLCHAIN}
-            -DCMAKE_TOOLCHAIN_FILE=${CMAKE_TOOLCHAIN_FILE}
+            -DCMAKE_TOOLCHAIN_FILE=${_zlib_toolchain_file}
             -DCANGJIE_ENABLE_WERROR=${CANGJIE_ENABLE_WERROR}
             -DCMAKE_SYSROOT=${CANGJIE_TARGET_SYSROOT}
             -DCMAKE_ANDROID_NDK=${CMAKE_ANDROID_NDK}
@@ -63,8 +78,9 @@ else()
         COMMAND
             ${CMAKE_COMMAND}
             -G Ninja
+            ${_zlib_wasm_args}
             -DCANGJIE_TARGET_TOOLCHAIN=${CANGJIE_TARGET_TOOLCHAIN}
-            -DCMAKE_TOOLCHAIN_FILE=${CMAKE_TOOLCHAIN_FILE}
+            -DCMAKE_TOOLCHAIN_FILE=${_zlib_toolchain_file}
             -DCANGJIE_ENABLE_WERROR=${CANGJIE_ENABLE_WERROR}
             -DCMAKE_SYSROOT=${CANGJIE_TARGET_SYSROOT}
             -DCMAKE_ANDROID_NDK=${CMAKE_ANDROID_NDK}
@@ -80,8 +96,8 @@ else()
             -DCMAKE_SHARED_LINKER_FLAGS=${CMAKE_SHARED_LINKER_FLAGS}
             -DCMAKE_C_FLAGS=${CMAKE_C_FLAGS}
             "-DCMAKE_C_COMPILER_EXTERNAL_TOOLCHAIN=${_zlib_external_toolchain}"
-            -DBUILD_SHARED_LIBS=ON
-            -DZLIB_BUILD_SHARED=ON
+            -DBUILD_SHARED_LIBS=${_zlib_build_shared}
+            -DZLIB_BUILD_SHARED=${_zlib_build_shared}
             -DZLIB_BUILD_STATIC=ON
             -DZLIB_BUILD_TESTING=OFF
             -DZLIB_BUILD_EXAMPLES=OFF

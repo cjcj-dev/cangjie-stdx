@@ -11,8 +11,10 @@
 #if defined(__linux__)
 #include <sys/sysmacros.h>   // Only linux need this
 #endif
+#if !defined(__wasi__)
 #include <pwd.h>
 #include <grp.h>
+#endif
 #include <unistd.h>
 #include <fcntl.h>
 #include <errno.h>
@@ -22,6 +24,130 @@
 #include <utime.h>
 #include <time.h>
 #include <stdint.h>
+#if defined(__wasi__)
+extern int32_t CJ_TAR_GetMode(const char *path) {
+    if (!path) {
+        return -1;
+    }
+    struct stat st;
+    if (lstat(path, &st) != 0) {
+        return -1;
+    }
+    int32_t mode = (int32_t)(st.st_mode & 07777);
+    if (mode != 0) {
+        return mode;
+    }
+    return S_ISDIR(st.st_mode) ? 0755 : 0644;
+}
+
+extern int32_t CJ_TAR_GetUid(const char *path) {
+    if (!path) {
+        return -1;
+    }
+    struct stat st;
+    if (lstat(path, &st) != 0) {
+        return -1;
+    }
+    return 0;
+}
+
+extern int32_t CJ_TAR_GetGid(const char *path) {
+    if (!path) {
+        return -1;
+    }
+    struct stat st;
+    if (lstat(path, &st) != 0) {
+        return -1;
+    }
+    return 0;
+}
+
+extern char *CJ_TAR_GetUserName(const char *path) {
+    if (!path) {
+        return NULL;
+    }
+    struct stat st;
+    if (lstat(path, &st) != 0) {
+        return NULL;
+    }
+    return "";
+}
+
+extern char *CJ_TAR_GetGroupName(const char *path) {
+    if (!path) {
+        return NULL;
+    }
+    struct stat st;
+    if (lstat(path, &st) != 0) {
+        return NULL;
+    }
+    return "";
+}
+
+extern int32_t CJ_TAR_GetDeviceMajor(const char *path) {
+    if (!path) {
+        return -1;
+    }
+    struct stat st;
+    if (lstat(path, &st) != 0) {
+        return -1;
+    }
+    return 0;
+}
+
+extern int32_t CJ_TAR_GetDeviceMinor(const char *path) {
+    if (!path) {
+        return -1;
+    }
+    struct stat st;
+    if (lstat(path, &st) != 0) {
+        return -1;
+    }
+    return 0;
+}
+
+extern int CJ_TAR_SetMode(const char *path, int32_t mode) {
+    (void)mode;
+    if (!path) {
+        return -1;
+    }
+    struct stat st;
+    if (lstat(path, &st) != 0) {
+        return -1;
+    }
+    return 0;
+}
+
+extern int CJ_TAR_SetUid(const char *path, int32_t uid) {
+    (void)uid;
+    if (!path) {
+        return -1;
+    }
+    return 0;
+}
+
+extern int CJ_TAR_SetGid(const char *path, int32_t gid) {
+    (void)gid;
+    if (!path) {
+        return -1;
+    }
+    return 0;
+}
+
+extern int CJ_TAR_SetUserName(const char *path, const char *username) {
+    if (!path || !username) {
+        return -1;
+    }
+    return 0;
+}
+
+extern int CJ_TAR_SetGroupName(const char *path, const char *groupname) {
+    if (!path || !groupname) {
+        return -1;
+    }
+    return 0;
+}
+#else
 extern int32_t CJ_TAR_GetMode(const char *path) {
     if (!path) {
         return -1;
@@ -180,6 +306,7 @@ extern int CJ_TAR_SetGroupName(const char *path, const char *groupname) {
     }
     return 0;
 }
+#endif
 
 extern int CJ_TAR_SetModificationTime(const char *path, int64_t timestamp) {
     struct stat st;

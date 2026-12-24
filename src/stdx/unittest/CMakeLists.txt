@@ -5,4 +5,6 @@
 #
 # See https://cangjie-lang.cn/pages/LICENSE for license information.
 
-add_subdirectory(data)
+if(NOT CANGJIE_WASM OR TRIPLE STREQUAL "wasm32-wasi")
+    add_subdirectory(data)
+endif()

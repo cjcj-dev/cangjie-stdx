@@ -10,7 +10,6 @@ package stdx.compress.tar
 
 import std.io.{InputStream, OutputStream}
 import std.fs.{Directory, Path, FileInfo}
-import std.deriving.Derive
 
 extend Array<UInt8> {
     func isAllZero() {
@@ -69,9 +68,17 @@ private func normalizeTarPathSeparators(path: String): String {
     return path
 }
 
-@Derive[Equatable]
-enum TargetType {
+enum TargetType <: Equatable<TargetType> {
     File | Directory | Symlink
+
+    public operator func ==(other: TargetType): Bool {
+        match ((this, other)) {
+            case (File, File) => true
+            case (Directory, Directory) => true
+            case (Symlink, Symlink) => true
+            case _ => false
+        }
+    }
 }
 
 extend Directory {

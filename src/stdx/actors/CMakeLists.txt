@@ -13,4 +13,6 @@ set(ACTORS_SRCS
     semaphore.cj
     CACHE INTERNAL "")
 
-add_subdirectory(macros)
+if(NOT CANGJIE_WASM)
+    add_subdirectory(macros)
+endif()

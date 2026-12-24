@@ -8,8 +8,6 @@
 
 package stdx.compress.tar
 
-import std.deriving.Derive
-
 const USTAR_MAGIC = "ustar\0"
 const USTAR_VERSION = "00"
 
@@ -28,13 +26,30 @@ extend String {
     }
 }
 
-@Derive[ToString]
-@Derive[Equatable]
-public enum TarEntryFormat {
+public enum TarEntryFormat <: Equatable<TarEntryFormat> & ToString {
     V7 |    // Unix V7 (1979)
     Ustar | // POSIX.1-1988 (USTAR)
     Pax |   // POSIX.1-2001 (PAX)
     Gnu     // Gnu extension
+
+    public operator func ==(other: TarEntryFormat): Bool {
+        match ((this, other)) {
+            case (V7, V7) => true
+            case (Ustar, Ustar) => true
+            case (Pax, Pax) => true
+            case (Gnu, Gnu) => true
+            case _ => false
+        }
+    }
+
+    public func toString(): String {
+        match (this) {
+            case V7 => "TarEntryFormat.V7"
+            case Ustar => "TarEntryFormat.Ustar"
+            case Pax => "TarEntryFormat.Pax"
+            case Gnu => "TarEntryFormat.Gnu"
+        }
+    }
 
     func getMagic(): String {
         match (this) {

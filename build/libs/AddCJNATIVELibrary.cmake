@@ -7,7 +7,9 @@
 
 include(AddAndCombineStaticLib)
 include(ExtractArchive)
-include(MakeHostCJNATIVESharedLib)
+if(NOT CANGJIE_WASM)
+    include(MakeHostCJNATIVESharedLib)
+endif()
 
 set(BACKEND_TYPE CJNATIVE)
 
@@ -21,6 +23,7 @@ set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/lib/${output_triple_name}
 set(OPENSSL_STRONG_COMBINED_ARCHIVE_DIR
     "${CMAKE_BINARY_DIR}/lib/${output_triple_name}_${CJNATIVE_BACKEND}${SANITIZER_SUBPATH}")
 
+if(NOT CANGJIE_WASM)
 function(set_openssl_strong_archive_output target_name)
     set_target_properties(${target_name} PROPERTIES
         ARCHIVE_OUTPUT_DIRECTORY "${OPENSSL_STRONG_COMBINED_ARCHIVE_DIR}"
@@ -653,6 +656,7 @@ add_library(
     ${output_cj_object_dir}/stdx/string_intern.o)
 set_target_properties(stdx.string_intern PROPERTIES LINKER_LANGUAGE C)
 install(TARGETS stdx.string_intern DESTINATION ${output_triple_name}_${CJNATIVE_BACKEND}/static/stdx)
+endif() # NOT CANGJIE_WASM
 
 
 set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/lib)
@@ -668,7 +672,7 @@ endif()
 # SDK std.ast depends on flatbuffers but does not install it; every stdx cjc
 # compile that pulls std.ast (directly or via deriving/macros) needs this .cjo.
 # Not installed for end users (NO_INSTALL_CJO).
-if(NOT CANGJIE_CJPM_BUILD_TYPE)
+if(NOT CANGJIE_WASM AND NOT CANGJIE_CJPM_BUILD_TYPE)
     add_cangjie_library(
         cangjie${BACKEND_TYPE}Flatbuffers
         NO_SUB_PKG
@@ -707,7 +711,7 @@ add_cangjie_library(
     SOURCE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/stdx
     DEPENDS ${STDX_DEPENDENCIES})
 
-if(NOT CANGJIE_CJPM_BUILD_TYPE AND NOT CANGJIE_BUILD_WITHOUT_CHIR)
+if(NOT CANGJIE_WASM AND NOT CANGJIE_CJPM_BUILD_TYPE AND NOT CANGJIE_BUILD_WITHOUT_CHIR)
     set(macos_cross_macro OFF)
     if(DARWIN AND MACOS AND CMAKE_CROSSCOMPILING)
         set(macos_cross_macro ON)
@@ -818,7 +822,7 @@ endif()
 # so the shipped lib-macro_stdx.plugin.* is a real target-platform shared library.
 # Not built under cjpm (depends on chir, which is excluded from cjpm); keep this block
 # separate from CMAKE_BUILD_STAGE=postBuild so cjpm postBuild cannot nest here.
-if(NOT CANGJIE_CJPM_BUILD_TYPE AND NOT CANGJIE_BUILD_WITHOUT_CHIR
+if(NOT CANGJIE_WASM AND NOT CANGJIE_CJPM_BUILD_TYPE AND NOT CANGJIE_BUILD_WITHOUT_CHIR
     AND NOT CANGJIE_BUILD_WITHOUT_PLUGIN)
     add_cangjie_library(
         cangjie${BACKEND_TYPE}PluginManager
@@ -954,7 +958,7 @@ add_cangjie_library(
     SOURCE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/stdx/logger
     DEPENDS ${LOGGER_DEPENDENCIES})
 
-if(NOT CANGJIE_CJPM_BUILD_TYPE AND NOT CANGJIE_BUILD_WITHOUT_CHIR AND NOT CANGJIE_BUILD_WITHOUT_ASPECT_CJ)
+if(NOT CANGJIE_WASM AND NOT CANGJIE_CJPM_BUILD_TYPE AND NOT CANGJIE_BUILD_WITHOUT_CHIR AND NOT CANGJIE_BUILD_WITHOUT_ASPECT_CJ)
     add_cangjie_library(
         cangjie${BACKEND_TYPE}AspectCj
         NO_SUB_PKG
@@ -1312,7 +1316,7 @@ add_cangjie_library(
     SOURCE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/stdx/actors/macros
     DEPENDS ${ACTORS_MACROS_DEPENDENCIES})
 
-if(NOT CANGJIE_CJPM_BUILD_TYPE AND NOT CANGJIE_BUILD_WITHOUT_SYNTAX)
+if(NOT CANGJIE_WASM AND NOT CANGJIE_CJPM_BUILD_TYPE AND NOT CANGJIE_BUILD_WITHOUT_SYNTAX)
     if(DARWIN)
         set(syntaxFFI_flags -lc++)
     elseif(OHOS)
@@ -1371,6 +1375,7 @@ if(NOT CANGJIE_CJPM_BUILD_TYPE AND NOT CANGJIE_BUILD_WITHOUT_SYNTAX)
         DEPENDS ${SYNTAX_DEPENDENCIES})
 endif()
 
+if(NOT CANGJIE_WASM)
 set(OPENSSL_STRONG_STATIC_VARIANT_DIR
     "${output_triple_name}_${CJNATIVE_BACKEND}${SANITIZER_SUBPATH}/static-static-link-extern/stdx")
 set(OPENSSL_STRONG_PACKAGE_ARCHIVE_DIR
@@ -1394,3 +1399,4 @@ install(CODE "
     execute_process(COMMAND \"${CMAKE_COMMAND}\" -E copy_if_different \"${OPENSSL_STRONG_PACKAGE_ARCHIVE_DIR}/libstdx.crypto.crypto-strong.a\" \"\${variant_dir}/libstdx.crypto.crypto.a\")
     execute_process(COMMAND \"${CMAKE_COMMAND}\" -E copy_if_different \"${OPENSSL_STRONG_COMBINED_ARCHIVE_DIR}/libstdx.crypto.x509-strong.a\" \"\${variant_dir}/libstdx.crypto.x509.a\")
 ")
+endif() # NOT CANGJIE_WASM

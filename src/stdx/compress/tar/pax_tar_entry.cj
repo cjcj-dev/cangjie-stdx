@@ -11,7 +11,18 @@ package stdx.compress.tar
 import std.fs.Path
 import std.io.{InputStream, OutputStream}
 import std.collection.{HashMap, Map, ArrayList}
+@When[arch == "x86_64" || arch == "aarch64" || arch == "arm"]
 import std.env.getProcessId
+
+@When[arch == "x86_64" || arch == "aarch64" || arch == "arm"]
+private func tarProcessId(): Int64 {
+    return getProcessId()
+}
+
+@When[arch != "x86_64" && arch != "aarch64" && arch != "arm"]
+private func tarProcessId(): Int64 {
+    return 0
+}
 
 extend Int64 {
     func decimalDigitsCount(): Int64 {
@@ -37,7 +48,7 @@ private class PaxExtensionTarEntry {
     }
 
     private func initializeHeader() {
-        "./PaxHeaders.${getProcessId()}/".encodeTo(header[FieldLocation.NAME])
+        "./PaxHeaders.${tarProcessId()}/".encodeTo(header[FieldLocation.NAME])
         "0000644".encodeTo(header[FieldLocation.MODE])
         "17777777770".encodeTo(header[FieldLocation.M_TIME])
         header[FieldLocation.TYPE_FLAG][0] = TarEntryType.ExtendedHeader.flag

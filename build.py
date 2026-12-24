@@ -38,6 +38,8 @@ IS_ARM = platform.uname().processor in ["aarch64", "arm", "arm64"]
 MAKE_JOBS = multiprocessing.cpu_count() + 2
 TARGET_DICTIONARY = {
     "native": None,
+    "wasm32-wasi": "wasm32-wasi",
+    "wasm32-js": "wasm32-js",
     "ohos-aarch64": "aarch64-linux-ohos",
     "ohos-arm": "arm-linux-ohos",
     "ohos-x86_64": "x86_64-linux-ohos",
@@ -91,6 +93,8 @@ def generate_cmake_defs(args):
     if args.target:
         if args.target == "aarch64-linux-ohos":
             toolchain_file = "ohos_aarch64_clang_toolchain.cmake"
+        elif args.target in ("wasm32-wasi", "wasm32-js"):
+            toolchain_file = "wasm32_toolchain.cmake"
         elif args.target == "arm-linux-ohos":
             toolchain_file = "ohos_arm_clang_toolchain.cmake"
         elif args.target == "x86_64-linux-ohos":
@@ -147,6 +151,8 @@ def generate_cmake_defs(args):
         "-DCANGJIE_BUILD_ARGS=" + (";".join(args.build_args) if args.build_args else ""),
         "-DBUILD_GCC_TOOLCHAIN=" + (args.gcc_toolchain if args.gcc_toolchain and args.target is None else ""),
     ]
+    if args.target in ("wasm32-wasi", "wasm32-js"):
+        result.append("-DTRIPLE=" + args.target)
     schema_dir = os.environ.get("CANGJIE_SCHEMA_DIR")
     if schema_dir:
         result.append("-DCANGJIE_SCHEMA_DIR=" + resolve_path(schema_dir))
@@ -170,6 +176,13 @@ def build(args):
 
     if is_apple_cross(args.target):
         resolve_apple_cross_paths(args)
+    elif args.target in ("wasm32-wasi", "wasm32-js"):
+        if args.target_sysroot:
+            args.target_sysroot = resolve_path(args.target_sysroot)
+        if args.target_toolchain:
+            args.target_toolchain = resolve_path(args.target_toolchain)
+        args.target_lib = [resolve_path(path) for path in args.target_lib]
+        args.include = [resolve_path(path) for path in args.include]
     check_compiler(args)
 
     if args.gcc_toolchain and args.target:

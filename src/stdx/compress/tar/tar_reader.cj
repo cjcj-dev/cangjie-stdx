@@ -10,15 +10,22 @@ package stdx.compress.tar
 
 import std.io.{InputStream, Seekable}
 import std.collection.{Map, HashMap, concat, forEach}
-import std.deriving.Derive
 
 // PAX record format
 // <length> <keyword>=<value>\n
-@Derive[Equatable]
-private enum PaxDataState {
+private enum PaxDataState <: Equatable<PaxDataState> {
     Length |
     Keyword |
     Value
+
+    public operator func ==(other: PaxDataState): Bool {
+        match ((this, other)) {
+            case (Length, Length) => true
+            case (Keyword, Keyword) => true
+            case (Value, Value) => true
+            case _ => false
+        }
+    }
 }
 
 func calculateDataBlockPadding(size: Int64): Int64 {

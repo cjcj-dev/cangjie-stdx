@@ -8,14 +8,18 @@
 
 package stdx
 
+@When[arch == "x86_64" || arch == "aarch64" || arch == "arm"]
 import std.fs.*
 
+@When[arch == "x86_64" || arch == "aarch64" || arch == "arm"]
 foreign func CJ_OpenSSL_SetPath(cryptoPath: CString, sslPath: CString): Int32
 
+@When[arch == "x86_64" || arch == "aarch64" || arch == "arm"]
 private func formatOpenSslPathError(cryptoPath: String, sslPath: String, reason: String): String {
     return "Failed to set OpenSSL paths. cryptoPath=${cryptoPath}, sslPath=${sslPath}. ${reason}"
 }
 
+@When[arch == "x86_64" || arch == "aarch64" || arch == "arm"]
 func setOpenSslPath(cryptoPath: Path, sslPath: Path): Unit {
     let requestedCryptoPath = cryptoPath.toString()
     let requestedSslPath = sslPath.toString()

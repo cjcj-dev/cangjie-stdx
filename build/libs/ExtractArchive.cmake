@@ -10,7 +10,7 @@ function(extract_archive)
     cmake_parse_arguments(EXTRACT_ARCHIVE "" "${oneValueArgs}" "" ${ARGV})
 
     set(TARGET_AR ar)
-    if(MINGW OR DARWIN)
+    if(MINGW OR DARWIN OR CANGJIE_WASM)
         set(TARGET_AR ${CMAKE_AR})
     elseif(CMAKE_CROSSCOMPILING)
         if(IOS)
@@ -25,5 +25,9 @@ function(extract_archive)
     file(MAKE_DIRECTORY ${EXTRACT_ARCHIVE_TO})
     execute_process(
         COMMAND ${TARGET_AR} x ${EXTRACT_ARCHIVE_FROM}
-        WORKING_DIRECTORY ${EXTRACT_ARCHIVE_TO})
+        WORKING_DIRECTORY ${EXTRACT_ARCHIVE_TO}
+        RESULT_VARIABLE _extract_result)
+    if(NOT _extract_result EQUAL 0)
+        message(FATAL_ERROR "Failed to extract ${EXTRACT_ARCHIVE_FROM} with ${TARGET_AR}: ${_extract_result}")
+    endif()
 endfunction(extract_archive)

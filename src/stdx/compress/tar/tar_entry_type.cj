@@ -8,11 +8,7 @@
 
 package stdx.compress.tar
 
-import std.deriving.Derive
-
-@Derive[Equatable]
-@Derive[ToString]
-public enum TarEntryType {
+public enum TarEntryType <: Equatable<TarEntryType> & ToString {
     V7RegularFile |
     RegularFile |
     ContiguousFile |
@@ -36,6 +32,55 @@ public enum TarEntryType {
     GnuVolumeHeader |
 
     Unknown(UInt8)
+
+    public operator func ==(other: TarEntryType): Bool {
+        match ((this, other)) {
+            case (V7RegularFile, V7RegularFile) => true
+            case (RegularFile, RegularFile) => true
+            case (ContiguousFile, ContiguousFile) => true
+            case (HardLink, HardLink) => true
+            case (Symlink, Symlink) => true
+            case (CharDevice, CharDevice) => true
+            case (BlockDevice, BlockDevice) => true
+            case (Directory, Directory) => true
+            case (Fifo, Fifo) => true
+            case (ExtendedHeader, ExtendedHeader) => true
+            case (GlobalExtendedHeader, GlobalExtendedHeader) => true
+            case (GnuLongName, GnuLongName) => true
+            case (GnuLongLink, GnuLongLink) => true
+            case (GnuSparse, GnuSparse) => true
+            case (GnuDumpDir, GnuDumpDir) => true
+            case (GnuMultiVolume, GnuMultiVolume) => true
+            case (GnuName, GnuName) => true
+            case (GnuVolumeHeader, GnuVolumeHeader) => true
+            case (Unknown(a), Unknown(b)) => a == b
+            case _ => false
+        }
+    }
+
+    public func toString(): String {
+        match (this) {
+            case V7RegularFile => "TarEntryType.V7RegularFile"
+            case RegularFile => "TarEntryType.RegularFile"
+            case ContiguousFile => "TarEntryType.ContiguousFile"
+            case HardLink => "TarEntryType.HardLink"
+            case Symlink => "TarEntryType.Symlink"
+            case CharDevice => "TarEntryType.CharDevice"
+            case BlockDevice => "TarEntryType.BlockDevice"
+            case Directory => "TarEntryType.Directory"
+            case Fifo => "TarEntryType.Fifo"
+            case ExtendedHeader => "TarEntryType.ExtendedHeader"
+            case GlobalExtendedHeader => "TarEntryType.GlobalExtendedHeader"
+            case GnuLongName => "TarEntryType.GnuLongName"
+            case GnuLongLink => "TarEntryType.GnuLongLink"
+            case GnuSparse => "TarEntryType.GnuSparse"
+            case GnuDumpDir => "TarEntryType.GnuDumpDir"
+            case GnuMultiVolume => "TarEntryType.GnuMultiVolume"
+            case GnuName => "TarEntryType.GnuName"
+            case GnuVolumeHeader => "TarEntryType.GnuVolumeHeader"
+            case Unknown(x) => "TarEntryType.Unknown(${x})"
+        }
+    }
 
     public prop flag: UInt8 {
         get() {

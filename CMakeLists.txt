@@ -7,6 +7,10 @@
 
 cmake_minimum_required(VERSION 3.16.5)
 project(stdx)
+if(TRIPLE MATCHES "^wasm32-(wasi|js)$")
+    set(CANGJIE_WASM ON)
+    string(REPLACE "-" "_" TARGET_TRIPLE_DIRECTORY_PREFIX "${TRIPLE}")
+endif()
 # Add path for custom CMake modules and add cmake modules
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/build/common/modules")
 if(CMAKE_IS_MOCK)
@@ -15,6 +19,10 @@ else()
     set(target_dir "target")
 endif()
 include(AddCangjieSource)
+
+if(CANGJIE_WASM AND "${CANGJIE_BUILD_ARGS}" MATCHES "--wasm-threads")
+    add_compile_options(-matomics -mbulk-memory)
+endif()
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_EXTENSIONS OFF)
@@ -143,9 +151,9 @@ set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/lib)
 set(CMAKE_LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/lib)
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
 
-if(NOT CANGJIE_SKIP_FIND_OPENSSL AND NOT ANDROID)
+if(NOT CANGJIE_WASM AND NOT CANGJIE_SKIP_FIND_OPENSSL AND NOT ANDROID)
     include(PrepareOpenSSL)
-else()
+elseif(NOT CANGJIE_WASM)
     # OpenSSL library wil be searched by the linker at build time
     set(OPENSSL_CRYPTO_LINK_OPTIONS -lcrypto)
     set(OPENSSL_SSL_LINK_OPTIONS -lssl -lcrypto)
@@ -155,7 +163,9 @@ string(TOLOWER "${CMAKE_SYSTEM_NAME}" TARGET_OS)
 add_compile_definitions(__${TARGET_OS}__)
 
 
-set(CANGJIE_ZLIB_SOURCE_DIR "${CMAKE_SOURCE_DIR}/third_party/zlib")
+if(NOT DEFINED CANGJIE_ZLIB_SOURCE_DIR)
+    set(CANGJIE_ZLIB_SOURCE_DIR "${CMAKE_SOURCE_DIR}/third_party/zlib")
+endif()
 set(CANGJIE_ZLIB_REVISION "0a0c45d7e478826b59e67cc613be3e4b6957432c")
 
 set(GCC_TOOLCHAIN_FLAG "")

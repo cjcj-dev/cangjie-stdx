@@ -291,6 +291,12 @@ function(add_cangjie_library target_name
         "${multi_value_args}"
         ${ARGN})
 
+    if(CANGJIE_WASM)
+        if(NOT CANGJIELIB_PACKAGE_NAME IN_LIST CANGJIE_WASM_STDX_PACKAGES)
+            return()
+        endif()
+    endif()
+
     list(APPEND CANGJIELIB_DEPENDS ${CANGJIELIB_HOST_MACROS})
     # std.ast (SDK) depends on private flatbuffers; ensure it is built into CANGJIE_PATH first.
     if(TARGET cangjieCJNATIVEFlatbuffers AND NOT ("${CANGJIELIB_PACKAGE_NAME}" STREQUAL "flatbuffers"))
@@ -370,11 +376,13 @@ function(add_cangjie_library target_name
 
     if(CANGJIE_CODEGEN_CJNATIVE_BACKEND)
         list(APPEND cangjie_compile_flags "--output-type=staticlib")
-        # Post-build extraction expects a single object file inside the static archive.
-        list(APPEND cangjie_compile_flags "--apc=1")
+        if(NOT CANGJIE_WASM)
+            # Post-build extraction expects a single object file inside the static archive.
+            list(APPEND cangjie_compile_flags "--apc=1")
+        endif()
     endif()
 
-    if(TRIPLE STREQUAL "arm-linux-ohos")
+    if(CANGJIE_WASM OR TRIPLE STREQUAL "arm-linux-ohos")
         list(APPEND cangjie_compile_flags "--disable-reflection")
     endif()
 
@@ -564,6 +572,7 @@ function(add_cangjie_library target_name
         "${_host_library_env}")
     if(CANGJIE_CODEGEN_CJNATIVE_BACKEND
        AND NOT WIN32
+       AND NOT CANGJIE_WASM
        AND (NOT DARWIN OR IOS))
         if(CMAKE_BUILD_STAGE STREQUAL "postBuild")
             add_custom_target(
@@ -598,7 +607,7 @@ function(add_cangjie_library target_name
     endif()
 
     if(NOT CMAKE_BUILD_STAGE STREQUAL "postBuild")
-        if(CANGJIE_CODEGEN_CJNATIVE_BACKEND)
+        if(CANGJIE_CODEGEN_CJNATIVE_BACKEND AND NOT CANGJIE_WASM)
             set(TARGET_AR ar)
             if(CMAKE_CROSSCOMPILING)
                 if(DARWIN)
@@ -634,6 +643,10 @@ function(add_cangjie_library target_name
         endif()
     endif()
 
+    if(CANGJIE_WASM)
+        add_wasm_stdx_archive(${target_name} "${CANGJIELIB_PACKAGE_NAME}" "${output_full_name}")
+    endif()
+
     # Skip installing package interface/bitcode (still builds them for dependents).
     # Used for private packages such as flatbuffers that must not be shipped.
     if(CANGJIELIB_NO_INSTALL_CJO)
@@ -667,12 +680,15 @@ function(add_cangjie_library target_name
 
     if(CANGJIE_CODEGEN_CJNATIVE_BACKEND
        AND NOT WIN32
+       AND NOT CANGJIE_WASM
        AND (NOT DARWIN OR IOS))
         list(APPEND install_files ${output_lto_bc_full_name})
     endif()
     if(CANGJIE_CODEGEN_CJNATIVE_BACKEND)
         install(FILES ${install_files} DESTINATION "${TARGET_TRIPLE_DIRECTORY_PREFIX}_${BACKEND}/static/stdx")
-        install(FILES ${install_files} DESTINATION "${TARGET_TRIPLE_DIRECTORY_PREFIX}_${BACKEND}/dynamic/stdx")
+        if(NOT CANGJIE_WASM)
+            install(FILES ${install_files} DESTINATION "${TARGET_TRIPLE_DIRECTORY_PREFIX}_${BACKEND}/dynamic/stdx")
+        endif()
     endif()
 endfunction()
 

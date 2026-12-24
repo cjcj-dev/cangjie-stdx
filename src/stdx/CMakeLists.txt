@@ -5,6 +5,22 @@
 #
 # See https://cangjie-lang.cn/pages/LICENSE for license information.
 
+if(CANGJIE_WASM)
+    add_subdirectory(compress)
+    add_subdirectory(serialization)
+    add_subdirectory(encoding)
+    add_subdirectory(log)
+    add_subdirectory(logger)
+    add_subdirectory(crypto)
+    add_subdirectory(unittest)
+    add_subdirectory(actors)
+    add_subdirectory(string_intern)
+    if(NOT CANGJIE_BUILD_WITHOUT_EFFECT_HANDLERS)
+        add_subdirectory(effect)
+    endif()
+    return()
+endif()
+
 add_subdirectory(dynamicLoader)
 add_subdirectory(compress)
 add_subdirectory(serialization)

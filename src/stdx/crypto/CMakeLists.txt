@@ -5,6 +5,10 @@
 #
 # See https://cangjie-lang.cn/pages/LICENSE for license information.
 
+if(CANGJIE_WASM)
+    return()
+endif()
+
 add_subdirectory(crypto)
 add_subdirectory(digest)
 add_subdirectory(x509)
