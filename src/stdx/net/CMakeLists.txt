@@ -5,5 +5,7 @@
 #
 # See https://cangjie-lang.cn/pages/LICENSE for license information.
 
-add_subdirectory(tls)
+if(NOT CANGJIE_WASM)
+    add_subdirectory(tls)
+endif()
 add_subdirectory(http)

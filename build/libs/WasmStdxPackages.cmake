@@ -33,12 +33,16 @@ set(CANGJIE_WASM_STDX_PACKAGES
 if(NOT CANGJIE_BUILD_WITHOUT_EFFECT_HANDLERS)
     list(APPEND CANGJIE_WASM_STDX_PACKAGES effect)
 endif()
-if(TRIPLE STREQUAL "wasm32-wasi")
+if(TRIPLE MATCHES "^wasm32-(wasi|wasip2)$")
     list(APPEND CANGJIE_WASM_STDX_PACKAGES
         compress
         compress.tar
         unittest.data
     )
+endif()
+
+if(TRIPLE STREQUAL "wasm32-wasip2")
+    list(APPEND CANGJIE_WASM_STDX_PACKAGES net net.http)
 endif()
 
 function(add_wasm_stdx_archive cjc_target package archive)
@@ -50,7 +54,10 @@ function(add_wasm_stdx_archive cjc_target package archive)
 
     set(dependencies ${cjc_target} ${archive})
     set(inputs ${archive})
-    if(package STREQUAL "encoding.json")
+    if(package STREQUAL "net.http")
+        list(APPEND inputs $<TARGET_OBJECTS:stdx.net.httpFFI-objs>)
+        list(APPEND dependencies stdx.net.httpFFI-objs $<TARGET_OBJECTS:stdx.net.httpFFI-objs>)
+    elseif(package STREQUAL "encoding.json")
         list(APPEND inputs $<TARGET_OBJECTS:stdx.encoding.jsonFFI-objs>)
         list(APPEND dependencies stdx.encoding.jsonFFI-objs $<TARGET_OBJECTS:stdx.encoding.jsonFFI-objs>)
     elseif(package STREQUAL "encoding.json.stream")

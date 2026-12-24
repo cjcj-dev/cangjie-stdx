@@ -10,8 +10,8 @@ set(CMAKE_SYSTEM_PROCESSOR wasm32)
 set(CMAKE_TRY_COMPILE_TARGET_TYPE STATIC_LIBRARY)
 list(APPEND CMAKE_TRY_COMPILE_PLATFORM_VARIABLES TRIPLE CANGJIE_TARGET_TOOLCHAIN CANGJIE_TARGET_SYSROOT)
 
-if(NOT TRIPLE MATCHES "^wasm32-(wasi|js)$")
-    message(FATAL_ERROR "Set TRIPLE to wasm32-wasi or wasm32-js")
+if(NOT TRIPLE MATCHES "^wasm32-(wasi|wasip2|js)$")
+    message(FATAL_ERROR "Set TRIPLE to wasm32-wasi, wasm32-wasip2 or wasm32-js")
 endif()
 
 if(NOT CANGJIE_TARGET_SYSROOT)
@@ -20,8 +20,18 @@ endif()
 if(NOT CANGJIE_TARGET_SYSROOT)
     set(CANGJIE_TARGET_SYSROOT "$ENV{CANGJIE_HOME}/third_party/wasi-sysroot")
 endif()
-if(NOT EXISTS "${CANGJIE_TARGET_SYSROOT}/include/wasi/api.h")
+if(TRIPLE STREQUAL "wasm32-wasip2")
+    foreach(header IN ITEMS wasi/api.h cjcj_network.h)
+        if(NOT EXISTS "${CANGJIE_TARGET_SYSROOT}/include/wasm32-wasip2/${header}")
+            message(FATAL_ERROR "Missing wasm32-wasip2/${header} in CANGJIE_TARGET_SYSROOT")
+        endif()
+    endforeach()
+    set(CMAKE_C_COMPILER_TARGET wasm32-wasip2)
+elseif(NOT EXISTS "${CANGJIE_TARGET_SYSROOT}/include/wasi/api.h")
     message(FATAL_ERROR "Set CANGJIE_TARGET_SYSROOT to the pinned WASI sysroot")
+else()
+    # Both Preview 1 and JS use the Preview 1 libc.
+    set(CMAKE_C_COMPILER_TARGET wasm32-wasi)
 endif()
 set(CMAKE_SYSROOT "${CANGJIE_TARGET_SYSROOT}")
 
@@ -46,6 +56,4 @@ foreach(_tool_var IN ITEMS CMAKE_C_COMPILER CMAKE_CXX_COMPILER CMAKE_AR CMAKE_RA
     endif()
 endforeach()
 
-# Both wasm32-wasi and wasm32-js compile native C helpers against the WASI Preview 1 sysroot.
-set(CMAKE_C_COMPILER_TARGET wasm32-wasi)
-set(CMAKE_CXX_COMPILER_TARGET wasm32-wasi)
+set(CMAKE_CXX_COMPILER_TARGET "${CMAKE_C_COMPILER_TARGET}")

@@ -1,0 +1,269 @@
+/*
+ * Copyright (c) Huawei Technologies Co., Ltd. 2025. All rights reserved.
+ * This source file is part of the Cangjie project, licensed under Apache-2.0
+ * with Runtime Library Exception.
+ *
+ * See https://cangjie-lang.cn/pages/LICENSE for license information.
+ */
+
+package stdx.net.http
+
+import std.collection.*
+import std.io.*
+import std.convert.Parsable
+
+let stringTable: HashMap<Str, String> = HashMap<Str, String>(
+    [
+        (Str("host"), "host"),
+        (Str("connection"), "connection"),
+        (Str("upgrade-insecure-requests"), "upgrade-insecure-requests"),
+        (Str("user-agent"), "user-agent"),
+        (Str("accept"), "accept"),
+        (Str("accept-encoding"), "accept-encoding"),
+        (Str("accept-language"), "accept-language"),
+        (Str("authority"), "authority"),
+        (Str("method"), "method"),
+        (Str("path"), "path"),
+        (Str("scheme"), "scheme"),
+        (Str("status"), "status"),
+        (Str("accept-charset"), "accept-charset"),
+        (Str("accept-ranges"), "accept-ranges"),
+        (Str("access-control-allow-origin"), "access-control-allow-origin"),
+        (Str("age"), "age"),
+        (Str("authorization"), "authorization"),
+        (Str("cache-control"), "cache-control"),
+        (Str("content-disposition"), "content-disposition"),
+        (Str("content-encoding"), "content-encoding"),
+        (Str("content-language"), "content-language"),
+        (Str("content-length"), "content-length"),
+        (Str("content-location"), "content-location"),
+        (Str("content-range"), "content-range"),
+        (Str("content-type"), "content-type"),
+        (Str("cookie"), "cookie"),
+        (Str("date"), "date"),
+        (Str("etag"), "etag"),
+        (Str("expect"), "expect"),
+        (Str("expires"), "expires"),
+        (Str("from"), "from"),
+        (Str("if-match"), "if-match"),
+        (Str("if-modified-since"), "if-modified-since"),
+        (Str("if-none-match"), "if-none-match"),
+        (Str("if-range"), "if-range"),
+        (Str("if-unmodified-since"), "if-unmodified-since"),
+        (Str("last-modified"), "last-modified"),
+        (Str("link"), "link"),
+        (Str("location"), "location"),
+        (Str("max-forwards"), "max-forwards"),
+        (Str("proxy-authenticate"), "proxy-authenticate"),
+        (Str("proxy-authorization"), "proxy-authorization"),
+        (Str("range"), "range"),
+        (Str("referer"), "referer"),
+        (Str("refresh"), "refresh"),
+        (Str("retry-after"), "retry-after"),
+        (Str("server"), "server"),
+        (Str("set-cookie"), "set-cookie"),
+        (Str("strict-transport-security"), "strict-transport-security"),
+        (Str("transfer-encoding"), "transfer-encoding"),
+        (Str("vary"), "vary"),
+        (Str("via"), "via"),
+        (Str("www-authenticate"), "www-authenticate")
+    ]
+)
+
+func getString(str: Str): String {
+    if (let Some(object) <- stringTable.get(str)) {
+        return object
+    }
+    return str.toString()
+}
+
+func toLowerCaseStr(str: String): Str {
+    if (!str.hasUpper()) {
+        return Str(str)
+    }
+    if (let Some(v) <- stringTable.get(Str(str))) {
+        return Str(v)
+    } else {
+        return Str(str.toAsciiLower())
+    }
+}
+
+extend String {
+    /**
+     * To determine whether values contains target.
+     * Values is caseInsensitive, target should consist of lower cases.
+     */
+    func caseInsensitiveMatchOne(values: ArrayList<String>) {
+        for (value in values) {
+            if (value.toAsciiLower() == this) {
+                return true
+            }
+        }
+        return false
+    }
+
+    func caseInsensitiveMatchAll(values: ArrayList<String>) {
+        for (value in values) {
+            if (value.toAsciiLower() != this) {
+                return false
+            }
+        }
+        return true
+    }
+
+    func matchAll(values: ArrayList<String>) {
+        for (value in values) {
+            if (value != this) {
+                return false
+            }
+        }
+        return true
+    }
+
+    func ifEmpty(s: String): String {
+        return if (this.isEmpty()) {
+            s
+        } else {
+            this
+        }
+    }
+
+    func hasUpper(): Bool {
+        return Str(this).hasUpper()
+    }
+}
+
+/* make sure duration >= zero */
+func checkDuration(d: Duration): Duration {
+    if (d < Duration.Zero) {
+        return Duration.Zero
+    } else {
+        return d
+    }
+}
+
+func sizeOf(inputStream: InputStream): ?Int64 {
+    match (inputStream) {
+        case s: Seekable =>
+            if (s.length >= 0) {
+                return s.length
+            }
+            return None
+        case _ => return None
+    }
+}
+
+func isTokenString(str: String): Bool {
+    for (byte in str) {
+        if (!isTokenByte(byte)) {
+            return false
+        }
+    }
+    return true
+}
+
+func checkValueBytes(b: Byte): Bool {
+    return !(b < 0x20 && b != 0x09 || b == 0x7f || b > 0xff)
+}
+
+func splitValuesByComma(values: Collection<String>): ArrayList<String> {
+    let res = ArrayList<String>()
+    for (value in values) {
+        for (v in value.split(",")) {
+            v.trimAscii() |> {
+                s: String => if (!s.isEmpty()) {
+                    res.add(s)
+                }
+            }
+        }
+    }
+    return res
+}
+
+func min(a: Int64, b: Int64): Int64 {
+    if (a < b) {
+        return a
+    }
+    return b
+}
+
+private func hasNoLeadingZeros(s: String): Bool {
+    if (s.isEmpty()) {
+        return false
+    }
+
+    if (s == "0" || s[0] == b'-') {
+        return true
+    }
+
+    if (s[0] < b'1') {
+        return false
+    }
+    return true
+}
+
+func checkCl(hv: HeaderValue, headers: HttpHeaders): Int64 {
+    let clStr = checkFirstClStr(hv.single) ?? throw HttpException("Invalid content-length value.")
+    if (!hasNoLeadingZeros(clStr.toString())) {
+        throw HttpException("Invalid content-length: contains leading zeros.")
+    }
+    let cl = Int64.tryParse(clStr.toString()) ?? throw HttpException("Invalid content-length value.")
+    if (cl < 0) {
+        throw HttpException("Invalid content-length: value is negative.")
+    }
+    for (i in 0..hv.extra.size) {
+        checkOtherClStr(hv.extra[i], clStr)
+    }
+    headers.set("content-length", clStr.toString()) // a new String
+    return cl
+}
+
+func checkCl(headers: HttpHeaders): ?Int64 {
+    if (let Some(hv) <- headers.getInternal("content-length")) {
+        return checkCl(hv, headers)
+    }
+    return None
+}
+
+func checkFirstClStr(cl: String): ?Str {
+    let clStr = Str(cl)
+    let first = clStr.splitFirst(SYMBOL_COMMA) ?? return None
+    let trim = first.trim()
+    if (first.size + 1 < cl.size) {
+        checkOtherClStr(cl[first.size + 1..], trim)
+    }
+    return trim
+}
+
+func checkOtherClStr(cl: String, first: Str): Unit {
+    if (!Str(cl).splitAllMatch(SYMBOL_COMMA, {v => v.trim() == first})) {
+        throw HttpException("Invalid content-length: values are inconsistent.")
+    }
+}
+
+func removeSensitiveHeaders(headers: HttpHeaders): Unit {
+    headers.del("authorization")
+    headers.del("proxy-authenticate")
+    headers.del("proxy-authorization")
+    headers.del("www-authenticate")
+    headers.del("cookie2")
+    headers.del("cookie")
+}
+
+func validateSend(req: HttpRequest, closed: Bool): Unit {
+    if (closed) {
+        throw HttpException("Client is already closed.")
+    }
+    // websocket can be upgraded only by using the upgradeFromClient method.
+    if (req.headers.getFirst("upgrade").isSome()) {
+        throw HttpException("Upgrade header requires using upgrade() or upgradeFromClient() method.")
+    }
+    if (req.method == "CONNECT") {
+        throw HttpException("CONNECT request requires using connect() method.")
+    }
+    // a client must not send content in a TRACE request.
+    // RFC 9110 9.3.8.
+    if (req.method == "TRACE" && !(req.body is HttpEmptyBody)) {
+        throw HttpException("TRACE request cannot contain content.")
+    }
+}

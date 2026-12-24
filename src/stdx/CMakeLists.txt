@@ -6,6 +6,9 @@
 # See https://cangjie-lang.cn/pages/LICENSE for license information.
 
 if(CANGJIE_WASM)
+    if(TRIPLE STREQUAL "wasm32-wasip2")
+        add_subdirectory(net)
+    endif()
     add_subdirectory(compress)
     add_subdirectory(serialization)
     add_subdirectory(encoding)

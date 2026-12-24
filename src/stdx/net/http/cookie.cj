@@ -212,15 +212,6 @@ func isCookieNameValid(name: String): Bool {
     return isTokenString(name)
 }
 
-func isTokenString(str: String): Bool {
-    for (byte in str) {
-        if (!isTokenByte(byte)) {
-            return false
-        }
-    }
-    return true
-}
-
 /**
  * token        = 1*tchar
  * tchar        = "!" / "#" / "$" / "%" / "&" / "'" / "*"

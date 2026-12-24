@@ -8,10 +8,15 @@
 
 package stdx.net.http
 
-import std.net.*
+@When[arch != "wasm32"]
+import std.net.SocketAddress as RequestAddress
 import std.io.*
 import std.collection.ArrayList
 import stdx.encoding.url.*
+
+// WASI has no server-side peer address or socket dependency.
+@When[arch == "wasm32"]
+type RequestAddress = String
 
 func appendBodySize(str: StringBuilder, bodySize: Option<Int64>): Unit {
     match (bodySize) {
@@ -39,7 +44,7 @@ public class HttpRequestBuilder {
     var _headers: ?HttpHeaders = None
     var _body: InputStream = HttpEmptyBody.INSTANCE
     var _trailers: ?HttpHeaders = None
-    var _remoteAddr: ?SocketAddress = None
+    var _remoteAddr: ?RequestAddress = None
     var priorityValue: String = ""
     var _readTimeout: ?Duration = None
     var _writeTimeout: ?Duration = None
@@ -292,7 +297,8 @@ public class HttpRequestBuilder {
     /**
      * For server to set remote address, in order to record the client, which has sent the request.
      */
-    func remoteAddr(addr: SocketAddress): HttpRequestBuilder {
+    @When[arch != "wasm32"]
+    func remoteAddr(addr: RequestAddress): HttpRequestBuilder {
         _remoteAddr = addr
         return this
     }
@@ -429,7 +435,7 @@ public class HttpRequest <: ToString {
         var expectContinuation!: Bool = false,
         var priorityValue!: String = "",
         var _form!: ?Form = None,
-        var _remoteAddr!: ?SocketAddress = None,
+        var _remoteAddr!: ?RequestAddress = None,
         var _readTimeout!: ?Duration = None,
         var _writeTimeout!: ?Duration = None
     ) {}

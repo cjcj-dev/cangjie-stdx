@@ -54,14 +54,18 @@ set(NET_TLS_DEPENDENCIES
 set(NET_TLS_COMMON_DEPENDENCIES
     cangjie${BACKEND_TYPE}CryptoCommon_bc)
 
-set(NET_HTTP_DEPENDENCIES
-    cangjie${BACKEND_TYPE}Base64_bc
-    cangjie${BACKEND_TYPE}Url_bc
-    cangjie${BACKEND_TYPE}Log_bc
-    cangjie${BACKEND_TYPE}Logger_bc
-    cangjie${BACKEND_TYPE}Tls_bc
-    cangjie${BACKEND_TYPE}TlsCommon_bc
-    cangjie${BACKEND_TYPE}CryptoCommon_bc)
+if(TRIPLE STREQUAL "wasm32-wasip2")
+    set(NET_HTTP_DEPENDENCIES cangjie${BACKEND_TYPE}Url_bc)
+else()
+    set(NET_HTTP_DEPENDENCIES
+        cangjie${BACKEND_TYPE}Base64_bc
+        cangjie${BACKEND_TYPE}Url_bc
+        cangjie${BACKEND_TYPE}Log_bc
+        cangjie${BACKEND_TYPE}Logger_bc
+        cangjie${BACKEND_TYPE}Tls_bc
+        cangjie${BACKEND_TYPE}TlsCommon_bc
+        cangjie${BACKEND_TYPE}CryptoCommon_bc)
+endif()
 
 set(UNITTEST_DATA_DEPENDENCIES
     cangjie${BACKEND_TYPE}Serialization_bc

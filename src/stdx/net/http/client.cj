@@ -754,15 +754,6 @@ public class Client { // cjlint-ignore !G.ENU.01
         headers.del("cookie")
     }
 
-    private func removeSensitiveHeaders(headers: HttpHeaders): Unit {
-        headers.del("authorization")
-        headers.del("proxy-authenticate")
-        headers.del("proxy-authorization")
-        headers.del("www-authenticate")
-        headers.del("cookie2")
-        headers.del("cookie")
-    }
-
     private func resolveCookie(reqUrl: URL, resp: HttpResponse) {
         if (let Some(cookieJar_) <- cookieJar) {
             let cookies = CookieJar.parseSetCookieHeader(resp)
@@ -808,21 +799,7 @@ public class Client { // cjlint-ignore !G.ENU.01
      * @throws ConnectionException if conn is closed by peer.
      */
     public func send(req: HttpRequest): HttpResponse {
-        if (isClosed.load()) {
-            throw HttpException("Client is already closed.")
-        }
-        // websocket can be upgraded only by using the upgradeFromClient method.
-        if (req.headers.getFirst("upgrade").isSome()) {
-            throw HttpException("Upgrade header requires using upgrade() or upgradeFromClient() method.")
-        }
-        if (req.method == "CONNECT") {
-            throw HttpException("CONNECT request requires using connect() method.")
-        }
-        // a client must not send content in a TRACE request.
-        // RFC 9110 9.3.8.
-        if (req.method == "TRACE" && !(req.body is HttpEmptyBody)) {
-            throw HttpException("TRACE request cannot contain content.")
-        }
+        validateSend(req, isClosed.load())
         return doRequest(req)
     }
 

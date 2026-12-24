@@ -227,10 +227,12 @@ public class HttpResponse <: ToString {
         var _trailers!: ?HttpHeaders,
         var _bodySize!: ?Int64,
         var _request!: ?HttpRequest,
-        var pushResponses!: ?ArrayList<Object> = None,
-        // upgrade to websocket
-        var connNode!: ?BodyProviderConn = None
+        var pushResponses!: ?ArrayList<Object> = None
     ) {}
+
+    // Only native transports can hand a connection to WebSocket.
+    @When[arch != "wasm32"]
+    var connNode: ?BodyProviderConn = None
 
     /**
      * Gets the Http-version of this response.
@@ -352,6 +354,7 @@ public class HttpResponse <: ToString {
     }
 }
 
+@When[arch != "wasm32"]
 public class HttpResponseWriter {
     public HttpResponseWriter(let ctx: HttpContext) {}
 

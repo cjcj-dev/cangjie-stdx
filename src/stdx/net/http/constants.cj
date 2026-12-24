@@ -17,6 +17,7 @@ const MAX_TRAILER_LINE_COUNT = 64
 const NULL_BYTE = "\0"
 const CHUNK_SIZE = 8 * 1024
 const DEFAULT_HEADER_CAPACITY = 8
+@When[arch != "wasm32"]
 let VALID_HOST_SYMBOLS: Array<Byte> = [
     // cjlint-ignore -start !G.OTH.03
     // Refer to RFC spec, where sub-delims is:

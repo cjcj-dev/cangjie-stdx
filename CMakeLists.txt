@@ -7,7 +7,7 @@
 
 cmake_minimum_required(VERSION 3.16.5)
 project(stdx)
-if(TRIPLE MATCHES "^wasm32-(wasi|js)$")
+if(TRIPLE MATCHES "^wasm32-(wasi|wasip2|js)$")
     set(CANGJIE_WASM ON)
     string(REPLACE "-" "_" TARGET_TRIPLE_DIRECTORY_PREFIX "${TRIPLE}")
 endif()
@@ -21,6 +21,9 @@ endif()
 include(AddCangjieSource)
 
 if(CANGJIE_WASM AND "${CANGJIE_BUILD_ARGS}" MATCHES "(^|[ ;])--wasm-threads($|[ ;])")
+    if(TRIPLE STREQUAL "wasm32-wasip2")
+        message(FATAL_ERROR "wasm32-wasip2 does not support --wasm-threads")
+    endif()
     string(APPEND CMAKE_C_FLAGS " -matomics -mbulk-memory")
     string(APPEND CMAKE_CXX_FLAGS " -matomics -mbulk-memory")
 endif()

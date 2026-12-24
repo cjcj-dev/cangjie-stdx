@@ -5,6 +5,6 @@
 #
 # See https://cangjie-lang.cn/pages/LICENSE for license information.
 
-if(NOT CANGJIE_WASM OR TRIPLE STREQUAL "wasm32-wasi")
+if(NOT CANGJIE_WASM OR TRIPLE MATCHES "^wasm32-(wasi|wasip2)$")
     add_subdirectory(data)
 endif()

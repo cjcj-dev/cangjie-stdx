@@ -9,11 +9,13 @@
 package stdx.net.http
 
 import std.io.*
+@When[arch != "wasm32"]
 import std.sync.*
 import std.collection.*
 
 interface SeekableInputStream <: InputStream & Seekable {}
 
+@When[arch != "wasm32"]
 interface BodyProviderConn {
     prop isReadTimeout: AtomicBool
     func getBufferConn(): BufferedConn
@@ -107,6 +109,7 @@ class HttpBufferedBody <: SeekableInputStream {
     }
 }
 
+@When[arch != "wasm32"]
 class HttpNormalBody <: SeekableInputStream {
     private let data: Array<Byte>
     private let contentLength: Int64
@@ -146,6 +149,7 @@ class HttpNormalBody <: SeekableInputStream {
     }
 }
 
+@When[arch != "wasm32"]
 class HttpNormalBodyProvider <: SeekableInputStream & Resource {
     var readLen: Int64 = 0
     let conn: BufferedConn
@@ -245,6 +249,7 @@ class HttpNormalBodyProvider <: SeekableInputStream & Resource {
  * chunk-data     = 1*OCTET ; a sequence of chunk-size octets
  * RFC 9112 7.1.
  */
+@When[arch != "wasm32"]
 class HttpChunkedBodyProvider <: InputStream & Resource {
     var eof: Bool = false
     // Marks that getRemainSize() has returned the connection to the engine's
@@ -485,6 +490,7 @@ class HttpChunkedBodyProvider <: InputStream & Resource {
     }
 }
 
+@When[arch != "wasm32"]
 class HttpExpectBodyProvider <: InputStream {
     let realBody: InputStream
     var respondedContinue: Bool = false

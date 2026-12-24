@@ -5,7 +5,26 @@
 #
 # See https://cangjie-lang.cn/pages/LICENSE for license information.
 
+if(TRIPLE STREQUAL "wasm32-wasip2")
+    add_library(stdx.net.httpFFI-objs OBJECT wasip2/http.c)
+    set(HTTP_SRCS
+        wasip2/client.cj
+        constants.cj
+        exception.cj
+        http_body.cj
+        http_enum.cj
+        http_header.cj
+        http_request.cj
+        http_response.cj
+        http_status_code.cj
+        message_utils.cj
+        str.cj
+        CACHE INTERNAL "")
+    return()
+endif()
+
 set(HTTP_SRCS
+        message_utils.cj
         pool.cj
         buffered_conn.cj
         client.cj
