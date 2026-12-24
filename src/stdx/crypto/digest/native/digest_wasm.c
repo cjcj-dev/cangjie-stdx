@@ -20,7 +20,11 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* opensslSymbols.c also defines these helpers. Weak definitions let the two be linked together. */
+/*
+ * Weak definitions on MallocDynMsg, FreeDynMsg and DYN_CRYPTO_memcmp avoid duplicate-symbol
+ * collisions when statically linking alongside sibling Wasm32 FFI backends (such as
+ * stdx.crypto.crypto).
+ */
 #if defined(__GNUC__) || defined(__clang__)
 #define SHARED_HELPER __attribute__((weak))
 #else
@@ -199,7 +203,7 @@ static void Append64(Buffer64* buffer, uint32_t* state, Compress32 compress, con
     buffer->lengthLow = (uint32_t)length;
     buffer->lengthHigh = (uint32_t)(length >> 32);
 
-    if (used + len < BLOCK_SIZE_64) {
+    if (len < BLOCK_SIZE_64 - used) {
         memcpy(buffer->block + used, data, len);
         return;
     }
@@ -590,7 +594,7 @@ static void Sha512Append(void* ctx, const uint8_t* data, size_t len)
     if (buffer->lengthLow < len) {
         buffer->lengthHigh++;
     }
-    if (used + len < BLOCK_SIZE_128) {
+    if (len < BLOCK_SIZE_128 - used) {
         memcpy(buffer->block + used, data, len);
         return;
     }
@@ -950,6 +954,7 @@ int DYN_EVP_DigestInit_ex(void* ctx, const void* type, void* impl, DynMsg* dynMs
     if (digest->algorithm == NULL) {
         return 0;
     }
+    Wipe(&digest->hash, sizeof(digest->hash));
     digest->algorithm->start(&digest->hash);
     digest->active = true;
     return 1;
@@ -1002,6 +1007,9 @@ static void SetHmacKey(HmacContext* hmac, const DigestAlgorithm* algorithm, cons
     uint8_t pad[MAX_BLOCK_SIZE] = {0};
     size_t i;
 
+    Wipe(&hmac->keyedInner, sizeof(hmac->keyedInner));
+    Wipe(&hmac->keyedOuter, sizeof(hmac->keyedOuter));
+    Wipe(&hmac->inner, sizeof(hmac->inner));
     if (len > algorithm->blockSize) {
         algorithm->start(&hmac->inner);
         algorithm->append(&hmac->inner, key, len);

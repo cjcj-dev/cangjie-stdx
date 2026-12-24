@@ -451,6 +451,76 @@ static void TestHmacReuse(const Hash* hash)
     Check(Reported(), hash->name, "HMAC free");
 }
 
+static void TestAlgorithmSwitch(void)
+{
+    static const char hmacMsg[] = "what do ya want for nothing?";
+    static const char expectedSha512Abc[] =
+        "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a"
+        "2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f";
+    static const char expectedMd5Abc[] = "900150983cd24fb0d6963f7d28e17f72";
+    static const char expectedHmacSha512Jefe[] =
+        "164b7a7bfcf819e2e395fbe73b56e0a387bd64222e831fd610270cd7ea250554"
+        "9758bf75c05a994a6d034f65f8f0e6fdcaeab1a34d4a6b4b636e070a38bce737";
+    static const char expectedHmacMd5Jefe[] = "750c783e6ab0b503eaa86e310a5db738";
+    static const char expectedHmacMd5Long[] = "6b1ab7fe4bd7bf8f0b62e6ce61b9d0cd";
+    const void* sha512 = DYN_EVP_get_digestbyname("SHA512", Unset());
+    const void* md5 = DYN_EVP_get_digestbyname("MD5", Unset());
+    uint8_t digest[MAX_DIGEST_SIZE];
+    unsigned int outLen = 0;
+    uint8_t longKey[131];
+    void* evpCtx = DYN_EVP_MD_CTX_new(Unset());
+    void* hmacCtx = DYN_HMAC_CTX_new(Unset());
+
+    memset(longKey, 0xaa, sizeof(longKey));
+
+    /* EVP: switch SHA-512 -> MD5 mid-stream (before finish), then after finish. */
+    Check(evpCtx != NULL && sha512 != NULL && md5 != NULL, "switch", "EVP setup");
+    Check(SUCCEEDS(DYN_EVP_DigestInit_ex(evpCtx, sha512, NULL, Unset())) &&
+        SUCCEEDS(DYN_EVP_DigestUpdate(evpCtx, TWO_BLOCKS_128, (int64_t)strlen(TWO_BLOCKS_128), Unset())) &&
+        SUCCEEDS(DYN_EVP_DigestInit_ex(evpCtx, md5, NULL, Unset())) &&
+        SUCCEEDS(DYN_EVP_DigestUpdate(evpCtx, "abc", 3, Unset())) &&
+        SUCCEEDS(DYN_EVP_DigestFinal_ex(evpCtx, digest, &outLen, Unset())) &&
+        outLen == 16 && Matches(digest, 16, expectedMd5Abc),
+        "switch", "EVP SHA512 -> MD5 mid-stream");
+    Check(SUCCEEDS(DYN_EVP_DigestInit_ex(evpCtx, sha512, NULL, Unset())) &&
+        SUCCEEDS(DYN_EVP_DigestUpdate(evpCtx, "abc", 3, Unset())) &&
+        SUCCEEDS(DYN_EVP_DigestFinal_ex(evpCtx, digest, &outLen, Unset())) &&
+        outLen == 64 && Matches(digest, 64, expectedSha512Abc) &&
+        SUCCEEDS(DYN_EVP_DigestInit_ex(evpCtx, md5, NULL, Unset())) &&
+        SUCCEEDS(DYN_EVP_DigestUpdate(evpCtx, "abc", 3, Unset())) &&
+        SUCCEEDS(DYN_EVP_DigestFinal_ex(evpCtx, digest, &outLen, Unset())) &&
+        outLen == 16 && Matches(digest, 16, expectedMd5Abc),
+        "switch", "EVP SHA512 -> MD5 after finish");
+    DYN_EVP_MD_CTX_free(evpCtx, Unset());
+    Check(Reported(), "switch", "EVP free");
+
+    /* HMAC: switch SHA-512 -> MD5 mid-stream, after finish, and with long key. */
+    Check(hmacCtx != NULL, "switch", "HMAC setup");
+    Check(SUCCEEDS(DYN_HMAC_Init_ex(hmacCtx, longKey, (int)sizeof(longKey), sha512, NULL, Unset())) &&
+        SUCCEEDS(DYN_HMAC_Update(hmacCtx, (const unsigned char*)LONG_KEY_MESSAGE, strlen(LONG_KEY_MESSAGE), Unset())) &&
+        SUCCEEDS(DYN_HMAC_Init_ex(hmacCtx, "Jefe", 4, md5, NULL, Unset())) &&
+        SUCCEEDS(DYN_HMAC_Update(hmacCtx, (const unsigned char*)hmacMsg, strlen(hmacMsg), Unset())) &&
+        SUCCEEDS(DYN_HMAC_Final(hmacCtx, digest, &outLen, Unset())) &&
+        outLen == 16 && Matches(digest, 16, expectedHmacMd5Jefe),
+        "switch", "HMAC SHA512 -> MD5 mid-stream");
+    Check(SUCCEEDS(DYN_HMAC_Init_ex(hmacCtx, "Jefe", 4, sha512, NULL, Unset())) &&
+        SUCCEEDS(DYN_HMAC_Update(hmacCtx, (const unsigned char*)hmacMsg, strlen(hmacMsg), Unset())) &&
+        SUCCEEDS(DYN_HMAC_Final(hmacCtx, digest, &outLen, Unset())) &&
+        outLen == 64 && Matches(digest, 64, expectedHmacSha512Jefe) &&
+        SUCCEEDS(DYN_HMAC_Init_ex(hmacCtx, longKey, 80, md5, NULL, Unset())) &&
+        SUCCEEDS(DYN_HMAC_Update(hmacCtx, (const unsigned char*)LONG_KEY_MESSAGE, strlen(LONG_KEY_MESSAGE), Unset())) &&
+        SUCCEEDS(DYN_HMAC_Final(hmacCtx, digest, &outLen, Unset())) &&
+        outLen == 16 && Matches(digest, 16, expectedHmacMd5Long),
+        "switch", "HMAC SHA512 -> MD5 after finish");
+    Check(SUCCEEDS(DYN_HMAC_Init_ex(hmacCtx, NULL, 0, NULL, NULL, Unset())) &&
+        SUCCEEDS(DYN_HMAC_Update(hmacCtx, (const unsigned char*)LONG_KEY_MESSAGE, strlen(LONG_KEY_MESSAGE), Unset())) &&
+        SUCCEEDS(DYN_HMAC_Final(hmacCtx, digest, &outLen, Unset())) &&
+        outLen == 16 && Matches(digest, 16, expectedHmacMd5Long),
+        "switch", "HMAC restart after SHA512 -> MD5 switch");
+    DYN_HMAC_CTX_free(hmacCtx, Unset());
+    Check(Reported(), "switch", "HMAC free");
+}
+
 static void TestHelpers(void)
 {
     static const char* const unknown[] = {"", "MD", "MD55", "SHA", "SHA2566", "SM4"};
@@ -498,6 +568,7 @@ static int RunTests(void)
             TestHmacReuse(hash);
         }
     }
+    TestAlgorithmSwitch();
     TestHelpers();
     printf("%d checks, %d failures\n", g_checks, g_failures);
     return g_failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
