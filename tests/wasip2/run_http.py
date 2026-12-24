@@ -13,6 +13,7 @@ python3 tests/wasip2/run_http.py <install-prefix>/wasm32_wasip2_cjnative/static/
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import os
+import socket
 import subprocess
 import sys
 import tempfile
@@ -23,14 +24,24 @@ import time
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         self.server.paths.append(self.path)
+        if self.path == "/trailers":
+            self.protocol_version = "HTTP/1.1"
+            self.send_response(200)
+            self.send_header("Transfer-Encoding", "chunked")
+            self.send_header("Trailer", "X-End")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.wfile.write(b"2\r\nok\r\n0\r\nX-End: yes\r\n\r\n")
+            return
         if self.path == "/slow":
             time.sleep(1)
-        if self.path == "/slow-body":
+        if self.path in ("/slow-body", "/truncated"):
             self.send_response(200)
             self.send_header("Content-Length", "2")
             self.end_headers()
             self.wfile.write(b"a")
-            time.sleep(1)
+            if self.path == "/slow-body":
+                time.sleep(1)
             return
         body = b"missing" if self.path == "/missing" else b""
         self.send_response(404 if body else 204)
@@ -41,6 +52,17 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         self.server.paths.append(self.path)
+        if self.path == "/reject":
+            # Send a final response without consuming any of the upload.
+            self.send_response(413)
+            self.send_header("Content-Length", "9")
+            self.end_headers()
+            self.wfile.write(b"too large")
+            # Keep the read side open past the write deadline. Closing with
+            # unread data can reset TCP before the client sees the response.
+            self.connection.shutdown(socket.SHUT_WR)
+            time.sleep(2)
+            return
         self.server.order = self.headers.get_all("X-Order")
         if self.headers.get("Transfer-Encoding", "").lower() == "chunked":
             body = bytearray()
@@ -88,7 +110,8 @@ def main(lib):
             result.check_returncode()
             if "PASS wasi:http Client.send" not in result.stdout:
                 raise AssertionError("Guest did not finish")
-            if server.paths != ["/empty?q=a%2Fb", "/echo", "/slow", "/slow-body", "/missing"]:
+            if server.paths != ["/empty?q=a%2Fb", "/echo", "/reject", "/truncated", "/trailers",
+                                "/slow", "/slow-body", "/missing"]:
                 raise AssertionError(server.paths)
             if server.order != ["one", "two"]:
                 raise AssertionError(server.order)

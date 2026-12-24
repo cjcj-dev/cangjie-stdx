@@ -5,6 +5,7 @@
 // See https://cangjie-lang.cn/pages/LICENSE for license information.
 
 import std.io.*
+import stdx.encoding.url.UrlSyntaxException
 import stdx.net.http.*
 
 var failed = false
@@ -46,6 +47,22 @@ main(args: Array<String>) {
     check(rejected(client, HttpRequestBuilder().url(base).trace().body("x").build()), "TRACE")
     check(rejected(client, HttpRequestBuilder().url(base).header("Upgrade", "test").build()), "Upgrade")
     check(rejected(client, HttpRequestBuilder().url("ftp://localhost/").build()), "scheme")
+    // Keep this test local even if a regression lets credentials through.
+    let credentials = HttpRequestBuilder().url("http://:password@example.com/").readTimeout(Duration.Zero).build()
+    try {
+        check(rejected(client, credentials), "password without username")
+    } catch (_: HttpTimeoutException) {
+        check(false, "password without username")
+    }
+    for (escape in ["%zz", "%00"]) {
+        var invalid = false
+        try {
+            client.get(base + "/invalid?q=" + escape)
+        } catch (_: UrlSyntaxException) {
+            invalid = true
+        }
+        check(invalid, "invalid query ${escape}")
+    }
 
     check(rejected(client, HttpRequestBuilder().url(base).post().header("Content-Length", "9").body("bad").build()),
         "Content-Length")
@@ -60,6 +77,24 @@ main(args: Array<String>) {
     check(echo.status == 201, "POST 201")
     check(echo.headers.get("Set-Cookie").toArray() == ["a=1", "b=2"], "duplicate response headers")
     check(echo.bodySize == Some(payload.size) && readAll(echo) == payload, "binary echo")
+
+    try {
+        let early = client.send(HttpRequestBuilder().post().url(base + "/reject")
+            .writeTimeout(Duration.second).body(Array<Byte>(8 * 1024 * 1024, repeat: 1)).build())
+        check(early.status == 413 && String.fromUtf8(readAll(early)) == "too large", "early POST 413")
+    } catch (e: Exception) {
+        println(e.message)
+        check(false, "early POST 413")
+    }
+    var truncated = false
+    try {
+        client.get(base + "/truncated")
+    } catch (_: ConnectionException) {
+        truncated = true
+    }
+    check(truncated, "truncated response")
+    let chunked = client.get(base + "/trailers")
+    check(chunked.status == 200 && String.fromUtf8(readAll(chunked)) == "ok", "chunked response with trailers")
 
     for (path in ["/slow", "/slow-body"]) {
         var timedOut = false

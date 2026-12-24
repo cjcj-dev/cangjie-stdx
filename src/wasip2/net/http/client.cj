@@ -48,7 +48,7 @@ public class Client {
         if ((url.scheme != "http" && url.scheme != "https") || url.hostName.isEmpty()) {
             throw HttpException("Expected an absolute HTTP or HTTPS URL.")
         }
-        if (!url.rawUserInfo.username().isEmpty()) {
+        if (!url.userInfo.username().isEmpty() || url.userInfo.password().isSome()) {
             throw HttpException("WASI HTTP requires credentials in an Authorization header.")
         }
         if (req.method == "TRACE") {
@@ -57,6 +57,8 @@ public class Client {
         if (!req.trailers.isEmpty()) {
             throw HttpException("Request trailers are unsupported on WASI.")
         }
+        // Trigger lazy escape validation, but preserve the original query on the wire.
+        _ = url.query
         let path = url.rawPath.ifEmpty("/") + (url.rawQuery.map {q => "?" + q} ?? "")
         let readNs = timeoutNs(req.readTimeout ?? readTimeout)
         let writeNs = timeoutNs(req.writeTimeout ?? writeTimeout)

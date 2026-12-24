@@ -24,7 +24,7 @@ typedef struct {
     cjcj_network_list_u8_t body;
 } Response;
 
-enum { OK = 0, TIMEOUT = -1, INVALID = -2, IO_ERROR = -3, TOO_LARGE = -4 };
+enum { OK = 0, RESPONSE_READY = 1, TIMEOUT = -1, INVALID = -2, IO_ERROR = -3, TOO_LARGE = -4 };
 enum { MAX_BODY = 64 * 1024 * 1024, CHUNK = 16384 };
 
 void CJ_WasiHttpFree(Response *response)
@@ -68,19 +68,27 @@ static uint64_t Deadline(uint64_t timeout)
     return timeout > UINT64_MAX - now ? UINT64_MAX : now + timeout;
 }
 
-// Consume the subscription, including on timeout. Never retain a pollable
-// across a drop of its parent stream or future.
-static int Wait(wasi_io_poll_own_pollable_t ready, uint64_t deadline)
+// Consume ready on every path. During upload, also watch the borrowed
+// response subscription so a final response can interrupt a blocked write.
+static int Wait(wasi_io_poll_own_pollable_t ready, uint64_t deadline,
+    const wasi_io_poll_borrow_pollable_t *response)
 {
     wasi_io_poll_own_pollable_t timer = wasi_clocks_monotonic_clock_subscribe_instant(deadline);
-    wasi_io_poll_borrow_pollable_t items[] = {
+    wasi_io_poll_borrow_pollable_t items[3] = {
         wasi_io_poll_borrow_pollable(ready), wasi_io_poll_borrow_pollable(timer)
     };
     wasi_io_poll_list_borrow_pollable_t list = {items, 2};
+    if (response) {
+        items[list.len++] = *response;
+    }
     cjcj_network_list_u32_t events;
     wasi_io_poll_poll(&list, &events);
     int result = TIMEOUT;
     for (size_t i = 0; i < events.len; i++) {
+        if (events.ptr[i] == 2) {
+            result = RESPONSE_READY;
+            break;
+        }
         if (events.ptr[i] == 0) {
             result = OK;
         }
@@ -92,7 +100,7 @@ static int Wait(wasi_io_poll_own_pollable_t ready, uint64_t deadline)
 }
 
 static int WriteStream(wasi_io_streams_borrow_output_stream_t stream, cjcj_network_list_u8_t bytes,
-    uint64_t deadline)
+    uint64_t deadline, wasi_io_poll_borrow_pollable_t response)
 {
     while (bytes.len != 0) {
         if (wasi_clocks_monotonic_clock_now() >= deadline) {
@@ -104,8 +112,9 @@ static int WriteStream(wasi_io_streams_borrow_output_stream_t stream, cjcj_netwo
             return StreamError(error);
         }
         if (!available) {
-            if (Wait(wasi_io_streams_method_output_stream_subscribe(stream), deadline) != OK) {
-                return TIMEOUT;
+            int result = Wait(wasi_io_streams_method_output_stream_subscribe(stream), deadline, &response);
+            if (result != OK) {
+                return result;
             }
             continue;
         }
@@ -119,14 +128,15 @@ static int WriteStream(wasi_io_streams_borrow_output_stream_t stream, cjcj_netwo
     return OK;
 }
 
-static int WriteBody(wasi_http_types_own_outgoing_body_t body, cjcj_network_list_u8_t bytes, uint64_t deadline)
+static int WriteBody(wasi_http_types_own_outgoing_body_t body, cjcj_network_list_u8_t bytes, uint64_t deadline,
+    wasi_io_poll_borrow_pollable_t response)
 {
     wasi_io_streams_own_output_stream_t stream;
     if (!wasi_http_types_method_outgoing_body_write(wasi_http_types_borrow_outgoing_body(body), &stream)) {
         wasi_http_types_outgoing_body_drop_own(body);
         return IO_ERROR;
     }
-    int result = WriteStream(wasi_io_streams_borrow_output_stream(stream), bytes, deadline);
+    int result = WriteStream(wasi_io_streams_borrow_output_stream(stream), bytes, deadline, response);
     wasi_io_streams_output_stream_drop_own(stream);
     if (result != OK) {
         wasi_http_types_outgoing_body_drop_own(body);
@@ -150,7 +160,7 @@ static int ReadStream(wasi_io_streams_borrow_input_stream_t stream, cjcj_network
         if (!chunk.len) {
             cjcj_network_list_u8_free(&chunk);
             if (wasi_clocks_monotonic_clock_now() >= deadline ||
-                Wait(wasi_io_streams_method_input_stream_subscribe(stream), deadline) != OK) {
+                Wait(wasi_io_streams_method_input_stream_subscribe(stream), deadline, NULL) != OK) {
                 return TIMEOUT;
             }
             continue;
@@ -175,6 +185,25 @@ static int ReadStream(wasi_io_streams_borrow_input_stream_t stream, cjcj_network
     }
 }
 
+// A closed input stream can still have a pending HTTP body error.
+static int ReadTrailers(wasi_http_types_borrow_future_trailers_t future, uint64_t timeout)
+{
+    if (Wait(wasi_http_types_method_future_trailers_subscribe(future), Deadline(timeout), NULL) != OK) {
+        return TIMEOUT;
+    }
+    wasi_http_types_result_result_option_own_trailers_error_code_void_t result;
+    if (!wasi_http_types_method_future_trailers_get(future, &result) || result.is_err) {
+        return IO_ERROR;
+    }
+    if (result.val.ok.is_err) {
+        return HttpError(&result.val.ok.val.err);
+    }
+    if (result.val.ok.val.ok.is_some) {
+        wasi_http_types_fields_drop_own(result.val.ok.val.ok.val);
+    }
+    return OK;
+}
+
 static int ReadResponse(wasi_http_types_borrow_incoming_response_t incoming, Response *response, uint64_t timeout)
 {
     wasi_http_types_own_headers_t headers = wasi_http_types_method_incoming_response_headers(incoming);
@@ -191,15 +220,18 @@ static int ReadResponse(wasi_http_types_borrow_incoming_response_t incoming, Res
         result = ReadStream(wasi_io_streams_borrow_input_stream(stream), &response->body, timeout);
         wasi_io_streams_input_stream_drop_own(stream);
     }
-    wasi_http_types_incoming_body_drop_own(body);
+    if (result != OK) {
+        wasi_http_types_incoming_body_drop_own(body);
+        return result;
+    }
+    wasi_http_types_own_future_trailers_t trailers = wasi_http_types_static_incoming_body_finish(body);
+    result = ReadTrailers(wasi_http_types_borrow_future_trailers(trailers), timeout);
+    wasi_http_types_future_trailers_drop_own(trailers);
     return result == OK ? wasi_http_types_method_incoming_response_status(incoming) : result;
 }
 
 static int Receive(wasi_http_types_borrow_future_incoming_response_t future, Response *response, uint64_t timeout)
 {
-    if (Wait(wasi_http_types_method_future_incoming_response_subscribe(future), Deadline(timeout)) != OK) {
-        return TIMEOUT;
-    }
     wasi_http_types_result_result_own_incoming_response_error_code_void_t result;
     if (!wasi_http_types_method_future_incoming_response_get(future, &result) || result.is_err) {
         return IO_ERROR;
@@ -274,9 +306,21 @@ int32_t CJ_WasiHttpSend(Request *input, int32_t https, uint64_t readNs, uint64_t
         }
         return HttpError(&error);
     }
-    int result = hasBody ? WriteBody(body, input->body, deadline) : OK;
+    wasi_http_types_borrow_future_incoming_response_t incoming = wasi_http_types_borrow_future_incoming_response(future);
+    wasi_io_poll_own_pollable_t ready = wasi_http_types_method_future_incoming_response_subscribe(incoming);
+    int result = hasBody ? WriteBody(body, input->body, deadline, wasi_io_poll_borrow_pollable(ready)) : OK;
     if (result == OK) {
-        result = Receive(wasi_http_types_borrow_future_incoming_response(future), response, readNs);
+        result = Wait(ready, Deadline(readNs), NULL);
+    } else {
+        // A server may close the upload as it sends a final response (e.g. 413).
+        // Preserve the write error if there is no response ready to retrieve.
+        if (result == RESPONSE_READY || wasi_io_poll_method_pollable_ready(wasi_io_poll_borrow_pollable(ready))) {
+            result = OK;
+        }
+        wasi_io_poll_pollable_drop_own(ready);
+    }
+    if (result == OK) {
+        result = Receive(incoming, response, readNs);
     }
     wasi_http_types_future_incoming_response_drop_own(future);
     return result;
