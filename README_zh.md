@@ -148,6 +148,8 @@ git clone https://gitcode.com/Cangjie/cangjie_stdx.git
 
 #### 构建命令
 
+使用 cjpm 构建 stdx 时，只有 `stdx.encoding.json` 包使用了 local mode 语法并开启该模式。由于编译器不允许同时开启 local mode 和 mock，即使执行 `cjpm build --mock` 或 `cjpm test`，cjpm 也会使用 `--mock=off` 编译该包。因此，其他包中的类仍可被 mock，`stdx.encoding.json` 中的类无法被 mock。
+
 ##### 方式一
 
 进入工程目录，运行下面构建命令:

@@ -43,8 +43,11 @@
 [package.package-configuration."stdx.crypto.crypto"]
   compile-option = "-lcangjie-dynamicLoader-opensslFFI"
 
+# Only stdx.encoding.json contains local-mode syntax, so local mode is enabled for this
+# package alone. cjc rejects local mode together with mock (see cangjie_docs PR 707),
+# hence mock is always off here; `cjpm build --mock` keeps mock support in every other package.
 [package.package-configuration."stdx.encoding.json"]
-  compile-option = "-lstdx.encoding.jsonFFI"
+  compile-option = "--experimental --enable-local-mode --mock=off -lstdx.encoding.jsonFFI"
 
 [package.package-configuration."stdx.encoding.json.stream"]
   compile-option = "-lstdx.encoding.json.streamFFI"

@@ -151,6 +151,8 @@ git clone https://gitcode.com/Cangjie/cangjie_stdx.git
 
 #### Build Command
 
+When building stdx with cjpm, only `stdx.encoding.json` enables local mode because it uses local-mode syntax. Since the compiler rejects local mode with mock enabled, cjpm compiles this package with `--mock=off` even during `cjpm build --mock` or `cjpm test`. You can mock classes in other packages, but not in `stdx.encoding.json`.
+
 ##### Method 1
 
 Enter the project directory, and run the following commands:
