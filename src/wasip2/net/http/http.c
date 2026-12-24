@@ -309,17 +309,18 @@ int32_t CJ_WasiHttpSend(Request *input, int32_t https, uint64_t readNs, uint64_t
     wasi_http_types_borrow_future_incoming_response_t incoming = wasi_http_types_borrow_future_incoming_response(future);
     wasi_io_poll_own_pollable_t ready = wasi_http_types_method_future_incoming_response_subscribe(incoming);
     int result = hasBody ? WriteBody(body, input->body, deadline, wasi_io_poll_borrow_pollable(ready)) : OK;
-    if (result == OK) {
-        result = Wait(ready, Deadline(readNs), NULL);
-    } else {
-        // A server may close the upload as it sends a final response (e.g. 413).
-        // Preserve the write error if there is no response ready to retrieve.
-        if (result == RESPONSE_READY || wasi_io_poll_method_pollable_ready(wasi_io_poll_borrow_pollable(ready))) {
-            result = OK;
-        }
+    if (result == RESPONSE_READY || result == TIMEOUT || result == TOO_LARGE) {
         wasi_io_poll_pollable_drop_own(ready);
+    } else {
+        // A server can close the upload before its final response (e.g. 413)
+        // becomes ready. On write failure, stay within the upload deadline.
+        uint64_t readDeadline = Deadline(readNs);
+        if (result != OK && deadline < readDeadline) {
+            readDeadline = deadline;
+        }
+        result = Wait(ready, readDeadline, NULL);
     }
-    if (result == OK) {
+    if (result == OK || result == RESPONSE_READY) {
         result = Receive(incoming, response, readNs);
     }
     wasi_http_types_future_incoming_response_drop_own(future);

@@ -5,7 +5,7 @@
 #
 # See https://cangjie-lang.cn/pages/LICENSE for license information.
 
-"""Run with a P2 SDK, wasm-tools and Wasmtime 39 on PATH.
+"""Run with a P2 SDK, a native C compiler, wasm-tools and Wasmtime 39 on PATH.
 
 python3 tests/wasip2/run_http.py <install-prefix>/wasm32_wasip2_cjnative/static/stdx
 """
@@ -13,6 +13,7 @@ python3 tests/wasip2/run_http.py <install-prefix>/wasm32_wasip2_cjnative/static/
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import os
+import shutil
 import socket
 import subprocess
 import sys
@@ -83,10 +84,23 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
 
+def check_early_response(tmp, sysroot):
+    if not sysroot:
+        sdk = os.environ.get("CANGJIE_HOME") or Path(shutil.which("cjc")).resolve().parents[1]
+        sysroot = Path(sdk) / "third_party/wasi-sysroot"
+    # Use the host libc headers and only fall back to WASI for the generated bindings.
+    include = Path(sysroot) / "include/wasm32-wasip2"
+    probe = Path(tmp) / "early-response"
+    subprocess.run(["cc", "-std=c11", "-idirafter", include,
+                    Path(__file__).with_name("early-response.c"), "-o", probe], check=True)
+    subprocess.run([probe], check=True, timeout=5)
+
+
 def main(lib):
     with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
         component = Path(tmp) / "http.wasm"
         sysroot = os.environ.get("CJCJ_WASI_SYSROOT")
+        check_early_response(tmp, sysroot)
         flags = [f"--sysroot={sysroot}"] if sysroot else []
         subprocess.run(["cjc", "--target=wasm32-wasip2", *flags, "--import-path", lib, "-L", lib,
                         "-lstdx.net.http", "-lstdx.encoding.url", Path(__file__).with_name("http.cj"),

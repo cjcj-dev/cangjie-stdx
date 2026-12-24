@@ -2,7 +2,7 @@
 
 Use a P2-capable Cangjie SDK with the target runtime and standard library,
 LLVM, and a WASI sysroot containing the generated `cjcj_network.h`,
-`libcjcj-network.a` and command adapter. Put the SDK tools, `wasm-tools`
+`libcjcj-network.a` and command adapter. Put the SDK tools, native `cc`, `wasm-tools`
 and Wasmtime 39 on PATH. Run from the stdx repository root.
 
 ```sh
@@ -16,9 +16,11 @@ python3 build.py install --prefix "$PWD/target"
 python3 tests/wasip2/run_http.py "$PWD/target/wasm32_wasip2_cjnative/static/stdx"
 ```
 
-The test compiles a Cangjie component against the installed archives, checks
-its outgoing-handler import, verifies that a host with HTTP disabled rejects it,
-then enables HTTP and network access for a loopback test. Only run it with a
+The runner uses a native mock to check a delayed 413 after the upload stream
+closes, including both timeout limits. It then compiles a Cangjie component
+against the installed archives, checks its outgoing-handler import, and verifies
+that a host with HTTP disabled rejects it. Finally, it enables HTTP and network
+access for a loopback test. Only run it with a
 trusted SDK and component. The test passes `CJCJ_WASI_SYSROOT` to cjc
 when set. Otherwise the compiler uses the SDK sysroot.
 
