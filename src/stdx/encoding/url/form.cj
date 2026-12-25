@@ -22,23 +22,17 @@ const MAX_URL_FORM_ITEMS: Int64 = 4096
  */
 public class Form {
     private var data: HashMap<String, ArrayList<String>>
-
-    private func itemCount(): Int64 {
-        var count = 0
-        for ((_, values) in data) {
-            count += values.size
-        }
-        return count
-    }
+    private var count: Int64 = 0
 
     private func ensureCanAddItem(addition: Int64): Unit {
-        if (itemCount() + addition > MAX_URL_FORM_ITEMS) {
-            throw IllegalStateException("Form item count '${itemCount() + addition}' exceeds maximum '${MAX_URL_FORM_ITEMS}'.")
+        if (count + addition > MAX_URL_FORM_ITEMS) {
+            throw IllegalStateException("Form item count '${count + addition}' exceeds maximum '${MAX_URL_FORM_ITEMS}'.")
         }
     }
 
     public init() {
         this.data = HashMap<String, ArrayList<String>>()
+        this.count = 0
     }
 
     /**
@@ -52,21 +46,37 @@ public class Form {
      */
     public init(queryComponent: String) {
         this()
-        let arr = queryComponent.split("&", removeEmpty: true)
-        for (query in arr) {
-            let kv = query.split("=", 2)
-            let key = decode(kv[0], isQuery: true)
-            let value = if (kv.size == 1) {
-                String.empty
-            } else {
-                decode(kv[1], isQuery: true)
+        let raw = unsafe { queryComponent.rawData() }
+        let n = raw.size
+        var pos = 0
+        while (pos < n) {
+            var segEnd = pos
+            var eqPos = -1
+            while (segEnd < n && raw[segEnd] != b'&') {
+                if (eqPos < 0 && raw[segEnd] == b'=') {
+                    eqPos = segEnd
+                }
+                segEnd++
             }
-            ensureCanAddItem(1)
-            if (data.contains(key)) {
-                data[key].add(value)
-            } else {
-                data.add(key, ArrayList([value]))
+            if (segEnd > pos) {
+                let key = if (eqPos < 0) {
+                    decode(queryComponent[pos..segEnd], isQuery: true)
+                } else {
+                    decode(queryComponent[pos..eqPos], isQuery: true)
+                }
+                let value = if (eqPos < 0) {
+                    String.empty
+                } else {
+                    decode(queryComponent[eqPos + 1..segEnd], isQuery: true)
+                }
+                ensureCanAddItem(1)
+                match (data.get(key)) {
+                    case Some(values) => values.add(value)
+                    case None => data.add(key, ArrayList([value]))
+                }
+                count++
             }
+            pos = segEnd + 1
         }
     }
 
@@ -75,8 +85,9 @@ public class Form {
      *
      * @since 0.18.6
      */
-    private init(data: HashMap<String, ArrayList<String>>) {
+    private init(data: HashMap<String, ArrayList<String>>, count: Int64) {
         this.data = data
+        this.count = count
     }
 
     /**
@@ -86,6 +97,7 @@ public class Form {
      *
      * @since 0.30.3
      */
+    @Frozen
     public func isEmpty(): Bool {
         return this.data.isEmpty()
     }
@@ -99,6 +111,7 @@ public class Form {
      *
      * @since 0.18.6
      */
+    @Frozen
     public func get(key: String): Option<String> {
         match (data.get(key)) {
             case Some(buffer) => buffer.get(0)
@@ -132,10 +145,15 @@ public class Form {
      * @since 0.18.6
      */
     public func set(key: String, value: String): Unit {
-        if (!data.contains(key)) {
-            ensureCanAddItem(1)
+        match (data.get(key)) {
+            case Some(old) =>
+                data.add(key, ArrayList([value]))
+                count = count - old.size + 1
+            case None =>
+                ensureCanAddItem(1)
+                data.add(key, ArrayList([value]))
+                count++
         }
-        data.add(key, ArrayList([value]))
     }
 
     /**
@@ -149,11 +167,11 @@ public class Form {
      */
     public func add(key: String, value: String): Unit {
         ensureCanAddItem(1)
-        if (data.contains(key)) {
-            data[key].add(value)
-        } else {
-            data.add(key, ArrayList([value]))
+        match (data.get(key)) {
+            case Some(values) => values.add(value)
+            case None => data.add(key, ArrayList([value]))
         }
+        count++
     }
 
     /**
@@ -164,7 +182,9 @@ public class Form {
      * @since 0.18.6
      */
     public func remove(key: String): Unit {
-        data.remove(key)
+        if (let Some(old) <- data.remove(key)) {
+            count -= old.size
+        }
     }
 
     /**
@@ -174,12 +194,11 @@ public class Form {
      * @since 0.18.6
      */
     public func clone(): Form {
-        var cloneData = HashMap<String, ArrayList<String>>()
-        for (i in data.keys()) {
-            var buffer = data[i]
-            cloneData.add(i, ArrayList(buffer))
+        let cloneData = HashMap<String, ArrayList<String>>(data.size)
+        for ((k, buffer) in data) {
+            cloneData.add(k, ArrayList(buffer))
         }
-        return Form(cloneData)
+        return Form(cloneData, count)
     }
     /**
      * Converting a Form to an Encoded String
@@ -188,18 +207,22 @@ public class Form {
      * @since 0.18.6
      */
     public func toEncodeString(): String {
-        if (!this.data.isEmpty()) {
-            var strEnCode = StringBuilder()
-            for ((k, v) in this.data) {
-                for (vv in v) {
-                    strEnCode.append(encode(k, UNRESERVED, isQuery: true))
-                    strEnCode.append(r'=')
-                    strEnCode.append(encode(vv, UNRESERVED, isQuery: true))
+        if (this.data.isEmpty()) {
+            return ""
+        }
+        let strEnCode = StringBuilder(count * 16)
+        var first = true
+        for ((k, v) in this.data) {
+            for (vv in v) {
+                if (!first) {
                     strEnCode.append(r'&')
                 }
+                first = false
+                encode(k, UNRESERVED, strEnCode, isQuery: true)
+                strEnCode.append(r'=')
+                encode(vv, UNRESERVED, strEnCode, isQuery: true)
             }
-            return strEnCode.toString()[..strEnCode.size - 1]
         }
-        return ""
+        return strEnCode.toString()
     }
 }

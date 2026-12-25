@@ -16,40 +16,83 @@
 package stdx.encoding.hex
 
 let HEX_ENCODE_CHARS_LOW = "0123456789abcdef".toArray()
+const HEX_WHITESPACE: UInt8 = 0xFEu8
+const HEX_INVALID: UInt8 = 0xFFu8
 
-/*
- * Converting a hexadecimal array to a set of UInt8 (HexToString decoding).
- *
- * @param data of Array<Rune>.
- * @return Parameters of Option<Array<UInt8>>.
- *
- * @since 0.17.4
- */
-func decode(data: Array<UInt8>): Option<Array<UInt8>> {
-    var arrLength: Int64 = data.size
-    var index: Int64 = 0
-    var temp: Array<UInt8> = Array<UInt8>(arrLength / 2, repeat: 0)
-    var i: Int64 = 0
-    while (i < arrLength) {
-        var highFour: UInt8 = unhex(data[i])
-        i++
-        var lowFour: UInt8 = unhex(data[i])
-        i++
-        var str: UInt8 = UInt8((highFour << 4) | lowFour)
-        temp[index] = str
-        index++
+func buildHexDecodeTable(): Array<UInt8> {
+    let table = Array<UInt8>(256, repeat: HEX_INVALID)
+    for (b in Int64(b'0')..=Int64(b'9')) {
+        table[b] = UInt8(b - Int64(b'0'))
     }
-    return Option<Array<UInt8>>.Some(temp)
+    for (b in Int64(b'a')..=Int64(b'f')) {
+        table[b] = UInt8(b - Int64(b'a') + 10)
+    }
+    for (b in Int64(b'A')..=Int64(b'F')) {
+        table[b] = UInt8(b - Int64(b'A') + 10)
+    }
+    table[Int64(b' ')] = HEX_WHITESPACE
+    table[Int64(b'\t')] = HEX_WHITESPACE
+    table[Int64(b'\r')] = HEX_WHITESPACE
+    table[Int64(b'\n')] = HEX_WHITESPACE
+    return table
 }
 
-@OverflowWrapping
-func unhex(c: UInt8): UInt8 {
-    match {
-        case b'0' <= c && c <= b'9' => UInt8(UInt32(c) - UInt32(r'0'))
-        case b'a' <= c && c <= b'f' => UInt8(UInt32(c) - UInt32(r'a') + UInt32(10))
-        case b'A' <= c && c <= b'F' => UInt8(UInt32(c) - UInt32(r'A') + UInt32(10))
-        case _ => UInt8(0)
+let HEX_DECODE_TABLE = buildHexDecodeTable()
+
+/*
+ * Decode hexadecimal UTF-8 bytes directly into a single output buffer without an intermediate
+ * stripped copy, tolerating ASCII whitespace (' ', '\t', '\r', '\n') anywhere in the input.
+ */
+func decodeHexBytes(data: Array<UInt8>): Option<Array<UInt8>> {
+    let n = data.size
+    if (n == 0) {
+        return Option<Array<UInt8>>.Some(Array<UInt8>())
     }
+    if (n < 2) {
+        return Option<Array<UInt8>>.None
+    }
+    let out = Array<UInt8>(n >> 1, repeat: 0)
+    var i: Int64 = 0
+    var outIdx: Int64 = 0
+    while (i + 1 < n) {
+        let d0 = HEX_DECODE_TABLE[Int64(data[i])]
+        let d1 = HEX_DECODE_TABLE[Int64(data[i + 1])]
+        if (((d0 | d1) & 0xF0u8) != 0) {
+            break
+        }
+        out[outIdx] = (d0 << 4) | d1
+        outIdx++
+        i += 2
+    }
+    if (i == n) {
+        return Option<Array<UInt8>>.Some(out)
+    }
+
+    var haveHigh = false
+    var high: UInt8 = 0
+    while (i < n) {
+        let d = HEX_DECODE_TABLE[Int64(data[i])]
+        i++
+        if (d < 16u8) {
+            if (!haveHigh) {
+                high = d
+                haveHigh = true
+            } else {
+                out[outIdx] = (high << 4) | d
+                outIdx++
+                haveHigh = false
+            }
+        } else if (d != HEX_WHITESPACE) {
+            return Option<Array<UInt8>>.None
+        }
+    }
+    if (haveHigh || outIdx == 0) {
+        return Option<Array<UInt8>>.None
+    }
+    if (outIdx == out.size) {
+        return Option<Array<UInt8>>.Some(out)
+    }
+    return Option<Array<UInt8>>.Some(out[0..outIdx])
 }
 
 /*
@@ -66,41 +109,19 @@ func unhex(c: UInt8): UInt8 {
  * @since 0.17.4
  */
 func encode(data: Array<UInt8>): String {
-    var chrLen: Int64 = data.size
+    let chrLen: Int64 = data.size
     if (chrLen <= 0) {
         return ""
     }
-    var chs: Array<UInt8> = Array<UInt8>(chrLen * 2, repeat: 0)
+    let chs: Array<UInt8> = Array<UInt8>(chrLen * 2, repeat: 0)
     var index: Int64 = 0
     for (i in 0..chrLen) {
-        chs[index] = HEX_ENCODE_CHARS_LOW[Int64(((data[i] & 0xf0) >> 4))]
-        index++
-        chs[index] = HEX_ENCODE_CHARS_LOW[Int64((data[i] & 0x0f))]
-        index++
+        let b = data[i]
+        chs[index] = HEX_ENCODE_CHARS_LOW[Int64(b >> 4)]
+        chs[index + 1] = HEX_ENCODE_CHARS_LOW[Int64(b & 0x0fu8)]
+        index += 2
     }
-    return unsafe { String.fromUtf8Unchecked(chs) }
-}
-
-func processDataBeforeDecode(data: Array<UInt8>): Array<UInt8> {
-    var temp: Array<UInt8> = Array<UInt8>(data.size, repeat: 0)
-    var index: Int64 = 0
-    for (i in 0..data.size) {
-        let ch = data[i]
-        if (ch.isAsciiHex()) {
-            temp[index] = ch
-            index++
-        } else if (ch == b'\0') {
-            return Array<UInt8>()
-        } else if (ch == b'\r' || ch == b'\n' || ch == b' ' || ch == b'\t') {
-            continue
-        } else {
-            return Array<UInt8>()
-        }
-    }
-    if (index <= 0 || index % 2 != 0) {
-        return Array<UInt8>()
-    }
-    return temp[0..index]
+    return unsafe { String.withRawData(chs) }
 }
 
 /**
@@ -111,16 +132,9 @@ func processDataBeforeDecode(data: Array<UInt8>): Array<UInt8> {
  *
  * @since 0.17.4
  */
+@Frozen
 public func fromHexString(data: String): Option<Array<Byte>> {
-    var strChArr: Array<UInt8> = unsafe { data.rawData() }
-    if (strChArr.size == 0) {
-        return Option<Array<UInt8>>.Some(Array<UInt8>())
-    }
-    var temp: Array<UInt8> = processDataBeforeDecode(strChArr)
-    if (temp.size == 0) {
-        return Option<Array<UInt8>>.None
-    }
-    return decode(temp)
+    return decodeHexBytes(unsafe { data.rawData() })
 }
 
 /**
@@ -131,6 +145,7 @@ public func fromHexString(data: String): Option<Array<Byte>> {
  *
  * @since 0.17.4
  */
+@Frozen
 public func toHexString(data: Array<Byte>): String {
     return encode(data)
 }

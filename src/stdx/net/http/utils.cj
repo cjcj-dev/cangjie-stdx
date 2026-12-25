@@ -385,7 +385,7 @@ func parseAndCheckRequestLine(line: Str): (String, String, String) {
     // parse and check method
     let method = line.splitFirst(WS) ?? throw HttpStatusException(HttpStatusCode.STATUS_BAD_REQUEST, // cjlint-ignore !G.EXP.03
         "Invalid request method, request line: '${line}'.")
-    if (method.isEmpty() || !method.byteMatches(isTokenByte)) { // cjlint-ignore !G.EXP.03
+    if (method.isEmpty() || !method.isValidToken()) { // cjlint-ignore !G.EXP.03
         throw HttpStatusException(HttpStatusCode.STATUS_METHOD_NOT_ALLOWED, "Invalid request method: '${method}'.")
     }
     if (method.size > MAX_METHOD_SIZE) {
@@ -416,7 +416,7 @@ func parseAndCheckRequestLine(line: Str): (String, String, String) {
 func parseAndCheckHeaderLine(line: Str, isReq: Bool): (String, String) {
     // parse and check name
     let name = line.splitFirst(SYMBOL_COLON) ?? throw chooseException("Invalid header field line: '${line}'.", isReq) // cjlint-ignore !G.EXP.03
-    if (!name.byteMatches(isTokenByte)) {
+    if (!name.isValidToken()) {
         throw chooseException("Invalid header field line: '${line}'.", isReq)
     }
     if (name.size == line.size) {
@@ -424,7 +424,7 @@ func parseAndCheckHeaderLine(line: Str, isReq: Bool): (String, String) {
     }
     // parse and check value
     let value = line.slice(name.size + 1).trim()
-    if (!value.byteMatches(checkValueBytes)) {
+    if (!value.isValidHeaderValue()) {
         throw chooseException("Invalid header field line: '${line}'.", isReq)
     }
     return (getString(name), value.toString())

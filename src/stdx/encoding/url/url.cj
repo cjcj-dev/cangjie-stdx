@@ -41,12 +41,14 @@ public class URL <: ToString {
     private var _rawUrl = String.empty
     private var _portEnd: ?Int64 = None
 
+    @Frozen
     public prop scheme: String {
         get() {
             _scheme
         }
     }
 
+    @Frozen
     public prop opaque: String {
         get() {
             _opaque
@@ -65,6 +67,7 @@ public class URL <: ToString {
         }
     }
 
+    @Frozen
     public prop hostName: String {
         get() {
             _host.hostname
@@ -89,18 +92,21 @@ public class URL <: ToString {
         }
     }
 
+    @Frozen
     public prop port: String {
         get() {
             _port
         }
     }
 
+    @Frozen
     public prop path: String {
         get() {
             _path
         }
     }
 
+    @Frozen
     public prop rawPath: String {
         get() {
             _rawPath
@@ -642,12 +648,12 @@ public class URL <: ToString {
                     if (i + 2 >= raw.size) {
                         throw UrlSyntaxException(raw, "Invalid URL escape.")
                     }
-                    let b1 = raw[i + 1]
-                    let b2 = raw[i + 2]
-                    if (!b1.isAsciiHex() || !b2.isAsciiHex()) {
+                    let h1 = URL_HEX_DECODE_TABLE[Int64(raw[i + 1])]
+                    let h2 = URL_HEX_DECODE_TABLE[Int64(raw[i + 2])]
+                    if (((h1 | h2) & 0xF0u8) != 0) {
                         throw UrlSyntaxException(raw, "Invalid URL escape.")
                     }
-                    let decodedByte = hexToDec(b1) << 4 | hexToDec(b2)
+                    let decodedByte = (h1 << 4) | h2
                     // Reject null bytes (%00) to prevent null byte injection attacks
                     // In C-style strings, null bytes can truncate strings, causing
                     // parsed values to differ from actual network requests.
@@ -847,8 +853,9 @@ public class URL <: ToString {
      *
      * @since 0.19.3
      */
+    @Frozen
     public func isAbsoluteURL(): Bool {
-        return !scheme.isEmpty()
+        return !_scheme.isEmpty()
     }
 
     /**
@@ -1070,23 +1077,39 @@ public class URL <: ToString {
     }
 
     private static func encodeByTuple(str: String, maskTuple: (Int64, Int64)): String {
-        let buf = Array<Byte>(str.size * 3, repeat: b'%')
-        var index = 0
-        var byte: Byte
-        for (i in 0..str.size) {
-            byte = str[i]
+        if (str.size <= 0) {
+            return String.empty
+        }
+        let raw = unsafe { str.rawData() }
+        var firstEsc = -1
+        for (i in 0..raw.size) {
+            let byte = raw[i]
             if (byte > 128 || !isByteInSet(byte, maskTuple)) {
+                firstEsc = i
+                break
+            }
+        }
+        if (firstEsc < 0) {
+            return str
+        }
+        let buf = Array<Byte>(raw.size * 3, repeat: 0)
+        if (firstEsc > 0) {
+            raw.copyTo(buf, 0, 0, firstEsc)
+        }
+        var index = firstEsc
+        for (i in firstEsc..raw.size) {
+            let byte = raw[i]
+            if (byte > 128 || !isByteInSet(byte, maskTuple)) {
+                buf[index] = b'%'
                 buf[index + 1] = HEX_BYTE_ARR[Int64(byte >> 4)]
                 buf[index + 2] = HEX_BYTE_ARR[Int64(byte & 0xF)]
-                index +=3
+                index += 3
             } else {
                 buf[index] = byte
                 index++
             }
         }
-        let result = StringBuilder()
-        unsafe { result.appendFromUtf8Unchecked(buf[..index]) }
-        return result.toString()
+        return unsafe { String.withRawData(buf[..index]) }
     }
 
     public static func decode(url: String): String {
@@ -1098,50 +1121,100 @@ public class URL <: ToString {
     }
 
     private static func decodeByTuple(str: String, changeComponent: Bool): String {
-        let runes = str.runes()
-        let sb = StringBuilder()
-        var buffer = ArrayList<UInt8>()
-        var escape = false
-        while (true) {
-            let char = match (runes.next()) {
-                case Some(x) => x
-                case None => break
-            }
-            match (char) {
-                case r'%' =>
-                    let c1 = runes.next() ?? r' '
-                    let c2 = runes.next() ?? r' '
-                    if (!c1.isAsciiHex() || !c2.isAsciiHex()) {
-                        throw UrlSyntaxException("Invalid URL format.")
-                    }
-                    if (!escape) {
-                        buffer = ArrayList<UInt8>()
-                    }
-                    escape = true
-                    let byte = hexToDec(c1) << 4 | hexToDec(c2)
-                    if (changeComponent || !isByteInSet(byte, COMPONENT_CHAR)) {
-                        buffer.add(byte)
-                    } else {
-                        appendArray(sb, buffer, escape)
-                        sb.append("%")
-                        sb.append(c1)
-                        sb.append(c2)
-                        escape = false
-                    }
-                case _ =>
-                    appendArray(sb, buffer, escape)
-                    sb.append(char)
-                    escape = false
-            }
+        let raw = unsafe { str.rawData() }
+        let n = raw.size
+        if (n == 0) {
+            return String.empty
         }
-        appendArray(sb, buffer, escape)
-        return sb.toString()
-    }
 
-    private static func appendArray(sb: StringBuilder, buffer: ArrayList<UInt8>, escape: Bool) {
-        if (escape) {
-            sb.appendFromUtf8(buffer.toArray())
+        var firstPct = -1
+        var hasNonAscii = false
+        for (i in 0..n) {
+            let b = raw[i]
+            if (b == b'%') {
+                firstPct = i
+                break
+            }
+            if (b >= 0x80u8) {
+                hasNonAscii = true
+            }
         }
+        if (firstPct < 0) {
+            if (hasNonAscii && !String.checkUtf8Encoding(raw)) {
+                throw IllegalArgumentException("Invalid utf8 byte sequence.")
+            }
+            return str
+        }
+        if (hasNonAscii && !String.checkUtf8Encoding(raw[0..firstPct])) {
+            throw IllegalArgumentException("Invalid utf8 byte sequence.")
+        }
+
+        let out = Array<Byte>(n, repeat: 0)
+        if (firstPct > 0) {
+            raw.copyTo(out, 0, 0, firstPct)
+        }
+        var idx = firstPct
+        var outIdx = firstPct
+        var escStart = -1
+        var escNonAscii = false
+
+        while (idx < n) {
+            let b = raw[idx]
+            if (b == b'%') {
+                if (idx + 2 >= n) {
+                    checkInvalidPercentUtf8(raw, idx)
+                    throw UrlSyntaxException("Invalid URL format.")
+                }
+                let b1 = raw[idx + 1]
+                let b2 = raw[idx + 2]
+                let h1 = URL_HEX_DECODE_TABLE[Int64(b1)]
+                let h2 = URL_HEX_DECODE_TABLE[Int64(b2)]
+                if (((h1 | h2) & 0xF0u8) != 0) {
+                    checkInvalidPercentUtf8(raw, idx)
+                    throw UrlSyntaxException("Invalid URL format.")
+                }
+                let decodedByte = (h1 << 4) | h2
+                if (changeComponent || !isByteInSet(decodedByte, COMPONENT_CHAR)) {
+                    if (escStart < 0) {
+                        escStart = outIdx
+                        escNonAscii = false
+                    }
+                    if (decodedByte >= 0x80u8) {
+                        escNonAscii = true
+                    }
+                    out[outIdx] = decodedByte
+                    outIdx++
+                } else {
+                    validateEscapeUtf8Span(out, escStart, outIdx, escNonAscii)
+                    escStart = -1
+                    out[outIdx] = b'%'
+                    out[outIdx + 1] = b1
+                    out[outIdx + 2] = b2
+                    outIdx += 3
+                }
+                idx += 3
+            } else if (b < 0x80u8) {
+                validateEscapeUtf8Span(out, escStart, outIdx, escNonAscii)
+                escStart = -1
+                out[outIdx] = b
+                outIdx++
+                idx++
+            } else {
+                let (_, width) = Rune.fromUtf8(raw, idx)
+                validateEscapeUtf8Span(out, escStart, outIdx, escNonAscii)
+                escStart = -1
+                var k = 0
+                while (k < width) {
+                    out[outIdx + k] = raw[idx + k]
+                    k++
+                }
+                outIdx += width
+                idx += width
+            }
+        }
+        validateEscapeUtf8Span(out, escStart, outIdx, escNonAscii)
+        let slice = if (outIdx == n) { out } else { out[0..outIdx] }
+        return unsafe { String.withRawData(slice) }
     }
 }
 
@@ -1181,10 +1254,12 @@ public class UserInfo <: ToString {
             case _ => userName
         }
     }
+    @Frozen
     public func password(): Option<String> {
         return passWord
     }
 
+    @Frozen
     public func username(): String {
         return userName
     }

@@ -8,6 +8,19 @@
 
 package stdx.net.http
 
+const HTTP_TOKEN_LOW_MASK: UInt64 = 0x03FF_6CFA_0000_0000u64
+const HTTP_TOKEN_HIGH_MASK: UInt64 = 0x57FF_FFFF_C7FF_FFFEu64
+
+func isHttpTokenByte(b: Byte): Bool {
+    if (b < 64u8) {
+        return ((HTTP_TOKEN_LOW_MASK >> UInt64(b)) & 1u64) != 0u64
+    }
+    if (b < 128u8) {
+        return ((HTTP_TOKEN_HIGH_MASK >> UInt64(b - 64u8)) & 1u64) != 0u64
+    }
+    return false
+}
+
 /**
  * Str is a slice of the origin String.
  */
@@ -33,6 +46,25 @@ struct Str <: ToString & Equatable<Str> & Hashable {
     func byteMatches(fn: (Byte) -> Bool): Bool {
         for (i in 0..size where !fn(raw[i])) {
             return false
+        }
+        return true
+    }
+
+    func isValidToken(): Bool {
+        for (i in 0..size) {
+            if (!isHttpTokenByte(raw[i])) {
+                return false
+            }
+        }
+        return true
+    }
+
+    func isValidHeaderValue(): Bool {
+        for (i in 0..size) {
+            let b = raw[i]
+            if ((b < 0x20u8 && b != 0x09u8) || b == 0x7fu8) {
+                return false
+            }
         }
         return true
     }
@@ -90,6 +122,12 @@ struct Str <: ToString & Equatable<Str> & Hashable {
         while (beg <= end && isBlank(raw[end])) { // cjlint-ignore !G.EXP.03
             end-- /* trim right */ }
 
+        if (beg > end) {
+            return empty
+        }
+        if (beg == 0 && end == size - 1) {
+            return this
+        }
         return Str(raw.slice(beg, end - beg + 1))
     }
 
@@ -106,18 +144,18 @@ struct Str <: ToString & Equatable<Str> & Hashable {
         }
 
         if (sensitive) {
-            if (size > 100) {
-                return this.toString() == other.toString()
-            }
             for (i in 0..size where raw[i] != other.raw[i]) {
                 return false
             }
             return true
         }
 
-        // this loop can be optimized by encoding bytes as long
-        for (i in 0..size where toLower(raw[i]) != toLower(other.raw[i])) {
-            return false
+        for (i in 0..size) {
+            let a = raw[i]
+            let b = other.raw[i]
+            if (a != b && toLower(a) != toLower(b)) {
+                return false
+            }
         }
         return true
     }

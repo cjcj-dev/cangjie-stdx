@@ -58,16 +58,12 @@ func min(a: Int64, b: Int64): Int64 {
 }
 
 func formatBase64(blob: String, result: StringBuilder) {
-    let content = blob.toRuneArray()
-    const bits64 = 64
-    let lines = (content.size / bits64) + 1
-    for (lineNumber in 0..lines) {
-        let startIndex = lineNumber * bits64
-        let endIndex = min(startIndex + bits64, content.size)
-        let slice = content[startIndex..endIndex]
-        if (!slice.isEmpty()) {
-            result.append(slice)
-            result.append(LINE_FEED)
-        }
+    const lineWidth = 64
+    var startIndex = 0
+    while (startIndex < blob.size) {
+        let endIndex = min(startIndex + lineWidth, blob.size)
+        result.append(blob[startIndex..endIndex])
+        result.append(LINE_FEED)
+        startIndex = endIndex
     }
 }

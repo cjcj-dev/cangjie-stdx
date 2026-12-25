@@ -243,8 +243,8 @@ func parseJson(parser: JsonParser): JsonValue {
     skipWhiteSpace(parser)
     let start = requireCurrentByte(parser)
     match {
-        case start == b'{' => return parseNestedJson(parser, {=> parseJsonObject(parser)})
-        case start == b'[' => return parseNestedJson(parser, {=> parseJsonArray(parser)})
+        case start == b'{' => return parseNestedJsonKind(parser, true)
+        case start == b'[' => return parseNestedJsonKind(parser, false)
         case start == b'n' => return parseJsonNull(parser)
         case start == b't' => return parseJsonTrue(parser)
         case start == b'f' => return parseJsonFalse(parser)
@@ -254,13 +254,17 @@ func parseJson(parser: JsonParser): JsonValue {
     }
 }
 
-func parseNestedJson(parser: JsonParser, block: () -> JsonValue): JsonValue {
+func parseNestedJsonKind(parser: JsonParser, isObject: Bool): JsonValue {
     parser.depth++
     if (parser.depth > MAX_JSON_PARSE_DEPTH) {
         throw JsonException("JSON nested depth '${parser.depth}' exceeds maximum '${MAX_JSON_PARSE_DEPTH}'.")
     }
     try {
-        return block()
+        return if (isObject) {
+            parseJsonObject(parser)
+        } else {
+            parseJsonArray(parser)
+        }
     } finally {
         parser.depth--
     }
@@ -280,7 +284,7 @@ func parseJsonObject(parser: JsonParser): JsonObject {
             throw JsonException("Failed to parse JSON data.")
         }
         skipWhiteSpace(parser)
-        let key = parseJsonString(parser)
+        let key = parseJsonRawString(parser)
         skipWhiteSpace(parser)
         if (requireCurrentByte(parser) != b':') {
             throw JsonException("Failed to parse JSON data.")
@@ -288,7 +292,7 @@ func parseJsonObject(parser: JsonParser): JsonObject {
         parser.offset++
         let value = parseJson(parser)
         skipWhiteSpace(parser)
-        obj.put(key.getValue(), value)
+        obj.put(key, value)
     }
     parser.offset++
     return obj
@@ -613,7 +617,7 @@ func isHexNum(char: UInt8): Bool {
     return true
 }
 
-func parseJsonString(parser: JsonParser): JsonString {
+func parseJsonRawString(parser: JsonParser): String {
     if (requireCurrentByte(parser) != b'\"') {
         throw JsonException("Failed to parse JSON string.")
     }
@@ -624,7 +628,7 @@ func parseJsonString(parser: JsonParser): JsonString {
         let next = parser.data[parser.offset]
         if (next == b'\"') {
             parser.offset++
-            return unsafe { JsonString(String.fromUtf8Unchecked(parser.data[start..(parser.offset - 1)])) }
+            return unsafe { String.fromUtf8Unchecked(parser.data[start..(parser.offset - 1)]) }
         }
         if (next == b'\\') {
             break
@@ -659,9 +663,13 @@ func parseJsonString(parser: JsonParser): JsonString {
     }
     parser.offset++
     parser.strCache.add(all: parser.data[tmpStart..parser.offset - 1])
-    let res = unsafe { JsonString(String.fromUtf8Unchecked(parser.strCache.getRawArray()[0..parser.strCache.size])) }
+    let res = unsafe { String.fromUtf8Unchecked(parser.strCache.getRawArray()[0..parser.strCache.size]) }
     parser.strCache.clear()
     return res
+}
+
+func parseJsonString(parser: JsonParser): JsonString {
+    return JsonString(parseJsonRawString(parser))
 }
 
 func getNextHexNum(parser: JsonParser): Byte {
@@ -843,7 +851,7 @@ exclave func parseJsonObject(parser: JsonParser @local!): JsonObject @local! {
             throw JsonException()
         }
         skipWhiteSpace(parser)
-        let key = parseJsonString(parser)
+        let key = parseJsonRawString(parser)
         skipWhiteSpace(parser)
         if (requireCurrentByte(parser) != b':') {
             throw JsonException()
@@ -851,7 +859,7 @@ exclave func parseJsonObject(parser: JsonParser @local!): JsonObject @local! {
         parser.offset++
         let value = parseJson(parser)
         skipWhiteSpace(parser)
-        obj.put(key.getValue(), value)
+        obj.put(key, value)
     }
     parser.offset++
     obj
@@ -1170,7 +1178,7 @@ exclave func parseDigit(parser: JsonParser @local!): Bool {
 }
 
 @When[local_mode_api == "on"]
-exclave func parseJsonString(parser: JsonParser @local!): JsonString @local! {
+exclave func parseJsonRawString(parser: JsonParser @local!): String @local! {
     if (requireCurrentByte(parser) != b'\"') {
         throw JsonException("Fail to parseJsonString")
     }
@@ -1182,7 +1190,7 @@ exclave func parseJsonString(parser: JsonParser @local!): JsonString @local! {
         if (next == b'\"') {
             parser.offset++
             let value: String @local! = unsafe { String.fromUtf8Unchecked(parser.data[start..(parser.offset - 1)]) }
-            return JsonString(value) @local!
+            return value
         }
         if (next == b'\\') {
             break
@@ -1223,6 +1231,12 @@ exclave func parseJsonString(parser: JsonParser @local!): JsonString @local! {
     }
     let value: String @local! = unsafe { String.fromUtf8Unchecked(parser.strCache.toArray()) }
     parser.strCache.clear()
+    value
+}
+
+@When[local_mode_api == "on"]
+exclave func parseJsonString(parser: JsonParser @local!): JsonString @local! {
+    let value = parseJsonRawString(parser)
     JsonString(value) @local!
 }
 

@@ -18,6 +18,22 @@ let ZONE_ESCAPE = strToCharSet("\u{0001}")
 let CAN_ASCII = strToCharSet("\u{0002}")
 let HEX_BYTE_ARR = "0123456789ABCDEF".toArray()
 
+func buildUrlHexDecodeTable(): Array<UInt8> {
+    let table = Array<UInt8>(256, repeat: 0xFFu8)
+    for (b in Int64(b'0')..=Int64(b'9')) {
+        table[b] = UInt8(b - Int64(b'0'))
+    }
+    for (b in Int64(b'a')..=Int64(b'f')) {
+        table[b] = UInt8(b - Int64(b'a') + 10)
+    }
+    for (b in Int64(b'A')..=Int64(b'F')) {
+        table[b] = UInt8(b - Int64(b'A') + 10)
+    }
+    return table
+}
+
+let URL_HEX_DECODE_TABLE = buildUrlHexDecodeTable()
+
 /*
  * a-z
  */
@@ -184,41 +200,29 @@ func isByteInSet(c: Byte, maskTuple: (Int64, Int64)): Bool {
     return false
 }
 
-func encode(component: String, componentMaskTuple: (Int64, Int64), isQuery!: Bool = false): String {
-    if (component.size <= 0) {
-        return String.empty
+func firstUrlEscapeIndex(raw: Array<Byte>, componentMaskTuple: (Int64, Int64), isQuery: Bool): Int64 {
+    for (i in 0..raw.size) {
+        let byte = raw[i]
+        if ((byte == b' ' && isQuery) || byte == b'%' || byte > 128 || !isByteInSet(byte, componentMaskTuple)) {
+            return i
+        }
     }
-    let encoded = StringBuilder(component.size * 3)
-    encode(component, componentMaskTuple, encoded, isQuery: isQuery)
-    return encoded.toString()
+    return -1
 }
 
-func encode(component: String, componentMaskTuple: (Int64, Int64), encoded: StringBuilder, isQuery!: Bool = false): Unit {
-    var noEscape = true
-    var byte: Byte
-    for (i in 0..component.size) {
-        byte = component[i]
-        if (byte == b' ' && isQuery) {
-            noEscape = false
-            break
-        }
-        if (byte == b'%' || byte > 128 || !isByteInSet(byte, componentMaskTuple)) {
-            noEscape = false
-            break
-        }
+func encodeEscapedBytes(raw: Array<Byte>, firstEsc: Int64, componentMaskTuple: (Int64, Int64), isQuery: Bool): (Array<Byte>, Int64) {
+    let buf = Array<Byte>(raw.size * 3, repeat: 0)
+    if (firstEsc > 0) {
+        raw.copyTo(buf, 0, 0, firstEsc)
     }
-    if (noEscape) {
-        encoded.append(component)
-        return
-    }
-    var buf = Array<Byte>(component.size * 3, repeat: b'%')
-    var idx = 0
-    for (i in 0..component.size) {
-        byte = component[i]
+    var idx = firstEsc
+    for (i in firstEsc..raw.size) {
+        let byte = raw[i]
         if (byte == b' ' && isQuery) {
             buf[idx] = b'+'
             idx++
         } else if (byte == b'%' || byte > 128 || !isByteInSet(byte, componentMaskTuple)) {
+            buf[idx] = b'%'
             buf[idx + 1] = HEX_BYTE_ARR[Int64(byte >> 4)]
             buf[idx + 2] = HEX_BYTE_ARR[Int64(byte & 0xF)]
             idx += 3
@@ -227,7 +231,55 @@ func encode(component: String, componentMaskTuple: (Int64, Int64), encoded: Stri
             idx++
         }
     }
+    return (buf, idx)
+}
+
+func encode(component: String, componentMaskTuple: (Int64, Int64), isQuery!: Bool = false): String {
+    if (component.size <= 0) {
+        return String.empty
+    }
+    let raw = unsafe { component.rawData() }
+    let firstEsc = firstUrlEscapeIndex(raw, componentMaskTuple, isQuery)
+    if (firstEsc < 0) {
+        return component
+    }
+    let (buf, idx) = encodeEscapedBytes(raw, firstEsc, componentMaskTuple, isQuery)
+    return unsafe { String.withRawData(buf[..idx]) }
+}
+
+func encode(component: String, componentMaskTuple: (Int64, Int64), encoded: StringBuilder, isQuery!: Bool = false): Unit {
+    if (component.size <= 0) {
+        return
+    }
+    let raw = unsafe { component.rawData() }
+    let firstEsc = firstUrlEscapeIndex(raw, componentMaskTuple, isQuery)
+    if (firstEsc < 0) {
+        encoded.append(component)
+        return
+    }
+    let (buf, idx) = encodeEscapedBytes(raw, firstEsc, componentMaskTuple, isQuery)
     unsafe { encoded.appendFromUtf8Unchecked(buf[..idx]) }
+}
+
+func validateEscapeUtf8Span(out: Array<Byte>, escStart: Int64, escEnd: Int64, escNonAscii: Bool): Unit {
+    if (escStart >= 0 && escNonAscii && !String.checkUtf8Encoding(out[escStart..escEnd])) {
+        throw IllegalArgumentException("Invalid utf8 byte sequence.")
+    }
+}
+
+func checkInvalidPercentUtf8(raw: Array<Byte>, pctIdx: Int64): Unit {
+    let n = raw.size
+    if (pctIdx + 1 < n) {
+        let b1 = raw[pctIdx + 1]
+        var nextIdx = pctIdx + 2
+        if (b1 >= 0x80u8) {
+            let (_, w1) = Rune.fromUtf8(raw, pctIdx + 1)
+            nextIdx = pctIdx + 1 + w1
+        }
+        if (nextIdx < n && raw[nextIdx] >= 0x80u8) {
+            let _ = Rune.fromUtf8(raw, nextIdx)
+        }
+    }
 }
 
 /**
@@ -242,51 +294,97 @@ func encode(component: String, componentMaskTuple: (Int64, Int64), encoded: Stri
  * @throws IllegalArgumentException if there is an invalid utf8 leading code in 'str'
  */
 func decode(str: String, isQuery!: Bool = false): String {
-    var it = str.runes()
-    var s = StringBuilder()
-    var buffer = ArrayList<UInt8>()
-    var escape = false
-    var i = 0
-    while (true) {
-        var c = match (it.next()) {
-            case None => break
-            case Some(next) => next
-        }
-        match (c) {
-            case r'%' =>
-                if (str.size < i + 2) {
-                    throw UrlSyntaxException(str, "Invalid URL escape.")
-                }
-                let c1 = it.next() ?? r' '
-                let c2 = it.next() ?? r' '
-                if (!c1.isAsciiHex() || !c2.isAsciiHex()) {
-                    throw UrlSyntaxException(str, "Invalid URL escape.")
-                }
-                if (!escape) {
-                    buffer = ArrayList<UInt8>()
-                }
-                escape = true
-                buffer.add(hexToDec(c1) << 4 | hexToDec(c2))
-            /* converts r'+' into r' ' (space). */
-            case r'+' where isQuery =>
-                if (escape) {
-                    s.appendFromUtf8(buffer.toArray())
-                }
-                s.append(r' ')
-                escape = false
-            case _ =>
-                if (escape) {
-                    s.appendFromUtf8(buffer.toArray())
-                }
-                s.append(c)
-                escape = false
-        }
-        i++
+    let raw = unsafe { str.rawData() }
+    let n = raw.size
+    if (n == 0) {
+        return String.empty
     }
-    if (escape) {
-        s.appendFromUtf8(buffer.toArray())
+
+    var firstSpecial = -1
+    var hasNonAscii = false
+    for (i in 0..n) {
+        let b = raw[i]
+        if (b == b'%' || (isQuery && b == b'+')) {
+            firstSpecial = i
+            break
+        }
+        if (b >= 0x80u8) {
+            hasNonAscii = true
+        }
     }
-    return s.toString()
+    if (firstSpecial < 0) {
+        if (hasNonAscii && !String.checkUtf8Encoding(raw)) {
+            throw IllegalArgumentException("Invalid utf8 byte sequence.")
+        }
+        return str
+    }
+    if (hasNonAscii && !String.checkUtf8Encoding(raw[0..firstSpecial])) {
+        throw IllegalArgumentException("Invalid utf8 byte sequence.")
+    }
+
+    let out = Array<Byte>(n, repeat: 0)
+    if (firstSpecial > 0) {
+        raw.copyTo(out, 0, 0, firstSpecial)
+    }
+    var idx = firstSpecial
+    var outIdx = firstSpecial
+    var escStart = -1
+    var escNonAscii = false
+
+    while (idx < n) {
+        let b = raw[idx]
+        if (b == b'%') {
+            if (idx + 2 >= n) {
+                checkInvalidPercentUtf8(raw, idx)
+                throw UrlSyntaxException(str, "Invalid URL escape.")
+            }
+            let b1 = raw[idx + 1]
+            let b2 = raw[idx + 2]
+            let h1 = URL_HEX_DECODE_TABLE[Int64(b1)]
+            let h2 = URL_HEX_DECODE_TABLE[Int64(b2)]
+            if (((h1 | h2) & 0xF0u8) != 0) {
+                checkInvalidPercentUtf8(raw, idx)
+                throw UrlSyntaxException(str, "Invalid URL escape.")
+            }
+            let decodedByte = (h1 << 4) | h2
+            if (escStart < 0) {
+                escStart = outIdx
+                escNonAscii = false
+            }
+            if (decodedByte >= 0x80u8) {
+                escNonAscii = true
+            }
+            out[outIdx] = decodedByte
+            outIdx++
+            idx += 3
+        } else if (isQuery && b == b'+') {
+            validateEscapeUtf8Span(out, escStart, outIdx, escNonAscii)
+            escStart = -1
+            out[outIdx] = b' '
+            outIdx++
+            idx++
+        } else if (b < 0x80u8) {
+            validateEscapeUtf8Span(out, escStart, outIdx, escNonAscii)
+            escStart = -1
+            out[outIdx] = b
+            outIdx++
+            idx++
+        } else {
+            let (_, width) = Rune.fromUtf8(raw, idx)
+            validateEscapeUtf8Span(out, escStart, outIdx, escNonAscii)
+            escStart = -1
+            var k = 0
+            while (k < width) {
+                out[outIdx + k] = raw[idx + k]
+                k++
+            }
+            outIdx += width
+            idx += width
+        }
+    }
+    validateEscapeUtf8Span(out, escStart, outIdx, escNonAscii)
+    let slice = if (outIdx == n) { out } else { out[0..outIdx] }
+    return unsafe { String.withRawData(slice) }
 }
 
 /**

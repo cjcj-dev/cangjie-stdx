@@ -68,6 +68,7 @@ public class JsonWriter {
         0
     }
 
+    @Frozen
     public func writeValue<T>(v: T): JsonWriter where T <: JsonSerializable {
         v.toJson(this)
         haveName = false

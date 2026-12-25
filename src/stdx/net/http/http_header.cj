@@ -29,6 +29,8 @@ import std.io.*
  * A field value does not include leading or trailing whitespace.
  * In any production that uses the list construct, a sender MUST NOT generate empty list elements.
  */
+let SET_COOKIE_STR = Str("set-cookie")
+
 public class HttpHeaders <: Iterable<(String, Collection<String>)> {
     var map = HashMap<Str, HeaderValue>(DEFAULT_HEADER_CAPACITY)
 
@@ -106,8 +108,9 @@ public class HttpHeaders <: Iterable<(String, Collection<String>)> {
      *
      * @return first value to the specified key, if the specified key does not exist, return None.
      */
+    @Frozen
     public func getFirst(name: String): ?String {
-        map.get(Str(name))?.single.toString()
+        map.get(Str(name))?.single
     }
 
     /**
@@ -133,6 +136,7 @@ public class HttpHeaders <: Iterable<(String, Collection<String>)> {
      *
      * @return whether the header is empty.
      */
+    @Frozen
     public func isEmpty(): Bool {
         return map.isEmpty()
     }
@@ -150,13 +154,14 @@ public class HttpHeaders <: Iterable<(String, Collection<String>)> {
     // serialize headers while skipping the excluded field name
     // (case insensitive), leaving the headers object itself untouched
     func writeTo(buf: StringBuilder, exclude: String): Unit {
+        let hasExclude = !exclude.isEmpty()
+        let excludeStr = if (hasExclude) { Str(exclude) } else { Str.empty }
         for ((n, v) in map) {
-            if (n == Str(exclude)) {
+            if (hasExclude && n == excludeStr) {
                 continue
             }
-            if (n == Str("set-cookie")) {
-                buf.append("set-cookie")
-                buf.append(": ")
+            if (n == SET_COOKIE_STR) {
+                buf.append("set-cookie: ")
                 buf.append(v.single)
                 buf.append("\r\n")
                 for (i in 0..v.extra.size) {
@@ -200,13 +205,13 @@ public class HttpHeaders <: Iterable<(String, Collection<String>)> {
     }
 
     private func checkField(name: String, value: String): Bool {
-        if (name.isEmpty() || !Str(name).byteMatches(isTokenByte)) { // cjlint-ignore !G.EXP.03
+        if (name.isEmpty() || !Str(name).isValidToken()) { // cjlint-ignore !G.EXP.03
             throw HttpException("Invalid header name: '${name}'.")
         }
         if (value.isEmpty()) {
             return false
         }
-        if (!Str(value).byteMatches(checkValueBytes)) {
+        if (!Str(value).isValidHeaderValue()) {
             throw HttpException("Invalid header value: '${value}'.")
         }
         return true

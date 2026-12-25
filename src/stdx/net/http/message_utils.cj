@@ -154,16 +154,11 @@ func sizeOf(inputStream: InputStream): ?Int64 {
 }
 
 func isTokenString(str: String): Bool {
-    for (byte in str) {
-        if (!isTokenByte(byte)) {
-            return false
-        }
-    }
-    return true
+    return Str(str).isValidToken()
 }
 
 func checkValueBytes(b: Byte): Bool {
-    return !(b < 0x20 && b != 0x09 || b == 0x7f || b > 0xff)
+    return (b >= 0x20u8 || b == 0x09u8) && b != 0x7fu8
 }
 
 func splitValuesByComma(values: Collection<String>): ArrayList<String> {

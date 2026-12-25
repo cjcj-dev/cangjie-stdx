@@ -14,9 +14,41 @@ foreign func memcpy(dest: CPointer<UInt8>, src: CPointer<UInt8>, count: UIntNati
 let BOOL_TRUE_STRING = "true".toArray()
 let BOOL_FALSE_STRING = "false".toArray()
 let NULL_STRING = "null".toArray()
+let EMPTY_WRITE_BUFFER_BYTES = Array<Byte>()
 const MIN_CAPACITY = 16
 const BLANK: Byte = ' '
 const MAX_JSON_WRITE_DEPTH = 100
+
+func countJsonEscapeBytes(raw: Array<Byte>, htmlSafe: Bool): Int64 {
+    var extra: Int64 = 0
+    for (i in 0..raw.size) {
+        let b = raw[i]
+        if (b >= 32u8 && b != b'\"' && b != b'\\' && b != 127u8 && (!htmlSafe || b != b'&')) {
+            continue
+        }
+        match (b) {
+            case b'\b' | b'\t' | b'\n' | b'\f' | b'\r' | b'\"' | b'\\' => extra += 1
+            case _ => extra += 5
+        }
+    }
+    return extra
+}
+
+@When[local_mode_api == "on"]
+func countJsonEscapeBytes(raw: Array<Byte> @local?, htmlSafe: Bool): Int64 {
+    var extra: Int64 = 0
+    for (i in 0..raw.size) {
+        let b = raw[i]
+        if (b >= 32u8 && b != b'\"' && b != b'\\' && b != 127u8 && (!htmlSafe || b != b'&')) {
+            continue
+        }
+        match (b) {
+            case b'\b' | b'\t' | b'\n' | b'\f' | b'\r' | b'\"' | b'\\' => extra += 1
+            case _ => extra += 5
+        }
+    }
+    return extra
+}
 
 /*
  * This is a stringbuilder customized for json serialization.
@@ -176,23 +208,18 @@ class WriteBuffer {
     }
 
     func appendEscape(str: String, htmlSafe!: Bool = true) {
-        var escapenum = 0
-
-        unsafe {
-            let input = acquireArrayRawData(str.rawData())
-            escapenum = CJ_JSON_StringEscapeCharNumGet(input.pointer, str.size, htmlSafe)
-            releaseArrayRawData(input)
-        }
+        let raw = unsafe { str.rawData() }
+        let escapenum = countJsonEscapeBytes(raw, htmlSafe)
 
         if (escapenum == 0) {
-            append(str)
+            append(raw)
             return this
         } else {
-            checkAndExpend(str.size + escapenum)
+            checkAndExpend(raw.size + escapenum)
             unsafe {
-                let input = acquireArrayRawData(str.rawData())
+                let input = acquireArrayRawData(raw)
                 let buff = acquireArrayRawData<Byte>(_buffer)
-                let len = CJ_JSON_ReplaceEscapeChar(input.pointer, str.size, buff.pointer + _size, htmlSafe)
+                let len = CJ_JSON_ReplaceEscapeChar(input.pointer, raw.size, buff.pointer + _size, htmlSafe)
                 releaseArrayRawData(input)
                 releaseArrayRawData(buff)
                 _size += len
@@ -203,7 +230,7 @@ class WriteBuffer {
 
     func getAndClear(): Array<Byte> {
         let ret = _buffer[0.._size]
-        _buffer = Array<Byte>(0, repeat: BLANK)
+        _buffer = EMPTY_WRITE_BUFFER_BYTES
         _size = 0
         return ret
     }
@@ -371,24 +398,19 @@ class WriteBuffer {
 
     @When[local_mode_api == "on"]
     private exclave func appendEscapeOwned(this @local!, materialised: String @local!, htmlSafe: Bool): WriteBuffer @local! {
-        var escapenum = 0
-
-        unsafe {
-            let input = acquireArrayRawData(materialised.rawData())
-            escapenum = CJ_JSON_StringEscapeCharNumGet(input.pointer, materialised.size, htmlSafe)
-            releaseArrayRawData(input)
-        }
+        let raw = unsafe { materialised.rawData() }
+        let escapenum = countJsonEscapeBytes(raw, htmlSafe)
 
         if (escapenum == 0) {
-            append(materialised)
+            append(raw)
             return this
         }
 
-        checkAndExpend(materialised.size + escapenum)
+        checkAndExpend(raw.size + escapenum)
         unsafe {
-            let input = acquireArrayRawData(materialised.rawData())
+            let input = acquireArrayRawData(raw)
             let buff = acquireArrayRawData<Byte>(_buffer)
-            let len = CJ_JSON_ReplaceEscapeChar(input.pointer, materialised.size, buff.pointer + _size, htmlSafe)
+            let len = CJ_JSON_ReplaceEscapeChar(input.pointer, raw.size, buff.pointer + _size, htmlSafe)
             releaseArrayRawData(input)
             releaseArrayRawData(buff)
             _size += len
@@ -576,12 +598,12 @@ func jsonWriteWithoutFormat(json: JsonValue, buff: WriteBuffer, depth: Int64, ht
     match (json) {
         case jo: JsonObject =>
             if (jo.size() == 0) {
-                buff.append("{}".toArray())
+                buff.append(b'{').append(b'}')
                 return
             }
             buff.append(b'{')
             for ((strKey, jv) in jo.getFields()) {
-                buff.append(b'\"').appendEscape(strKey).append("\":".toArray())
+                buff.append(b'\"').appendEscape(strKey).append(b'\"').append(b':')
                 jsonWriteWithoutFormat(jv, buff, depth + 1, htmlSafe: htmlSafe)
                 buff.append(b',')
             }
@@ -589,7 +611,7 @@ func jsonWriteWithoutFormat(json: JsonValue, buff: WriteBuffer, depth: Int64, ht
             buff.append(b'}')
         case ja: JsonArray =>
             if (ja.size() == 0) {
-                buff.append("[]".toArray())
+                buff.append(b'[').append(b']')
                 return
             }
             buff.append(b'[')
@@ -616,7 +638,7 @@ func jsonWriteObject(json: JsonObject, buff: WriteBuffer, depth: Int64, bracketI
     }
 
     if (json.size() == 0) {
-        buff.append("{}".toArray())
+        buff.append(b'{').append(b'}')
         return
     }
 
@@ -652,7 +674,7 @@ func jsonWriteArray(json: JsonArray, buff: WriteBuffer, depth: Int64, bracketInN
     }
 
     if (json.size() == 0) {
-        buff.append("[]".toArray())
+        buff.append(b'[').append(b']')
         return
     }
 

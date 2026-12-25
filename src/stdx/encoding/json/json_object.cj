@@ -37,12 +37,12 @@ func validateJsonStringFormat(depth: Int64, indent: String @local?): Unit {
 }
 
 func bufferToString(buff: WriteBuffer): String {
-    unsafe { String.fromUtf8Unchecked(buff.getAndClear()) }
+    unsafe { String.withRawData(buff.getAndClear()) }
 }
 
 @When[local_mode_api == "on"]
 exclave func bufferToString(buff: WriteBuffer @local!): String @local! {
-    unsafe { String.fromUtf8Unchecked(buff.getAndClear()) }
+    unsafe { String.withRawData(buff.getAndClear()) }
 }
 
 func jsonValueToCompactString(value: JsonValue, htmlSafe!: Bool = true): String {
@@ -62,7 +62,7 @@ exclave func jsonValueToCompactString(value: JsonValue @local?, htmlSafe!: Bool 
 func jsonValueToCompactStringHeap(value: JsonValue @local?, htmlSafe!: Bool = true): String {
     let buff = WriteBuffer(asumecapacity(value)) @local!
     jsonWriteWithoutFormat(value, buff, htmlSafe: htmlSafe)
-    String(unsafe { String.fromUtf8Unchecked(buff.getAndClear()) })
+    String(unsafe { String.withRawData(buff.getAndClear()) })
 }
 
 func jsonPrimitiveToString<T>(value: T): String where T <: ToString {
@@ -100,7 +100,7 @@ func jsonArrayToFormattedString(
     validateJsonStringFormat(depth, indent)
     let buff = WriteBuffer(asumecapacity(value, depth)) @local!
     jsonWriteArray(value, buff, depth, bracketInNewLine, indent, htmlSafe: htmlSafe)
-    String(unsafe { String.fromUtf8Unchecked(buff.getAndClear()) })
+    String(unsafe { String.withRawData(buff.getAndClear()) })
 }
 
 @When[local_mode_api == "on"]
@@ -141,7 +141,7 @@ func jsonObjectToFormattedString(
     validateJsonStringFormat(depth, indent)
     let buff = WriteBuffer(asumecapacity(value, depth)) @local!
     jsonWriteObject(value, buff, depth, bracketInNewLine, indent, htmlSafe: htmlSafe)
-    String(unsafe { String.fromUtf8Unchecked(buff.getAndClear()) })
+    String(unsafe { String.withRawData(buff.getAndClear()) })
 }
 
 @When[local_mode_api == "on"]
@@ -286,6 +286,7 @@ public class JsonBool <: JsonValue { // cjlint-ignore !G.ENU.01
      *
      * @since 0.17.4
      */
+    @Frozen
     public func getValue(): Bool {
         return value
     }
@@ -415,6 +416,7 @@ public class JsonInt <: JsonValue {
      *
      * @since 0.17.4
      */
+    @Frozen
     public func getValue(): Int64 {
         return value
     }
@@ -561,6 +563,7 @@ public class JsonFloat <: JsonValue {
      *
      * @since 0.17.4
      */
+    @Frozen
     public func getValue(): Float64 {
         return value
     }
@@ -693,6 +696,7 @@ public class JsonString <: JsonValue { // cjlint-ignore !G.ENU.01
      *
      * @since 0.17.4
      */
+    @Frozen
     public func getValue(): String {
         return value
     }
@@ -727,23 +731,13 @@ public class JsonString <: JsonValue { // cjlint-ignore !G.ENU.01
      * Optimized: Calculate capacity for string
      */
     protected func calculateCapacity(): Int64 {
-        var escapenum: Int64 = 0
-        unsafe {
-            let input = acquireArrayRawData(value.rawData())
-            escapenum = CJ_JSON_StringEscapeCharNumGet(input.pointer, value.size, true)
-            releaseArrayRawData(input)
-        }
+        let escapenum = countJsonEscapeBytes(unsafe { value.rawData() }, true)
         return value.size + 2 + escapenum  // 2 bytes for the surrounding JSON quotes
     }
 
     @When[local_mode_api == "on"]
     protected func calculateCapacity(this @local?): Int64 {
-        var escapenum: Int64 = 0
-        unsafe {
-            let input = acquireArrayRawData(value.rawData())
-            escapenum = CJ_JSON_StringEscapeCharNumGet(input.pointer, value.size, true)
-            releaseArrayRawData(input)
-        }
+        let escapenum = countJsonEscapeBytes(unsafe { value.rawData() }, true)
         return value.size + 2 + escapenum  // 2 bytes for the surrounding JSON quotes
     }
 
@@ -1076,6 +1070,7 @@ public class JsonArray <: JsonValue {
      *
      * @since 0.17.4
      */
+    @Frozen
     public func size(): Int64 {
         return items.size
     }
@@ -1111,6 +1106,7 @@ public class JsonArray <: JsonValue {
      *
      * @since 0.17.4
      */
+    @Frozen
     public func get(index: Int64): Option<JsonValue> {
         return items.get(index)
     }
@@ -1418,6 +1414,7 @@ public class JsonObject <: JsonValue {
      *
      * @since 0.17.4
      */
+    @Frozen
     public func size(): Int64 {
         return fields.size
     }
@@ -1435,6 +1432,7 @@ public class JsonObject <: JsonValue {
      *
      * @since 0.17.4
      */
+    @Frozen
     public func containsKey(key: String): Bool {
         return fields.contains(key)
     }
@@ -1475,6 +1473,7 @@ public class JsonObject <: JsonValue {
      *
      * @since 0.17.4
      */
+    @Frozen
     public func get(key: String): Option<JsonValue> {
         return fields.get(key)
     }
