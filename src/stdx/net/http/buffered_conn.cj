@@ -321,6 +321,25 @@ class BufferedConn <: StreamingSocket {
         }
     }
 
+    // chunk = chunk-size CRLF chunk-data CRLF, RFC 9112 7.1.
+    // A chunk that fits into the write buffer is sent with a single socket write.
+    func writeChunk(data: Array<Byte>): Unit {
+        if (data.isEmpty()) {
+            return // a zero chunk-size would end the body
+        }
+        try {
+            bufferedWriter.write(unsafe { data.size.toHexString().rawData() })
+            bufferedWriter.write(CR)
+            bufferedWriter.write(LF)
+            bufferedWriter.write(data)
+            bufferedWriter.write(CR)
+            bufferedWriter.write(LF)
+            bufferedWriter.flush()
+        } finally {
+            bufferedWriter.curWrite = 0 // drop the bytes left by a failed write
+        }
+    }
+
     public func close(): Unit {
         if (logger.enabled(LogLevel.TRACE)) {
             httpLogTrace(logger, "[BufferedConn#close] prepare to close socket")

@@ -554,46 +554,215 @@ public class JsonReader {
         return buffer[index]
     }
 
+    // Consumes buffer[index..end), appending it to `sb` when one is given.
+    @OverflowWrapping
+    private func consumeRun(sb: ?StringBuffer, end: Int64): Unit {
+        let len = end - index
+        if (len <= 0) {
+            return
+        }
+        if (let Some(dst) <- sb) {
+            let room = MAX_JSON_STREAM_STRING_BUFFER_SIZE - dst.size
+            if (len > room) {
+                // Fill up to the limit, then let the first byte beyond it report the error.
+                dst.appendAll(buffer.slice(index, room))
+                index += room + 1
+                availLen -= room + 1
+                dst.append(buffer[index - 1])
+            }
+            dst.appendAll(buffer.slice(index, len))
+        }
+        index = end
+        availLen -= len
+    }
+
+    // Returns the first position in buf[from..end) that ends a run of string content: the closing
+    // quote, a control character, or a backslash whose escaped byte is a control character or lies
+    // beyond `end`. Returns `end` if there is none.
+    @OverflowWrapping
+    private static func findStringStop(buf: Array<Byte>, from: Int64, end: Int64): Int64 {
+        var i = from
+        while (i < end) {
+            let b = buf[i]
+            if (b == b'\\') {
+                if (i + 1 >= end || buf[i + 1] < 0x20) {
+                    return i
+                }
+                i += 2
+                continue
+            }
+            if (b == b'"' || b < 0x20) {
+                return i
+            }
+            i++
+        }
+        return end
+    }
+
+    // Returns the first quote, backslash, brace or bracket in buf[from..end), or `end`.
+    @OverflowWrapping
+    private static func findStructural(buf: Array<Byte>, from: Int64, end: Int64): Int64 {
+        var i = from
+        while (i < end) {
+            let b = buf[i]
+            let folded = b | 0x20 // maps '[' to '{' and ']' to '}'
+            if (folded == b'{' || folded == b'}' || b == b'"' || b == b'\\') {
+                return i
+            }
+            i++
+        }
+        return end
+    }
+
+    // Consumes the control character or unresolved backslash that findStringStop stopped at.
+    private func consumeStringStop(sb: ?StringBuffer, stop: Int64): Unit {
+        let stopByte = buffer[stop]
+        consumeRun(sb, stop + 1)
+        checkJsonStringCharacter(stopByte)
+        let escapedByte = readNext()
+        checkJsonStringCharacter(escapedByte)
+        if (let Some(dst) <- sb) {
+            dst.append(escapedByte)
+        }
+    }
+
+    // Consumes a string including both quotes. Escapes are kept as they are and not validated.
+    @OverflowWrapping
+    private func consumeString(sb: ?StringBuffer): Unit {
+        while (true) {
+            var nextByte = readNext()
+            if (let Some(dst) <- sb) {
+                dst.append(nextByte)
+            }
+            if (nextByte == b'"') {
+                break
+            }
+            if (nextByte == b'\\') {
+                nextByte = readNext()
+                checkJsonStringCharacter(nextByte)
+                if (let Some(dst) <- sb) {
+                    dst.append(nextByte)
+                }
+            }
+        }
+        while (true) {
+            fillInBuf(1)
+            let limit = index + availLen
+            let stop = findStringStop(buffer, index, limit)
+            if (stop == limit) {
+                consumeRun(sb, limit)
+            } else if (buffer[stop] == b'"') {
+                consumeRun(sb, stop + 1)
+                return
+            } else {
+                consumeStringStop(sb, stop)
+            }
+        }
+    }
+
+    private func throwSegmentEndError(sb: ?StringBuffer, end: Byte): Nothing {
+        if (sb.isNone()) {
+            throw IllegalStateException("Failed to skip.")
+        }
+        let start = if (end == b']') {
+            r'['
+        } else {
+            r'{'
+        }
+        throw IllegalStateException("Failed to read symmetry end of '${start}'.")
+    }
+
+    // Consumes input until the nesting depth is back to `depth`, which must happen at an `end` byte.
+    @OverflowWrapping
+    private func consumeSegment(sb: ?StringBuffer, depth: Int64, end: Byte): Unit {
+        var inString = false
+        while (true) {
+            fillInBuf(1)
+            let limit = index + availLen
+            var i = index
+            while (i < limit) {
+                if (inString) {
+                    i = findStringStop(buffer, i, limit)
+                    if (i == limit) {
+                        break
+                    }
+                    if (buffer[i] != b'"') {
+                        consumeStringStop(sb, i)
+                        i = index
+                        break // the window may have been refilled
+                    }
+                    inString = false
+                    i++
+                    continue
+                }
+                i = findStructural(buffer, i, limit)
+                if (i == limit) {
+                    break
+                }
+                let nextByte = buffer[i]
+                i++
+                match (nextByte) {
+                    case b'"' => inString = true
+                    case b'{' | b'[' =>
+                        if (stacks.depth >= MAX_JSON_STREAM_DEPTH) {
+                            consumeRun(sb, i) // put() throws
+                        }
+                        stacks.put(tagStackState(nextByte))
+                    case b'}' | b']' =>
+                        if (stacks.top != tagStackState(nextByte)) {
+                            consumeRun(sb, i)
+                            throwSegmentEndError(sb, end)
+                        }
+                        stacks.pop()
+                        if (stacks.depth == depth) {
+                            consumeRun(sb, i)
+                            if (nextByte != end) {
+                                throwSegmentEndError(sb, end)
+                            }
+                            return
+                        }
+                    case _ =>
+                        consumeRun(sb, i)
+                        throw IllegalStateException("Unexpected character: '\\'.")
+                }
+            }
+            consumeRun(sb, i)
+        }
+    }
+
     @OverflowWrapping
     func nextValue(sb: StringBuffer) {
         var whitespaceCount = 0
-        while (let Some(nextByte) <- peekNext()) {
-            if (nextByte == b',' || nextByte == b']' || nextByte == b'}') {
+        while (true) {
+            fillInBuf()
+            if (availLen <= 0) {
                 break
             }
-            if (isJsonWhiteSpace(nextByte)) {
-                whitespaceCount++
-            } else {
-                whitespaceCount = 0
+            let limit = index + availLen
+            var i = index
+            while (i < limit) {
+                let nextByte = buffer[i]
+                if (nextByte == b',' || nextByte == b']' || nextByte == b'}') {
+                    break
+                }
+                if (isJsonWhiteSpace(nextByte)) {
+                    whitespaceCount++
+                } else {
+                    whitespaceCount = 0
+                }
+                i++
             }
-            sb.append(nextByte)
-            index++
-            availLen--
+            consumeRun(sb, i)
+            if (i < limit) {
+                break
+            }
         }
         // trim right whitespaces
         sb.size -= whitespaceCount
     }
 
-    @OverflowWrapping
     func nextString(sb: StringBuffer) {
-        var count = 0
-        var nextByte: Byte
-        while (count < 2) {
-            nextByte = readNext()
-            sb.append(nextByte)
-            if (count > 0) {
-                checkJsonStringCharacter(nextByte)
-            }
-            if (nextByte == b'"') {
-                count++
-                continue
-            }
-            if (nextByte == b'\\') {
-                nextByte = readNext()
-                checkJsonStringCharacter(nextByte)
-                sb.append(nextByte)
-            }
-        }
+        consumeString(sb)
     }
 
     @OverflowWrapping
@@ -623,50 +792,7 @@ public class JsonReader {
     }
 
     func nextSymmetrySegment(sb: StringBuffer, start!: Byte, end!: Byte) {
-        let depth = stacks.depth
-        var endTag = end
-        var inString = false // the flag indicating the start or end of an escape string
-        while (true) {
-            let nextByte = readNext()
-            sb.append(nextByte)
-            match (nextByte) {
-                case b'\\' =>
-                    if (inString) {
-                        let escapedByte = readNext()
-                        checkJsonStringCharacter(escapedByte)
-                        sb.append(escapedByte)
-                        continue
-                    }
-                    throw IllegalStateException("Unexpected character: '\\'.")
-                case b'\"' => inString = !inString
-                case b'{' | b'[' =>
-                    if (!inString) {
-                        stacks.put(tagStackState(nextByte))
-                    }
-                case b'}' | b']' =>
-                    if (inString) {
-                        continue
-                    }
-                    if (stacks.top == tagStackState(nextByte)) {
-                        stacks.pop()
-                        if (stacks.depth == depth) {
-                            endTag = nextByte
-                            break
-                        }
-                        continue
-                    }
-                    throw IllegalStateException("Failed to read symmetry end of '${Rune(start)}'.")
-                case _ =>
-                    if (inString) {
-                        checkJsonStringCharacter(nextByte)
-                    }
-            }
-        }
-
-        // Non-symmetry end of segment, throw error
-        if (endTag != end) {
-            throw IllegalStateException("Failed to read symmetry end of '${Rune(start)}'.")
-        }
+        consumeSegment(sb, stacks.depth, end)
     }
 
     func tagStackState(stackTag: Byte) {
@@ -682,36 +808,26 @@ public class JsonReader {
     @OverflowWrapping
     func skipValue() {
         while (true) {
-            if (let Some(nextByte) <- peekNext()) {
-                if (nextByte == b',' || nextByte == b']' || nextByte == b'}') {
-                    break
-                }
-                index++
-                availLen--
-            } else {
-                break
+            fillInBuf()
+            if (availLen <= 0) {
+                return
             }
+            let limit = index + availLen
+            var i = index
+            while (i < limit) {
+                let nextByte = buffer[i]
+                if (nextByte == b',' || nextByte == b']' || nextByte == b'}') {
+                    consumeRun(None, i)
+                    return
+                }
+                i++
+            }
+            consumeRun(None, limit)
         }
     }
 
-    @OverflowWrapping
     func skipString() {
-        var count = 0
-        var nextByte: Byte
-        while (count < 2) {
-            nextByte = readNext()
-            if (count > 0) {
-                checkJsonStringCharacter(nextByte)
-            }
-            if (nextByte == b'"') {
-                count++
-                continue
-            }
-            if (nextByte == b'\\') {
-                nextByte = readNext()
-                checkJsonStringCharacter(nextByte)
-            }
-        }
+        consumeString(None)
     }
 
     @OverflowWrapping
@@ -746,62 +862,7 @@ public class JsonReader {
         } else {
             startObject()
         }
-        var inString = false
-        while (true) {
-            let nextByte = readNext()
-            match (nextByte) {
-                case b'\\' =>
-                    if (inString) {
-                        let escapedByte = readNext()
-                        checkJsonStringCharacter(escapedByte)
-                        continue
-                    }
-                    throw IllegalStateException("Unexpected character: '\\'.")
-                case b'\"' => inString = !inString
-                case b'{' =>
-                    if (!inString) {
-                        stacks.put(JsonStateStack.JSON_OBJECT)
-                    }
-                case b'[' =>
-                    if (!inString) {
-                        stacks.put(JsonStateStack.JSON_ARRAY)
-                    }
-                case b'}' =>
-                    if (inString) {
-                        continue
-                    }
-                    if (stacks.top == JsonStateStack.JSON_OBJECT) {
-                        stacks.pop()
-                        if (stacks.depth == depth) {
-                            if (nextByte == end) {
-                                return
-                            }
-                            throw IllegalStateException("Failed to skip.")
-                        }
-                        continue
-                    }
-                    throw IllegalStateException("Failed to skip.")
-                case b']' =>
-                    if (inString) {
-                        continue
-                    }
-                    if (stacks.top == JsonStateStack.JSON_ARRAY) {
-                        stacks.pop()
-                        if (stacks.depth == depth) {
-                            if (nextByte == end) {
-                                return
-                            }
-                            throw IllegalStateException("Failed to skip.")
-                        }
-                        continue
-                    }
-                    throw IllegalStateException("Failed to skip.")
-                case _ =>
-                    if (inString) {
-                        checkJsonStringCharacter(nextByte)
-                    }
-            }
-        }
+        consumeSegment(None, depth, end)
     }
 
     @OverflowWrapping

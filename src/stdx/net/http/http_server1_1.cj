@@ -961,13 +961,7 @@ class HttpEngineConn1 <: HttpEngineConn & BodyProviderConn {
     }
 
     func writeChunk(buf: Array<Byte>): Unit {
-        let sizeLine = buf.size.toHexString() + "\r\n"
-        // no chunk-extension
-        conn.write(sizeLine)
-        if (buf.size > 0) { // last-chunk without data
-            conn.write(buf)
-            conn.write("\r\n")
-        }
+        conn.writeChunk(buf)
     }
 
     /**

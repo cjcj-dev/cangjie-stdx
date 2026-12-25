@@ -1444,19 +1444,8 @@ class ConnNode <: BodyProviderConn {
         var sendLen = 0
         while (sendLen < body.size) {
             let len = min(CHUNK_SIZE, body.size - sendLen)
-            writeChunk(body.slice(sendLen, len))
+            conn.writeChunk(body.slice(sendLen, len))
             sendLen += len
-        }
-    }
-
-    private func writeChunk(buf: Array<Byte>): Unit {
-        let size = buf.size.toHexString()
-        // no chunk-extension
-        conn.write(size)
-        conn.write("\r\n")
-        if (buf.size > 0) {
-            conn.write(buf)
-            conn.write("\r\n")
         }
     }
 
