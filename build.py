@@ -40,6 +40,7 @@ TARGET_DICTIONARY = {
     "native": None,
     "wasm32-wasi": "wasm32-wasi",
     "wasm32-wasip2": "wasm32-wasip2",
+    "wasm32-wasip3": "wasm32-wasip3",
     "wasm32-js": "wasm32-js",
     "ohos-aarch64": "aarch64-linux-ohos",
     "ohos-arm": "arm-linux-ohos",
@@ -71,7 +72,7 @@ def is_apple_cross(target):
 
 def is_wasm_target(target):
     """whether target is a WebAssembly cross-compilation target"""
-    return target in ("wasm32-wasi", "wasm32-wasip2", "wasm32-js")
+    return target in ("wasm32-wasi", "wasm32-wasip2", "wasm32-wasip3", "wasm32-js")
 
 def log_output(output, checker=None, args=[]):
     """log command output"""

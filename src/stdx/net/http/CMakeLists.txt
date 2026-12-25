@@ -5,12 +5,20 @@
 #
 # See https://cangjie-lang.cn/pages/LICENSE for license information.
 
-if(TRIPLE STREQUAL "wasm32-wasip2")
+if(TRIPLE MATCHES "^wasm32-wasip[23]$")
     # Keep the alternate client outside cjpm's src/stdx package tree.
-    set(WASIP2_HTTP_DIR ../../../wasip2/net/http)
-    add_library(stdx.net.httpFFI-objs OBJECT ${WASIP2_HTTP_DIR}/http.c)
+    if(TRIPLE STREQUAL "wasm32-wasip3")
+        set(WASI_HTTP_DIR ../../../wasip3/net/http)
+        set(WASI_HTTP_FFI_SRCS ${WASI_HTTP_DIR}/http.c ${WASI_HTTP_DIR}/http_trampolines.s)
+        set_source_files_properties(${WASI_HTTP_DIR}/http_trampolines.s PROPERTIES LANGUAGE C
+            COMPILE_OPTIONS "-x;assembler;-Wno-unused-command-line-argument")
+    else()
+        set(WASI_HTTP_DIR ../../../wasip2/net/http)
+        set(WASI_HTTP_FFI_SRCS ${WASI_HTTP_DIR}/http.c)
+    endif()
+    add_library(stdx.net.httpFFI-objs OBJECT ${WASI_HTTP_FFI_SRCS})
     set(HTTP_SRCS
-        ${WASIP2_HTTP_DIR}/client.cj
+        ${WASI_HTTP_DIR}/client.cj
         constants.cj
         exception.cj
         http_body.cj

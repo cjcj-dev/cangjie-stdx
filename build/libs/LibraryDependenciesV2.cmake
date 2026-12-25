@@ -54,7 +54,7 @@ set(NET_TLS_DEPENDENCIES
 set(NET_TLS_COMMON_DEPENDENCIES
     cangjie${BACKEND_TYPE}CryptoCommon_bc)
 
-if(TRIPLE STREQUAL "wasm32-wasip2")
+if(TRIPLE MATCHES "^wasm32-wasip[23]$")
     set(NET_HTTP_DEPENDENCIES cangjie${BACKEND_TYPE}Url_bc)
 else()
     set(NET_HTTP_DEPENDENCIES

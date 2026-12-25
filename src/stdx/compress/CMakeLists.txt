@@ -8,6 +8,6 @@
 file(GLOB COMPRESS_SRCS "*.cj")
 
 add_subdirectory(zlib)
-if(NOT CANGJIE_WASM OR TRIPLE MATCHES "^wasm32-(wasi|wasip2)$")
+if(NOT CANGJIE_WASM OR TRIPLE MATCHES "^wasm32-(wasi|wasip2|wasip3)$")
     add_subdirectory(tar)
 endif()

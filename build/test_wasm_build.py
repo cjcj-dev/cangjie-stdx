@@ -57,7 +57,7 @@ class WasmDriverOptions(unittest.TestCase):
         cwd = os.getcwd()
         self.addCleanup(os.chdir, cwd)
         os.chdir(self.root)
-        for target in ("wasm32-wasi", "wasm32-js", "wasm32-wasip2"):
+        for target in ("wasm32-wasi", "wasm32-js", "wasm32-wasip2", "wasm32-wasip3"):
             with self.subTest(target=target):
                 args, env, build_dir = self.run_build([
                     "--target", target,
@@ -175,19 +175,89 @@ class WasmToolchainAndPackages(unittest.TestCase):
                 pkgs = self.query_packages("wasm32-wasip2", without_effect)
                 self.assertCountEqual(pkgs, [*base, "net", "net.http"])
 
-    def test_wasip2_http_dependencies(self):
+    def test_wasm32_wasip3_packages(self):
+        for without_effect in (False, True):
+            with self.subTest(without_effect=without_effect):
+                base = self.query_packages("wasm32-wasi", without_effect)
+                pkgs = self.query_packages("wasm32-wasip3", without_effect)
+                self.assertCountEqual(pkgs, [*base, "net", "net.http"])
+        self.assertEqual(len(self.query_packages("wasm32-wasip3", False)), 25)
+
+    def test_wasip2_and_wasip3_http_dependencies(self):
         with tempfile.TemporaryDirectory() as tmp:
-            for module in ("LibraryDependencies", "LibraryDependenciesV2"):
-                with self.subTest(module=module):
-                    script = Path(tmp) / "deps.cmake"
-                    script.write_text(
-                        'set(TRIPLE "wasm32-wasip2")\n'
-                        f'include("{ROOT / "build/libs" / module}.cmake")\n'
-                        'message(STATUS "HTTP=${NET_HTTP_DEPENDENCIES}")\n'
+            for triple in ("wasm32-wasip2", "wasm32-wasip3"):
+                for module in ("LibraryDependencies", "LibraryDependenciesV2"):
+                    with self.subTest(triple=triple, module=module):
+                        script = Path(tmp) / "deps.cmake"
+                        script.write_text(
+                            f'set(TRIPLE "{triple}")\n'
+                            f'include("{ROOT / "build/libs" / module}.cmake")\n'
+                            'message(STATUS "HTTP=${NET_HTTP_DEPENDENCIES}")\n'
+                        )
+                        res = subprocess.run(["cmake", "-P", str(script)], check=True, capture_output=True, text=True)
+                        self.assertIn("cangjieUrl", res.stdout)
+                        self.assertNotIn("Tls", res.stdout)
+
+    def test_wasip3_selects_p2_fallback_and_p3_when_libc_present(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            for name in ("clang", "clang++", "llvm-ar", "llvm-ranlib"):
+                executable(root / "bin" / name)
+            script = root / "probe_p3.cmake"
+            script.write_text(
+                'set(TRIPLE "wasm32-wasip3")\n'
+                f'set(CANGJIE_TARGET_SYSROOT "{root}")\n'
+                f'set(CANGJIE_TARGET_TOOLCHAIN "{root / "bin"}")\n'
+                f'include("{ROOT / "build/common/wasm32_toolchain.cmake"}")\n'
+                'message(STATUS "TARGETS=${CMAKE_C_COMPILER_TARGET},${CMAKE_CXX_COMPILER_TARGET}")\n'
+            )
+            res = subprocess.run(["cmake", "-P", str(script)], capture_output=True, text=True)
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn("wasm32-wasip2/wasi/api.h", res.stderr)
+
+            (root / "include/wasm32-wasip2/wasi").mkdir(parents=True)
+            (root / "include/wasm32-wasip2/wasi/api.h").touch()
+            res = subprocess.run(["cmake", "-P", str(script)], check=True, capture_output=True, text=True)
+            self.assertIn("TARGETS=wasm32-wasip2,wasm32-wasip2", res.stdout)
+
+            (root / "lib/wasm32-wasip3").mkdir(parents=True)
+            (root / "lib/wasm32-wasip3/libc.a").touch()
+            res = subprocess.run(["cmake", "-P", str(script)], capture_output=True, text=True)
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn("wasm32-wasip3/wasi/api.h", res.stderr)
+
+            (root / "include/wasm32-wasip3/wasi").mkdir(parents=True)
+            (root / "include/wasm32-wasip3/wasi/api.h").touch()
+            res = subprocess.run(["cmake", "-P", str(script)], check=True, capture_output=True, text=True)
+            self.assertIn("TARGETS=wasm32-wasip3,wasm32-wasip3", res.stdout)
+
+    def test_wasip2_and_wasip3_reject_wasm_threads(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            for name in ("clang", "clang++", "llvm-ar", "llvm-ranlib"):
+                executable(root / "bin" / name)
+            (root / "include/wasm32-wasip2/wasi").mkdir(parents=True)
+            (root / "include/wasm32-wasip2/wasi/api.h").touch()
+            (root / "include/wasm32-wasip2/cjcj_network.h").touch()
+            for triple in ("wasm32-wasip2", "wasm32-wasip3"):
+                with self.subTest(triple=triple):
+                    out = root / f"b-{triple}"
+                    res = subprocess.run(
+                        [
+                            "cmake",
+                            "-S", str(ROOT),
+                            "-B", str(out),
+                            f"-DCMAKE_TOOLCHAIN_FILE={ROOT / 'build/common/wasm32_toolchain.cmake'}",
+                            f"-DTRIPLE={triple}",
+                            f"-DCANGJIE_TARGET_SYSROOT={root}",
+                            f"-DCANGJIE_TARGET_TOOLCHAIN={root / 'bin'}",
+                            "-DCANGJIE_BUILD_ARGS=--wasm-threads",
+                        ],
+                        capture_output=True,
+                        text=True,
                     )
-                    res = subprocess.run(["cmake", "-P", str(script)], check=True, capture_output=True, text=True)
-                    self.assertIn("cangjieUrl", res.stdout)
-                    self.assertNotIn("Tls", res.stdout)
+                    self.assertNotEqual(res.returncode, 0)
+                    self.assertIn(f"{triple} does not support --wasm-threads", res.stderr)
 
     def test_wasip2_requires_target_headers_and_selects_p2_clang(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -264,6 +334,108 @@ class WasmToolchainAndPackages(unittest.TestCase):
             self.assertIn("-- MODE=NEVER", res.stdout)
             self.assertIn(f"-- CC={complete / 'clang'}", res.stdout)
             self.assertIn(f"-- AR={complete / 'llvm-ar'}", res.stdout)
+
+
+class WasmP3HttpComponentWiring(unittest.TestCase):
+    """Verify src/wasip3/net/http/wire_component.py binary component wiring and fail-closed guards."""
+
+    @classmethod
+    def setUpClass(cls):
+        wire_spec = importlib.util.spec_from_file_location(
+            "wasip3_wire_component", ROOT / "src/wasip3/net/http/wire_component.py"
+        )
+        cls.wirer = importlib.util.module_from_spec(wire_spec)
+        wire_spec.loader.exec_module(cls.wirer)
+
+    def make_base_component(self, *, with_http_table=True, table_is_func=False, with_realloc=True):
+        w = self.wirer
+        types = [
+            b"\x60\x04\x7f\x7f\x7f\x7f\x01\x7f",  # (i32,i32,i32,i32)->i32
+            b"\x60\x00\x01\x7f",                  # ()->i32
+        ]
+        funcs = [0, 1]
+        bodies = [
+            b"\x00\x41\x40\x0b",  # cabi_realloc -> 64
+            b"\x00\x41\x00\x0b",  # run -> 0
+        ]
+        exports = [
+            w.encode_name("memory") + b"\x02\x00",
+            w.encode_name("run") + b"\x00\x01",
+        ]
+        if with_realloc:
+            exports.append(w.encode_name("cabi_realloc") + b"\x00\x00")
+        if with_http_table:
+            kind = b"\x00\x01" if table_is_func else b"\x01\x00"
+            exports.append(w.encode_name(w.HTTP_TABLE_EXPORT) + kind)
+
+        core = bytearray(w.CORE_HEADER)
+        core += w.encode_section(1, w.encode_vec(types))
+        core += w.encode_section(3, w.encode_vec([w.uleb(f) for f in funcs]))
+        if with_http_table and not table_is_func:
+            core += w.encode_section(4, w.encode_vec([b"\x70\x00" + w.uleb(33)]))
+        core += w.encode_section(5, w.encode_vec([b"\x00\x01"]))
+        core += w.encode_section(7, w.encode_vec(exports))
+        core += w.encode_section(10, w.encode_vec([w.uleb(len(b)) + b for b in bodies]))
+
+        comp = bytearray(w.COMPONENT_HEADER)
+        comp += w.encode_section(1, bytes(core))
+        comp += w.encode_section(2, w.uleb(1) + b"\x00\x00\x00")  # instantiate core module 0 with 0 args
+        # Alias run, lift async wasi:cli/run@0.3.0 so Wasmtime can run it as a P3 command.
+        comp += w.encode_section(6, w.uleb(1) + b"\x00\x00\x01\x00" + w.encode_name("run"))
+        comp += w.encode_section(7, w.uleb(1) + b"\x6a\x00\x00")  # type 0: (result)
+        comp += w.encode_section(7, w.uleb(1) + b"\x43\x00\x00\x00")  # type 1: async func() -> (result)
+        comp += w.encode_section(8, w.uleb(1) + b"\x00\x00\x00\x00\x01")  # canon lift core func 0 as type 1
+        comp += w.encode_section(5, w.uleb(1) + b"\x01\x01" + w.encode_extern_name("run") + b"\x01\x00")
+        comp += w.encode_section(11, w.uleb(1) + w.encode_extern_name("wasi:cli/run@0.3.0") + b"\x05\x00\x00")
+        return bytes(comp)
+
+    def test_passthrough_when_http_unused(self):
+        base = self.make_base_component(with_http_table=False)
+        self.assertEqual(self.wirer.wire_component_bytes(base), base)
+
+    def test_wires_http_imports_and_is_idempotent(self):
+        base = self.make_base_component(with_http_table=True)
+        wired = self.wirer.wire_component_bytes(base)
+        self.assertNotEqual(wired, base)
+        self.assertIn(b"wasi:http/types@0.3.0", wired)
+        self.assertIn(b"wasi:http/client@0.3.0", wired)
+        self.assertEqual(self.wirer.wire_component_bytes(wired), wired)
+
+        wasmtime = Path("/root/.local/wasmtime/wasmtime")
+        if wasmtime.is_file():
+            with tempfile.TemporaryDirectory() as tmp:
+                comp = Path(tmp) / "wired.wasm"
+                comp.write_bytes(wired)
+                res = subprocess.run(
+                    [
+                        str(wasmtime), "run",
+                        "-W", "exceptions=y",
+                        "-W", "component-model-async=y",
+                        "-S", "p3=y",
+                        "-S", "http=y",
+                        str(comp),
+                    ],
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(res.returncode, 0, res.stderr)
+
+    def test_fail_closed_preserves_existing_output(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            bad_table = Path(tmp) / "bad_table.wasm"
+            bad_table.write_bytes(self.make_base_component(table_is_func=True))
+            out = Path(tmp) / "out.wasm"
+            sentinel = b"preserve-existing-component"
+            out.write_bytes(sentinel)
+            with self.assertRaises(self.wirer.WasmComponentError):
+                self.wirer.wire_component_file(bad_table, out)
+            self.assertEqual(out.read_bytes(), sentinel)
+
+            no_realloc = Path(tmp) / "no_realloc.wasm"
+            no_realloc.write_bytes(self.make_base_component(with_realloc=False))
+            with self.assertRaises(self.wirer.WasmComponentError):
+                self.wirer.wire_component_file(no_realloc, out)
+            self.assertEqual(out.read_bytes(), sentinel)
 
 
 if __name__ == "__main__":

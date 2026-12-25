@@ -6,7 +6,7 @@
 # See https://cangjie-lang.cn/pages/LICENSE for license information.
 
 if(CANGJIE_WASM)
-    if(TRIPLE STREQUAL "wasm32-wasip2")
+    if(TRIPLE MATCHES "^wasm32-wasip[23]$")
         add_subdirectory(net)
     endif()
     add_subdirectory(compress)

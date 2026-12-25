@@ -33,7 +33,7 @@ set(CANGJIE_WASM_STDX_PACKAGES
 if(NOT CANGJIE_BUILD_WITHOUT_EFFECT_HANDLERS)
     list(APPEND CANGJIE_WASM_STDX_PACKAGES effect)
 endif()
-if(TRIPLE MATCHES "^wasm32-(wasi|wasip2)$")
+if(TRIPLE MATCHES "^wasm32-(wasi|wasip2|wasip3)$")
     list(APPEND CANGJIE_WASM_STDX_PACKAGES
         compress
         compress.tar
@@ -41,7 +41,7 @@ if(TRIPLE MATCHES "^wasm32-(wasi|wasip2)$")
     )
 endif()
 
-if(TRIPLE STREQUAL "wasm32-wasip2")
+if(TRIPLE MATCHES "^wasm32-wasip[23]$")
     list(APPEND CANGJIE_WASM_STDX_PACKAGES net net.http)
 endif()
 
