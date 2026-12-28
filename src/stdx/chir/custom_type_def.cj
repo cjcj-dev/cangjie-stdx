@@ -40,6 +40,7 @@ internal enum CustomDefKind <: ToString {
 public class MemberVar <: ToString {
     internal var _annoInfo: AnnoInfo = AnnoInfo()
     internal var _attributes: AttributeInfo = AttributeInfo()
+    internal var _attributesHigh: UInt64 = 0
     internal var _debugLocation: DebugLocation = DebugLocation.invalid()
     internal var _initializerFunc: ?Function = None
     internal let _name: String
@@ -221,17 +222,20 @@ internal class VirtualMethodInfo {
     let methodGenericTypeParams: ArrayList<GenericType>
     let instance: ?Function
     let attributes: UInt64
+    let attributesHigh: UInt64
     let originalType: FuncType
     let parentType: Type
     let returnType: Type
 
     init(funcName: String, sigType: FuncType, methodGenericTypeParams: ArrayList<GenericType>,
-         instance: ?Function, attributes: UInt64, originalType: FuncType, parentType: Type, returnType: Type) {
+         instance: ?Function, attributes: UInt64, originalType: FuncType, parentType: Type, returnType: Type,
+         attributesHigh!: UInt64 = 0) {
         this.funcName = funcName
         this.sigType = sigType
         this.methodGenericTypeParams = methodGenericTypeParams
         this.instance = instance
         this.attributes = attributes
+        this.attributesHigh = attributesHigh
         this.originalType = originalType
         this.parentType = parentType
         this.returnType = returnType

@@ -49,6 +49,7 @@ public class Package <: ToString {
     internal var _structDefs = ArrayList<StructDef>()
     internal var _packageInitFunc: ?Function = None
     internal var _packageLiteralInitFunc: ?Function = None
+    internal var _moduleAsm = ArrayList<String>()
     private let _accessLevel: AccessLevel
     private let _name: String
 

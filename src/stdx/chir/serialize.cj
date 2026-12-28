@@ -291,7 +291,7 @@ class CHIRSerializerImpl {
         }
 
         let attributes: UInt64 = obj._attributes.getRawAttrs()
-        return CHIRFormat_Base.createBase(fbBuilder, annoTypesVec, annosVec, locOffset, attributes)
+        return CHIRFormat_Base.createBase(fbBuilder, annoTypesVec, annosVec, locOffset, attributes, obj._attributesHigh)
     }
 
     private func serializeMode(local: Mode): CHIRFormat_Mode {
@@ -1353,7 +1353,8 @@ class CHIRSerializerImpl {
         }
         let outerDef = getId(obj.outerDef)
         return CHIRFormat_MemberVarInfo.createMemberVarInfo(
-            fbBuilder, name, rawMangledName, typeId, attributes, loc, annoInfo, initializerFunc, outerDef
+            fbBuilder, name, rawMangledName, typeId, attributes, loc, annoInfo, initializerFunc, outerDef,
+            obj._attributesHigh
         )
     }
 
@@ -1363,7 +1364,8 @@ class CHIRSerializerImpl {
         let paramsVec = if (params.isEmpty()) { UInt32(0) } else { fbBuilder.createUInt32Vector(params) }
         let instance = if (let Some(v) <- obj.instance) { getId(v) } else { UInt32(0) }
         return CHIRFormat_VirtualMethodInfo.createVirtualMethodInfo(fbBuilder, name, getId(obj.sigType),
-            paramsVec, instance, obj.attributes, getId(obj.originalType), getId(obj.parentType), getId(obj.returnType))
+            paramsVec, instance, obj.attributes, getId(obj.originalType), getId(obj.parentType), getId(obj.returnType),
+            obj.attributesHigh)
     }
 
     private func serializeVTableInType(obj: VTableInType): UInt32 {
@@ -1557,6 +1559,8 @@ class CHIRSerializerImpl {
         // Create CHIRPackage root table.
         let packageInitFunc: UInt32 = if (let Some(v) <- pkg._packageInitFunc) { getId(v) } else { UInt32(0) }
         let packageLiteralInitFunc: UInt32 = if (let Some(v) <- pkg._packageLiteralInitFunc) { getId(v) } else { UInt32(0) }
+        let moduleAsmOffsets = Array<UInt32>(pkg._moduleAsm.size, { i => fbBuilder.createString(pkg._moduleAsm[i]) })
+        let moduleAsmVec = if (moduleAsmOffsets.isEmpty()) { UInt32(0) } else { fbBuilder.createVectorOfTables(moduleAsmOffsets) }
         let rootTable = CHIRFormat_CHIRPackage.createCHIRPackage(
             fbBuilder,
             name,
@@ -1572,7 +1576,8 @@ class CHIRSerializerImpl {
             defsVec,
             packageInitFunc,
             CHIRFormat_Phase.Phase_RAW,
-            packageLiteralInitFunc
+            packageLiteralInitFunc,
+            moduleAsmVec
         )
 
         fbBuilder.finishWithFileIdentifier(rootTable, CHIR_FILE_IDENTIFIER.toArray())

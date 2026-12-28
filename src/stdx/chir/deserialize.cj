@@ -139,6 +139,11 @@ class CHIRDeserializerImpl {
         // 7. fill in package's information
         pkg._packageInitFunc = tryGetValueAs<Function>(pkgFormat.GetPackageInitFunc())
         pkg._packageLiteralInitFunc = tryGetValueAs<Function>(pkgFormat.GetPackageLiteralInitFunc())
+        for (asmOpt in pkgFormat.GetModuleAsm()) {
+            if (let Some(asm) <- asmOpt) {
+                pkg._moduleAsm.add(asm)
+            }
+        }
 
         // 8. add all extends
         addAllExtends()
@@ -622,6 +627,7 @@ class CHIRDeserializerImpl {
         
         // Set attributes
         memberVar._attributes = AttributeInfo(memberVarInfoFormat.GetAttributes())
+        memberVar._attributesHigh = memberVarInfoFormat.GetAttributesHigh()
         
         // Set DebugLocation
         if (let Some(v) <- memberVarInfoFormat.GetLoc()) {
@@ -900,6 +906,7 @@ class CHIRDeserializerImpl {
             base._debugLocation = deserializeDebugLocation(v)
         }
         base._attributes.appendAttrs(AttributeInfo(baseFormat.GetAttributes()))
+        base._attributesHigh |= baseFormat.GetAttributesHigh()
     }
 
     private func configExpression(exprFormat: CHIRFormat_Expression, expr: Expression) {
@@ -1017,6 +1024,8 @@ class CHIRDeserializerImpl {
             case CHIRFormat_CHIRExprKind.CHIRExprKind_GETRTTISTATIC => ExprKind.GetRttiStatic
             case CHIRFormat_CHIRExprKind.CHIRExprKind_STARTREGION => ExprKind.StartRegion
             case CHIRFormat_CHIRExprKind.CHIRExprKind_ENDREGION => ExprKind.EndRegion
+            case CHIRFormat_CHIRExprKind.CHIRExprKind_INLINEASM =>
+                throw IllegalArgumentException("Unsupported InlineAsm expression kind in stdx.chir.")
         }
     }
 
@@ -1941,7 +1950,8 @@ class CHIRDeserializerImpl {
         }
         return VirtualMethodInfo(info.GetFuncName(), getTypeAs<FuncType>(info.GetSigType()), params,
             tryGetValueAs<Function>(info.GetInstance()), info.GetAttributes(),
-            getTypeAs<FuncType>(info.GetOriginalType()), getType(info.GetParentType()), getType(info.GetReturnType()))
+            getTypeAs<FuncType>(info.GetOriginalType()), getType(info.GetParentType()), getType(info.GetReturnType()),
+            attributesHigh: info.GetAttributesHigh())
     }
 
     private func configCustomTypeDef(customTypeDefFormat: CHIRFormat_CustomTypeDef, customTypeDef: CustomTypeDef) {
