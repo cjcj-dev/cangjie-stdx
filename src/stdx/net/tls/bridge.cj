@@ -17,6 +17,10 @@ import std.collection.concurrent.ConcurrentHashMap
 struct Bridge {
     private static let mapper = ConcurrentHashMap<UIntNative, Bridge>(10000)
 
+    // OpenSSL reports removals by context. Multiple streams can share one
+    // store, but only custom verification uses a per-stream context mapping.
+    private static let stores = ConcurrentHashMap<UIntNative, (SessionStore, Int64)>()
+
     Bridge(
         let socket: TlsSocket,
         private let ssl: CPointer<Ssl>,
@@ -30,7 +34,18 @@ struct Bridge {
 
     static func register(bridge: Bridge): Unit {
         mapper.add(bridge.ssl.toUIntNative(), bridge)
-        mapper.add(bridge.context.toUIntNative(), bridge)
+        if (bridge.certificateVerifyCallback.isSome()) {
+            mapper.add(bridge.context.toUIntNative(), bridge)
+        }
+        if (let Some(store) <- bridge.sessionStore) {
+            stores.entryView(bridge.context.toUIntNative()) { entry =>
+                var count = 1
+                if (let Some((current, n)) <- entry.value && current.sameStore(store)) {
+                    count += n
+                }
+                entry.value = (store, count)
+            }
+        }
     }
 
     static func remove(bridge: Bridge): Unit {
@@ -41,7 +56,20 @@ struct Bridge {
         // instances for a newly created socket
         // that's why it's important to use the conditional remove
         mapper.remove(bridge.ssl.toUIntNative(), {v => v.socket == bridge.socket})
-        mapper.remove(bridge.context.toUIntNative(), {v => v.socket == bridge.socket})
+        if (bridge.certificateVerifyCallback.isSome()) {
+            mapper.remove(bridge.context.toUIntNative(), {v => v.socket == bridge.socket})
+        }
+        if (let Some(store) <- bridge.sessionStore) {
+            stores.entryView(bridge.context.toUIntNative()) { entry =>
+                if (let Some((current, n)) <- entry.value && current.sameStore(store)) {
+                    entry.value = if (n == 1) { None } else { Some((store, n - 1)) }
+                }
+            }
+        }
+    }
+
+    static func storeForContext(context: CPointer<Ctx>): ?SessionStore {
+        stores.get(context.toUIntNative())?[0]
     }
 
     static func findByStream(ssl: CPointer<Ssl>): ?Bridge {

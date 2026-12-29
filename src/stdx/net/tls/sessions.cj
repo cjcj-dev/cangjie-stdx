@@ -186,14 +186,14 @@ class SessionHolder {
  * @throws TlsException while the length of sessionId exceed 32 bytes,
  * or the sessionId is set failed.
  */
-func setServerSessionId(serverCtx: CPointer<Ctx>, sessionId: String): Unit {
+func setServerSessionId(serverCtx: CPointer<Ctx>, sessionId: String, stateful!: Bool = true): Unit {
     let sessionIdSize = sessionId.size
     if (sessionIdSize > 32) {
         throw TlsException("Invalid argument 'sessionId': length '${sessionIdSize}' exceeds maximum 32.")
     }
     var cStr = unsafe { LibC.mallocCString(sessionId) }
     try {
-        let ret = unsafe { CJ_TLS_SetSessionIdContext(serverCtx, cStr, UInt32(sessionIdSize)) }
+        let ret = unsafe { CJ_TLS_SetSessionIdContext(serverCtx, cStr, UInt32(sessionIdSize), stateful) }
         if (ret <= 0) {
             throw TlsException("Failed to set server session ID.")
         }
@@ -213,6 +213,9 @@ foreign {
         assign: CFunc<(CPointer<Ssl>, CPointer<NativeSession>) -> Unit>,
         dynMsgPtr: CPointer<DynMsg>
     ): Unit
+
+    func CJ_TLS_DYN_SetSessionIdOnly(ctx: CPointer<Ctx>, sidCtx: CString, sidCtxLen: UInt32,
+        dynMsgPtr: CPointer<DynMsg>): Int32
 
     func CJ_TLS_DYN_SetSessionIdContext(ctx: CPointer<Ctx>, sidCtx: CString, sidCtxLen: UInt32,
         dynMsgPtr: CPointer<DynMsg>): Int32
@@ -247,10 +250,14 @@ func CJ_TLS_SetSessionCallback(
     }
 }
 
-func CJ_TLS_SetSessionIdContext(ctx: CPointer<Ctx>, sidCtx: CString, sidCtxLen: UInt32): Int32 {
+func CJ_TLS_SetSessionIdContext(ctx: CPointer<Ctx>, sidCtx: CString, sidCtxLen: UInt32, stateful: Bool): Int32 {
     unsafe {
         var dynMsg = DynMsg()
-        let res = CJ_TLS_DYN_SetSessionIdContext(ctx, sidCtx, sidCtxLen, inout dynMsg)
+        let res = if (stateful) {
+            CJ_TLS_DYN_SetSessionIdContext(ctx, sidCtx, sidCtxLen, inout dynMsg)
+        } else {
+            CJ_TLS_DYN_SetSessionIdOnly(ctx, sidCtx, sidCtxLen, inout dynMsg)
+        }
         checkDynMsg(dynMsg)
         return res
     }
@@ -408,10 +415,8 @@ func CJ_TLS_remove_session(
     idLength: UIntNative,
     _: CPointer<NativeSession>
 ): Unit {
-    if (let Some(bridge) <- Bridge.findByContext(ctx)) {
-        if (let Some(sessionStore) <- bridge.sessionStore) {
-            sessionStore.remove(SessionKey.copyFrom(id, idLength))
-        }
+    if (let Some(store) <- Bridge.storeForContext(ctx)) {
+        store.remove(SessionKey.copyFrom(id, idLength))
     }
 }
 
@@ -491,6 +496,10 @@ struct SessionStore {
     ) {
         sessions = ConcurrentHashMap(capacity * 2)
         queue = ArrayBlockingQueue(capacity)
+    }
+
+    func sameStore(other: SessionStore): Bool {
+        refEq(sessions, other.sessions)
     }
 
     func put(key: SessionKey, session: CPointer<NativeSession>): TlsClientSession {

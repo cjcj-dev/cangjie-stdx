@@ -7,6 +7,7 @@
  */
 
 #include <stddef.h>
+#include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
 #include <pthread.h>
@@ -55,7 +56,7 @@ static void AlpnFreeCallback(void* parent, void* ptr, CRYPTO_EX_DATA* ad, int id
 static int AlpnGetIndex(DynMsg* dynMsg)
 {
     /* The server saves the index of alpn's exdata, which must be initialized to -1 */
-    static int g_alpnIndex = -1;
+    static atomic_int g_alpnIndex = -1;
     static pthread_mutex_t g_alpnIndexLock = PTHREAD_MUTEX_INITIALIZER;
 
     if (g_alpnIndex == -1) {

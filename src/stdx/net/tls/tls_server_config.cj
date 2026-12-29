@@ -185,36 +185,10 @@ public struct TlsServerConfig <: TlsConfig {
 }
 
 extend TlsContext {
-    func configureServer(cfg: TlsServerConfig, session: ?TlsServerSession): Unit {
-        withContext<Unit> {
-            nativeContext, _ => configureServerContext(nativeContext, cfg, session)
-        }
-    }
-
     func configureServer(cfg: KeylessTlsServerConfig, session: ?TlsServerSession): Unit {
         withContext<Unit> {
             nativeContext, _ => configureServerContext(nativeContext, cfg, session)
         }
-    }
-
-    private func configureServerContext(
-        context: CPointer<Ctx>,
-        cfg: TlsServerConfig,
-        session: ?TlsServerSession
-    ): Unit {
-        configureVerifyMode(cfg.verifyMode)
-        configureSecurityLevel(cfg.securityLevel)
-        configureClientIdentification(cfg.clientIdentityRequired)
-
-        let (cert, key) = cfg.serverCertificate // The server certificate is not supposed to be null
-        setCertificateChainAndPrivateKey(cert, key)
-
-        setDHParam(cfg.dhParameters)
-
-        configureServerContextProtocols(context, cfg)
-
-        let sessionId = session?.name ?? ""
-        setServerSessionId(context, sessionId)
     }
 
     private func configureServerContext(
@@ -239,7 +213,7 @@ extend TlsContext {
         let (cert, _) = cfg.serverCertificate // The server certificate is not supposed to be null
         setCertificateChainAndCallback(cert)
 
-        setDHParam(cfg.dhParameters)
+        setDHParamDer(cfg.dhParameters?.encodeToDer())
 
         enableSNI(context)
         configureServerContextProtocols(context, cfg)

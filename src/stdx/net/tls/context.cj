@@ -12,7 +12,6 @@ import std.io.IOStream
 import std.sync.*
 import stdx.net.tls.common.TlsException
 
-// let ssLInit :AtomicBool = AtomicBool(false)
 class TlsContext <: Resource {
     private static var isSslInit = false
     private static let singletonLock: Mutex = Mutex()
@@ -31,9 +30,10 @@ class TlsContext <: Resource {
 
     init(
         enableKeylog!: Bool = false,
-        server!: Bool = false
+        server!: Bool = false,
+        tickets!: Bool = false
     ) {
-        this(existing: createContext(server, enableKeylog), server: server)
+        this(existing: createContext(server, enableKeylog, tickets), server: server)
     }
 
     /**
@@ -64,7 +64,12 @@ class TlsContext <: Resource {
                 // but it's safe because having an instance of SSL* means
                 // that it actually holds SSL_CTX* instance as well
                 // that's why it's safe to capture this value TOGETHER with SSL*
-                return TlsRawSocket(result, instance, socket, server: server)
+                try {
+                    return TlsRawSocket(result, instance, socket, server: server)
+                } catch (e: Exception) {
+                    CJ_TLS_FreeSsl(result)
+                    throw e
+                }
             }
         }
     }
@@ -93,12 +98,12 @@ class TlsContext <: Resource {
         }
     }
 
-    private static func createContext(server: Bool, enableKeylog: Bool): CPointer<Ctx> {
+    private static func createContext(server: Bool, enableKeylog: Bool, tickets: Bool): CPointer<Ctx> {
         ExceptionData.withException {
             exception => unsafe {
                 synSslInit()
                 let result = CJ_TLS_CreateContext(
-                    if (server) { 1 } else { 0 },
+                    if (tickets) { 2 } else if (server) { 1 } else { 0 },
                     if (enableKeylog) { keylogCallback } else { CPointer() },
                     exception
                 )
@@ -111,15 +116,14 @@ class TlsContext <: Resource {
     }
 
     private static func synSslInit() {
-        if (!isSslInit) {
-            synchronized(singletonLock) {
-                if (!isSslInit) {
-                    CJ_TLS_SslInit()
-                    isSslInit = true
-                }
+        synchronized(singletonLock) {
+            if (!isSslInit) {
+                CJ_TLS_SslInit()
+                isSslInit = true
             }
         }
     }
+
     private static func free(ctx: CPointer<Ctx>): Unit {
         unsafe {
             if (!ctx.isNull()) {

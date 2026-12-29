@@ -489,11 +489,8 @@ public class TlsSocket <: TlsConnection & Equatable<TlsSocket> & Hashable {
         socket.writeTimeout = timeout
         socket.readTimeout = timeout
 
-        let context = TlsContext(enableKeylog: cfg.keylogCallback.isSome())
         try {
-            context.configureClient(cfg, session)
-
-            let stream = context.createStream(socket)
+            let stream = ContextCache.client(socket, cfg)
             let certificateVerifyCallback: ?CertificateVerifyCallbackFunction = match (cfg.verifyMode) {
                 case CustomVerify(callback) => callback
                 case _ => None
@@ -546,7 +543,6 @@ public class TlsSocket <: TlsConnection & Equatable<TlsSocket> & Hashable {
 
             SocketConnected(stream, socket, myCertificate, true, bridge)
         } finally {
-            context.close()
             if (!socket.isClosed()) {
                 readTimeout = timeoutsBefore[0]
                 writeTimeout = timeoutsBefore[1]
@@ -565,11 +561,8 @@ public class TlsSocket <: TlsConnection & Equatable<TlsSocket> & Hashable {
             socket.writeTimeout = timeout
             socket.readTimeout = timeout
 
-            let context = TlsContext(server: true, enableKeylog: cfg.keylogCallback.isSome())
             try {
-                context.configureServer(cfg, sessionContext)
-
-                let stream = context.createStream(socket)
+                let stream = ContextCache.server(socket, cfg, sessionContext)
                 let certificateVerifyCallback: ?CertificateVerifyCallbackFunction = match (cfg.verifyMode) {
                     case CustomVerify(callback) => callback
                     case _ => None
@@ -598,7 +591,6 @@ public class TlsSocket <: TlsConnection & Equatable<TlsSocket> & Hashable {
                     throw e
                 }
             } finally {
-                context.close()
                 if (!socket.isClosed()) {
                     socket.readTimeout = timeoutsBefore[0]
                     socket.writeTimeout = timeoutsBefore[1]

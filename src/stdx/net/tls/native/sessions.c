@@ -188,6 +188,18 @@ static SSL_SESSION* GetSessionCallback(SSL* ssl, const unsigned char* data, int 
     return result;
 }
 
+// Stateless tickets carry the session. Without resumption, neither an
+// internal cache nor the external session callbacks may retain sessions.
+extern int CJ_TLS_DYN_SetSessionIdOnly(
+    SSL_CTX* ctx, const unsigned char* sidCtx, unsigned int sidCtxLen, DynMsg* dynMsg)
+{
+    if (ctx == NULL || sidCtx == NULL) {
+        return -1;
+    }
+    DYN_SSL_CTX_set_session_cache_mode(ctx, SSL_SESS_CACHE_OFF, dynMsg);
+    return DYN_SSL_CTX_set_session_id_context(ctx, sidCtx, sidCtxLen, dynMsg);
+}
+
 extern int CJ_TLS_DYN_SetSessionIdContext(
     SSL_CTX* ctx, const unsigned char* sidCtx, unsigned int sidCtxLen, DynMsg* dynMsg)
 {

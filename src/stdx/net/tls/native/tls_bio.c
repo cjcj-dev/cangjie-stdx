@@ -12,7 +12,6 @@
 #include <stdatomic.h>
 #include "api.h"
 #include "opensslSymbols.h"
-#include "native_memory.h"
 
 typedef struct BioDataS {
     void* buffer;
@@ -126,9 +125,9 @@ static int BioRead(BIO* bio, char* resultBuffer, int length)
     char* buffer = (char*)data->buffer;
     buffer += data->position;
 
-    if (!StdXCopyBytes(resultBuffer, resultBufferSize, buffer, batchSize)) {
-        return -1;
-    }
+    // OpenSSL owns resultBuffer. The mapped BIO range is disjoint and
+    // batchSize is bounded by both the request and the mapped remainder.
+    memcpy(resultBuffer, buffer, batchSize);
     data->position += batchSize;
 
     return (int)batchSize;
@@ -172,9 +171,7 @@ static int BioWrite(BIO* bio, const char* sourceBuffer, int length)
     char* buffer = (char*)data->buffer;
     buffer += data->position;
 
-    if (!StdXCopyBytes(buffer, remaining, sourceBuffer, batchSize)) {
-        return -1;
-    }
+    memcpy(buffer, sourceBuffer, batchSize);
     data->position += batchSize;
 
     return (int)batchSize;
@@ -194,7 +191,7 @@ static BIO_METHOD* CreateMethod(ExceptionData* exception, DynMsg* dynMsg)
         return NULL;
     }
 
-    m = DYN_BIO_meth_new(index | BIO_TYPE_SOURCE_SINK, "cj.tls.PinnedArray", dynMsg);
+    m = DYN_BIO_meth_new(index | BIO_TYPE_SOURCE_SINK, "cj.tls.NativeBuffer", dynMsg);
     if (m == NULL) {
         HandleError(exception, "BIO_meth_new() failed", dynMsg);
         return NULL;
@@ -203,6 +200,7 @@ static BIO_METHOD* CreateMethod(ExceptionData* exception, DynMsg* dynMsg)
     int rc = 1;
 
     if (!LoadDynFuncForCreateMethod(dynMsg)) {
+        DYN_BIO_meth_free(m, dynMsg);
         return NULL;
     }
 

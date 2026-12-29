@@ -7,6 +7,7 @@
  */
 
 #include <string.h>
+#include <stdlib.h>
 #include "api.h"
 #include "opensslSymbols.h"
 
@@ -313,15 +314,13 @@ extern void CJ_TLS_DYN_SslInit(DynMsg* dynMsg)
     g_exceptionDataIndex = index;
 }
 
-static int SetServerDefaults(SSL_CTX* ctx, ExceptionData* exception, DynMsg* dynMsg)
+static int SetServerDefaults(SSL_CTX* ctx, bool tickets, ExceptionData* exception, DynMsg* dynMsg)
 {
-    // SSL_OP_NO_TICKET is set to emulate TLS1.2 behaviour with TLS1.3 so session reuse works the same
-    // see https://github.com/openssl/openssl/issues/11039
-    // this is a workaround and should be replaced with the proper fix
-    // it's less efficient but safe
-
-    /* 禁用 TLS1.0, TLS1.1 以及重协商 */
-    DYN_SSL_CTX_set_options(ctx, SSL_OP_NO_TLSv1 | SSL_OP_NO_TLSv1_1 | SSL_OP_NO_RENEGOTIATION | SSL_OP_NO_TICKET, dynMsg);
+    unsigned long options = SSL_OP_NO_TLSv1 | SSL_OP_NO_TLSv1_1 | SSL_OP_NO_RENEGOTIATION;
+    if (!tickets) {
+        options |= SSL_OP_NO_TICKET;
+    }
+    DYN_SSL_CTX_set_options(ctx, options, dynMsg);
 
     /* 设置默认的 TLS1.2 加密套 */
     int ret = DYN_SSL_CTX_set_cipher_list(ctx,
@@ -389,6 +388,7 @@ extern SSL_CTX* CJ_TLS_DYN_CreateContext(int server, void (*keylogCallback)(cons
     (void)DYN_SSL_CTX_set_options(ctx, DefaultOptions(), dynMsg);
 
     if (!LoadDynForInfoCallback(dynMsg)) {
+        DYN_SSL_CTX_free(ctx, dynMsg);
         return NULL;
     }
 
@@ -422,12 +422,12 @@ extern SSL_CTX* CJ_TLS_DYN_CreateContext(int server, void (*keylogCallback)(cons
         return NULL;
     }
 
-    long mode = SSL_MODE_AUTO_RETRY | SSL_MODE_ACCEPT_MOVING_WRITE_BUFFER | SSL_MODE_ENABLE_PARTIAL_WRITE | SSL_MODE_RELEASE_BUFFERS;
+    long mode = SSL_MODE_AUTO_RETRY | SSL_MODE_ACCEPT_MOVING_WRITE_BUFFER | SSL_MODE_RELEASE_BUFFERS;
     (void)DYN_SSL_CTX_set_mode(ctx, mode, dynMsg);
 
     int configResult;
     if (server != 0) {
-        configResult = SetServerDefaults(ctx, exception, dynMsg);
+        configResult = SetServerDefaults(ctx, server == 2, exception, dynMsg);
     } else {
         configResult = SetClientDefaults(ctx, exception, dynMsg);
     }
@@ -666,4 +666,9 @@ extern int CJ_TLS_DYN_SetClientSignatureAlgorithms(SSL_CTX* ctx, const unsigned 
     }
 
     return 1;
+}
+// An explicit trust path can change independently of the managed configuration.
+extern int CJ_TLS_HasTrustOverrides(void)
+{
+    return getenv("SSL_CERT_FILE") != NULL || getenv("SSL_CERT_DIR") != NULL;
 }

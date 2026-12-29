@@ -13,25 +13,29 @@ import std.sync.*
 import stdx.net.tls.common.TlsException
 
 class TlsRawSocket <: IOStream & Resource & ToString {
-    private static const BUFFER_SIZE = 16384
+    // Leave room for TLS framing so a full-size record never forces a
+    // second transport write just for the tag.
+    private static const WRITE_SIZE = 2 * 16384
+    private static const BUFFER_SIZE = WRITE_SIZE + 1024
     private static let DEFAULT_CLOSE_TIMEOUT = Duration.second
 
-    // should be only accessed under sslLock but it's freeSpace buffer content can be accessed under fillLock
-    // reading from freeSpace should be also done under sslLock as free space boundaries computation
-    // should be done in sync with native code running under sslLock
-    private let readBuffer = InputBuffer(size: BUFFER_SIZE)
-
-    // should be only accessed under sslLock but it's data buffer content can be accessed under flushLock
-    // reading from data property should be also done under sslLock as data space boundaries computation
-    // should be done in sync with native code running under sslLock
-    private let writeBuffer = OutputBuffer(size: BUFFER_SIZE)
+    private let incoming = TransportBuffer()
+    private let outgoing = TransportBuffer()
+    // The two BIO regions share the allocation containing the counters.
+    // All native pointer access, including disposal, is serialized by sslLock.
+    private let input: CPointer<Byte>
+    private let output: CPointer<Byte>
+    private var inputStart = 0
+    private var inputEnd = 0
+    private var outputEnd = 0
+    private var eof: Int32 = 0
 
     // touch only under sslLock {{{
     private let ssl: CPointer<Ssl>
     private let context: CPointer<Ctx>
     private var disposed = false
     private var shutdownStarted = false
-    private var pendingRead = 0
+    private var pendingRead = false
     /* Whether the first record of this connection has been type-checked. */
     private var firstRecordChecked = false
     private let exceptionData: CPointer<ExceptionData>
@@ -67,7 +71,8 @@ class TlsRawSocket <: IOStream & Resource & ToString {
         let exceptionData = ExceptionData.create()
         this.exceptionData = exceptionData
         unsafe {
-            let counters = LibC.malloc<UIntNative>(count: 3)
+            let words = 2 * BUFFER_SIZE / Int64(sizeOf<UIntNative>())
+            let counters = LibC.malloc<UIntNative>(count: 3 + words)
             if (counters.isNull()) {
                 ExceptionData.free(exceptionData)
                 throw IllegalMemoryException("Failed to allocate memory.")
@@ -75,6 +80,11 @@ class TlsRawSocket <: IOStream & Resource & ToString {
             this.bytesProcessed = counters
             this.bytesConsumed = counters + 1
             this.bytesProduced = counters + 2
+            this.bytesProcessed.write(0)
+            this.bytesConsumed.write(0)
+            this.bytesProduced.write(0)
+            this.input = CPointer<Byte>(counters + 3)
+            this.output = input + BUFFER_SIZE
         }
 
         this.ssl = ssl
@@ -289,19 +299,21 @@ class TlsRawSocket <: IOStream & Resource & ToString {
     private func tryRead(buffer: Array<Byte>): Int32 {
         let result: Int32
         var exception: ?TlsException = None
+        let needFlush: Bool
         synchronized(sslLock) {
             if (disposed) {
                 throwClosedException()
             }
 
             result = tryReadImpl(buffer)
+            needFlush = outputEnd != 0
 
             if (result == CJTLS_FAIL) {
                 exception = unsafe { exceptionData.read().getException(fallback: "Failed to read data.") }
             }
 
             if (result == CJTLS_NEED_READ) {
-                pendingRead++
+                pendingRead = true
             }
         }
 
@@ -312,7 +324,9 @@ class TlsRawSocket <: IOStream & Resource & ToString {
             throw e
         }
 
-        flushSilent() // we should be able to read() after shutdown() invoked
+        if (needFlush) {
+            flushSilent()
+        }
         if (result == CJTLS_NEED_READ) {
             fill()
         }
@@ -322,29 +336,22 @@ class TlsRawSocket <: IOStream & Resource & ToString {
 
     // returns: bytesRead | CJTLS_FAIL | CJTLS_EOF | CJTLS_NEED_XXX
     private func tryReadImpl(dataBuffer: Array<Byte>): Int32 {
-        let eof: Int32 = if (readBuffer.eof) {
-            1
-        } else {
-            0
-        }
-
-        // result <- CJTLS_OK | CJTLS_FAIL | CJTLS_EOF | CJTLS_NEED_XXX
-        let result = tryIO<Int32>(dataBuffer) {
-            dataHandle, inputHandle, outputHandle =>
-            // do not allocate here, including boxing and string literals usages
-            // do not throw exceptions here
-            unsafe {
-                CJ_TLS_SslRead(ssl, dataHandle.pointer, Int32(dataHandle.array.size), inputHandle.pointer,
-                    UIntNative(inputHandle.array.size), eof, outputHandle.pointer, UIntNative(outputHandle.array.size),
+        let size = Int32(min(dataBuffer.size, Int64(Int32.Max)))
+        let result = unsafe {
+            let data = acquireArrayRawData(dataBuffer)
+            try {
+                CJ_TLS_SslRead(ssl, data.pointer, size, input + inputStart, UIntNative(inputEnd - inputStart),
+                    eof, output + outputEnd, UIntNative(BUFFER_SIZE - outputEnd),
                     bytesProcessed, bytesConsumed, bytesProduced, exceptionData)
+            } finally {
+                releaseArrayRawData(data)
             }
         }
-
+        commitIO()
         if (result == CJTLS_OK) {
             return unsafe { Int32(bytesProcessed.read()) }
         }
-
-        return result
+        result
     }
 
     private func tryWrite(data: Array<Byte>): Int32 {
@@ -360,7 +367,7 @@ class TlsRawSocket <: IOStream & Resource & ToString {
                 exception = unsafe { exceptionData.read().getException(fallback: "Failed to write data.") }
             }
             if (result == CJTLS_NEED_READ) {
-                pendingRead++
+                pendingRead = true
             }
         }
 
@@ -371,7 +378,7 @@ class TlsRawSocket <: IOStream & Resource & ToString {
             throw e
         }
 
-        flush()
+        flushSilent()
         if (result == CJTLS_NEED_READ) {
             fill()
         }
@@ -380,29 +387,22 @@ class TlsRawSocket <: IOStream & Resource & ToString {
     }
 
     private func tryWriteImpl(dataBuffer: Array<Byte>): Int32 {
-        let eof: Int32 = if (readBuffer.eof) {
-            1
-        } else {
-            0
-        }
-
-        // result <- CJTLS_OK | CJTLS_FAIL | CJTLS_EOF | CJTLS_NEED_XXX
-        let result = tryIO<Int32>(dataBuffer) {
-            dataHandle, inputHandle, outputHandle =>
-            // do not allocate here, including boxing and string literals usages
-            // do not throw exceptions here
-            unsafe {
-                CJ_TLS_SslWrite(ssl, dataHandle.pointer, Int32(dataHandle.array.size), inputHandle.pointer,
-                    UIntNative(inputHandle.array.size), eof, outputHandle.pointer, UIntNative(outputHandle.array.size),
+        let size = Int32(min(dataBuffer.size, WRITE_SIZE))
+        let result = unsafe {
+            let data = acquireArrayRawData(dataBuffer)
+            try {
+                CJ_TLS_SslWrite(ssl, data.pointer, size, input + inputStart, UIntNative(inputEnd - inputStart),
+                    eof, output + outputEnd, UIntNative(BUFFER_SIZE - outputEnd),
                     bytesProcessed, bytesConsumed, bytesProduced, exceptionData)
+            } finally {
+                releaseArrayRawData(data)
             }
         }
-
+        commitIO()
         if (result == CJTLS_OK) {
             return unsafe { Int32(bytesProcessed.read()) }
         }
-
-        return result
+        result
     }
 
     private func tryHandshake(): Bool {
@@ -420,7 +420,7 @@ class TlsRawSocket <: IOStream & Resource & ToString {
                     }
                     unsafe { exceptionData.read() }.throwException(fallback: fallbackMessage)
                 case result == CJTLS_OK => return true
-                case result == CJTLS_NEED_READ => pendingRead++
+                case result == CJTLS_NEED_READ => pendingRead = true
                 case _ => ()
             }
 
@@ -429,22 +429,13 @@ class TlsRawSocket <: IOStream & Resource & ToString {
     }
 
     private func tryHandshakeImpl(): Int32 {
-        let eof: Int32 = if (readBuffer.eof) {
-            1
-        } else {
-            0
+        let result = unsafe {
+            CJ_TLS_SslHandshake(ssl, input + inputStart, UIntNative(inputEnd - inputStart), eof,
+                output + outputEnd, UIntNative(BUFFER_SIZE - outputEnd), bytesConsumed, bytesProduced,
+                exceptionData)
         }
-
-        tryIO<Int32>(Array<Byte>()) {
-            _, inputHandle, outputHandle =>
-            // do not allocate here, including boxing and string literals usages
-            // do not throw exceptions here
-            unsafe {
-                CJ_TLS_SslHandshake(ssl, inputHandle.pointer, UIntNative(inputHandle.array.size), eof,
-                    outputHandle.pointer, UIntNative(outputHandle.array.size), bytesConsumed, bytesProduced,
-                    exceptionData)
-            }
-        }
+        commitIO()
+        result
     }
 
     /**
@@ -461,16 +452,13 @@ class TlsRawSocket <: IOStream & Resource & ToString {
         if (firstRecordChecked) {
             return
         }
-        let data = synchronized(sslLock) {
-            readBuffer.data
-        }
-        if (data.size == 0) {
-            return
+        let first = synchronized(sslLock) {
+            if (disposed || inputStart == inputEnd) {
+                return
+            }
+            unsafe { input.read(inputStart) }
         }
         firstRecordChecked = true
-        if (data[0] == 20 || data[0] == 21 || data[0] == 22 || data[0] == 23) {
-            return
-        }
         // Only a value with the high bit set is mishandled by the native layer:
         // it is then misread as a two-byte SSLv2 record length, so the handshake
         // waits for a body that never arrives and neither alerts nor closes.
@@ -478,7 +466,7 @@ class TlsRawSocket <: IOStream & Resource & ToString {
         // rejected there with unexpected_message, and plaintext traffic on this
         // port gets its own specific handshake error, both of which callers rely
         // on -- leave those cases untouched.
-        if (data[0] < 0x80) {
+        if (first < 0x80) {
             return
         }
         // The record layer was never established, so the alert goes out in plaintext.
@@ -489,76 +477,42 @@ class TlsRawSocket <: IOStream & Resource & ToString {
         } catch (_: Exception) {
             ()
         }
-        throw TlsException("Invalid TLS record content type '${data[0]}' in the first record.")
+        throw TlsException("Invalid TLS record content type '${first}' in the first record.")
     }
 
     private func fill(): Unit {
         synchronized(fillLock) {
-            while (let Some(freeSpace) <- unsafe { ifReadNeeded() }) {
-                let result = socketRead(freeSpace)
-                commitRead(result)
-
-                if (result <= 0) {
-                    break
+            synchronized(sslLock) {
+                if (disposed) {
+                    throwClosedException()
+                }
+                // BIO_read reports WANT_READ only after consuming all input.
+                // Another thread may already have fulfilled this request.
+                if (!pendingRead || inputStart != inputEnd || eof != 0) {
+                    return
                 }
             }
-        }
-    }
-
-    private func socketRead(buffer: Array<Byte>): Int64 {
-        try {
-            socket.read(buffer)
-        } catch (e: Exception) {
-            socketReadFailed(e)
-        }
-    }
-
-    private func socketReadFailed(e: Exception): Nothing {
-        synchronized(sslLock) {
-            if (!disposed && !shutdownStarted) {
-                // this is potentially recoverable error
-                pendingRead++
-            }
-        }
-        throw e
-    }
-
-    /**
-     * Try to claim reading job
-     *
-     * @return read buffer of the corresponding size or None if no free space or no pending read requests
-     */
-    private unsafe func ifReadNeeded(): ?Array<Byte> {
-        synchronized(sslLock) {
-            if (disposed) {
-                throwClosedException()
-            }
-
-            if (pendingRead == 0) {
-                return None
-            }
-            pendingRead = 0
-
-            // these compact() and grow() are safe here because we are under sslLock AND fillLock
-            // so nobody can look at bytes except us and we can move and copy
-            if (readBuffer.mayCompact) {
-                readBuffer.compact()
-            }
-            if (!readBuffer.hasFreeSpace) {
-                readBuffer.grow()
-            }
-
-            // only array range computation is under sslLock and this is intentional
-            return readBuffer.freeSpace
-        }
-    }
-
-    private func commitRead(result: Int64) {
-        synchronized(sslLock) {
-            if (result <= 0) {
-                readBuffer.markEof()
-            } else {
-                readBuffer.commit(bytesRead: result)
+            let buffer = incoming.view(BUFFER_SIZE)
+            let result = socket.read(buffer)
+            synchronized(sslLock) {
+                if (disposed) {
+                    throwClosedException()
+                }
+                pendingRead = false
+                if (result <= 0) {
+                    eof = 1
+                    return
+                }
+                if (result > buffer.size) {
+                    throw TlsException("Invalid transport read size.")
+                }
+                unsafe {
+                    let handle = acquireArrayRawData(buffer)
+                    memcpy(input, handle.pointer, UIntNative(result))
+                    releaseArrayRawData(handle)
+                }
+                inputStart = 0
+                inputEnd = result
             }
         }
     }
@@ -575,7 +529,6 @@ class TlsRawSocket <: IOStream & Resource & ToString {
                 var batches = 0
                 while (let Some(batch) <- getOutgoingBatch()) {
                     socketWrite(batch)
-                    commitWritten(batch.size)
                     batches++
                 }
                 if (batches > 0) {
@@ -596,40 +549,17 @@ class TlsRawSocket <: IOStream & Resource & ToString {
         }
     }
 
-    /**
-     * Steal bytes from the native outgoing buffer
-     * It does only steal up to the BUFFER_SIZE bytes, if there are more bytes in the native buffer then
-     * it will only copy BUFFER_SIZE bytes and the remaining bytes will be compacted
-     * (will remain in the native buffer)
-     *
-     * @return batch or None if there are no pending outgoing bytes
-     */
+    // Detach the batch under sslLock. The next SSL operation may immediately
+    // reuse the native bytes, while flushLock preserves transport ordering.
     private func getOutgoingBatch(): ?Array<Byte> {
         synchronized(sslLock) {
-            if (disposed) { // we don't care if shutdownStarted
-                // here we return None instead of error
-                // this makes flushSilent actually silent
+            if (disposed || outputEnd == 0) {
                 return None
             }
-            if (writeBuffer.isEmpty) {
-                return None
-            }
-
-            // this is safe because we are under sslLock AND flushLock
-            // so nobody is looking at bytes, we can move them with no risk
-            if (writeBuffer.mayCompact) {
-                writeBuffer.compact()
-            }
-
-            // here only array range compuation is under the lock
-            // and this is intentional
-            return writeBuffer.data
-        }
-    }
-
-    private func commitWritten(size: Int64) {
-        synchronized(sslLock) {
-            writeBuffer.consumed(size)
+            let batch = outgoing.view(outputEnd)
+            copy(source: output, destination: batch, count: UIntNative(outputEnd))
+            outputEnd = 0
+            return batch
         }
     }
 
@@ -654,7 +584,7 @@ class TlsRawSocket <: IOStream & Resource & ToString {
                 case result == CJTLS_FAIL => exceptionData.read().throwException(fallback: "Failed to shutdown.")
                 case result == CJTLS_NEED_WRITE => false
                 case result == CJTLS_NEED_READ =>
-                    pendingRead++
+                    pendingRead = true
                     false
                 case result == CJTLS_OK => true
                 case _ => true // other states mean we don't care
@@ -663,71 +593,29 @@ class TlsRawSocket <: IOStream & Resource & ToString {
     }
 
     private func tryShutdownImpl(): Int32 {
-        let eof: Int32 = if (readBuffer.eof) {
-            1
-        } else {
-            0
+        let result = unsafe {
+            CJ_TLS_SslShutdown(ssl, input + inputStart, UIntNative(inputEnd - inputStart), eof,
+                output + outputEnd, UIntNative(BUFFER_SIZE - outputEnd), bytesConsumed, bytesProduced,
+                exceptionData)
         }
-
-        tryIO<Int32>(Array<Byte>()) {
-            _, inputHandle, outputHandle =>
-            // do not allocate here, including boxing and string literals usages
-            // do not throw exceptions here
-            unsafe {
-                CJ_TLS_SslShutdown(ssl, inputHandle.pointer, UIntNative(inputHandle.array.size), eof,
-                    outputHandle.pointer, UIntNative(outputHandle.array.size), bytesConsumed, bytesProduced,
-                    exceptionData)
-            }
-        }
+        commitIO()
+        result
     }
 
-    // this should be invoked under sslLock
-    // block should never throw exceptions
-    // block should never allocate, box or use string literals
-    private func tryIO<R>(
-        dataBuffer: Array<Byte>,
-        block: (CPointerHandle<Byte>, CPointerHandle<Byte>, CPointerHandle<Byte>) -> R
-    ): R where R <: CType {
-        // raw - encrypted
-        // data - user data
-
-        if (!writeBuffer.hasFreeSpace) {
-            // this is safe here because we are under sslLock
-            // and the only place we are accessing it without this lock is "socket.write()" in flush()
-            // but it is safe because socket.write() will keep using the old copy and
-            // therefore we don't care as we do copy, not compacting
-            writeBuffer.grow()
-        }
-
-        let rawInput = readBuffer.data
-        let rawOutput = writeBuffer.freeSpace
-
+    // Reset counters after committing so any early native validation failure
+    // before BIO mapping cannot replay stale values.
+    private func commitIO() {
         unsafe {
+            inputStart += Int64(bytesConsumed.read())
+            outputEnd += Int64(bytesProduced.read())
             bytesConsumed.write(0)
             bytesProduced.write(0)
-
-            let dataHandle = acquireArrayRawData(dataBuffer)
-            let inputHandle = acquireArrayRawData(rawInput)
-            let outputHandle = acquireArrayRawData(rawOutput)
-
-            let result = try {
-                block(dataHandle, inputHandle, outputHandle)
-            } finally {
-                releaseArrayRawData(outputHandle)
-                releaseArrayRawData(inputHandle)
-                releaseArrayRawData(dataHandle)
-            }
-
-            readBuffer.consumed(Int64(bytesConsumed.read()))
-            writeBuffer.commit(bytesWritten: Int64(bytesProduced.read()))
-
-            return result
         }
     }
 
     private func tryStartClose(): Bool {
         synchronized(sslLock) {
-            if (disposed) {
+            if (disposed || shutdownStarted) {
                 return false
             }
 
@@ -763,7 +651,7 @@ class TlsRawSocket <: IOStream & Resource & ToString {
             }
 
             disposed = true
-            pendingRead = 0
+            pendingRead = false
             shutdownStarted = true
 
             unsafe {

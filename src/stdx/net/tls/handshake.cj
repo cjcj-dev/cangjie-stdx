@@ -25,13 +25,13 @@ extend TlsContext {
             nativeContext, exception => setCertificateChainAndCallback(nativeContext, chain, exception)
         }
     }
-    func setCertificateChainAndPrivateKey(chain: Array<X509Certificate>, key: PrivateKey): Unit {
+    func setCertificateChainAndPrivateKey(chain: Array<DerBlob>, key: Array<Byte>): Unit {
         withContext<Unit> {
             nativeContext, exception => setCertificateChainAndPrivateKey(nativeContext, chain, key, exception)
         }
     }
 
-    func setDHParam(key: ?DHParameters): Unit {
+    func setDHParamDer(key: ?DerBlob): Unit {
         withContext<Unit> {
             nativeContext, exception => setDHParam(nativeContext, key, exception)
         }
@@ -125,19 +125,19 @@ extend TlsContext {
 
     private func setCertificateChainAndPrivateKey(
         context: CPointer<Ctx>,
-        chain: Array<X509Certificate>,
-        key: PrivateKey,
+        chain: Array<DerBlob>,
+        key: Array<Byte>,
         exception: CPointer<ExceptionData>
     ): Unit {
         if (chain.isEmpty()) {
             throw IllegalArgumentException("Invalid argument 'chain': is empty.")
         }
 
-        setPrivateKeyImpl(context, key.encodeToDer(), exception)
+        setPrivateKeyImpl(context, key, exception)
 
         var ifNotFirst = false
         for (cert in chain) {
-            let entry = PemEntry(PemEntry.LABEL_CERTIFICATE, cert.encodeToDer())
+            let entry = PemEntry(PemEntry.LABEL_CERTIFICATE, cert)
             useAddCertImpl(context, entry, add: ifNotFirst, exception: exception)
             ifNotFirst = true
         }
@@ -162,10 +162,9 @@ extend TlsContext {
 
     private func setPrivateKeyImpl(
         context: CPointer<Ctx>,
-        key: DerBlob,
+        rawContent: Array<Byte>,
         exception: CPointer<ExceptionData>
     ) {
-        let rawContent = key.body
         let rawContentSize = UIntNative(rawContent.size)
         let setKeyResult = unsafe {
             let pinned = acquireArrayRawData(rawContent)
@@ -207,11 +206,11 @@ extend TlsContext {
 
     private func setDHParam(
         context: CPointer<Ctx>,
-        key: ?DHParameters,
+        key: ?DerBlob,
         exception: CPointer<ExceptionData>
     ): Unit {
         let result = if (let Some(v) <- key) {
-            let entry = PemEntry(PemEntry.LABEL_DH_PARAMETERS, v.encodeToDer())
+            let entry = PemEntry(PemEntry.LABEL_DH_PARAMETERS, v)
             unsafe {
                 withPemImpl<Int32>(entry) {
                     pointer, size => CJ_TLS_SetDHParam(context, pointer, size, exception)
