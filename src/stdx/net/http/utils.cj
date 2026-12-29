@@ -336,25 +336,51 @@ class HttpTimer {
     }
 }
 
-// Owned by one HTTP/1 connection. Use the same wall-clock sample for the
-// second and the formatted value, including when the system clock steps.
-class HttpDateCache {
-    private let scratch = "xxx, xx xxx xxxxxxxxxxxxxxxxxxxxxx xx:xx:xx GMT".toArray()
-    private var second = -1
-    private var value = ""
+// The array is private to a published snapshot and never reused for a
+// later second. Align expiry to the next UTC second, not the first GET.
+class CachedHttpDate {
+    let epochSecond: Int64
+    let headerBytes: Array<Byte>
+    let headerStr: String
+    let expires: MonoTime
 
-    func current(): String {
+    init() {
         let now = DateTime.nowUTC()
-        let stamp = now.toUnixTimeStamp().toSeconds()
-        if (second != stamp || value.isEmpty()) {
-            value = getRFC1123String(scratch, t: now).toString()
-            second = stamp
-        }
-        return value
+        expires = MonoTime.now() + (Duration.second - Duration.nanosecond * now.nanosecond)
+        epochSecond = now.toUnixTimeStamp().toSeconds()
+        let scratch = "xxx, xx xxx xxxxxxxxxxxxxxxxxxxxxx xx:xx:xx GMT".toArray()
+        headerBytes = getRFC1123String(scratch, t: now).raw
+        headerStr = unsafe { String.withRawData(headerBytes) }
     }
 }
 
-func getRFC1123String(dateArr: Array<Byte>, t!: DateTime = DateTime.nowUTC()): Str {
+private let httpDate = AtomicReference<CachedHttpDate>(CachedHttpDate())
+private let refreshingDate = AtomicBool(false)
+
+func currentHttpDate(): CachedHttpDate {
+    let cached = httpDate.load()
+    if (MonoTime.now() < cached.expires || !refreshingDate.compareAndSwap(false, true)) {
+        return cached
+    }
+    try {
+        // Another writer may have completed between the load and the CAS.
+        let latest = httpDate.load()
+        if (MonoTime.now() < latest.expires) {
+            return latest
+        }
+        let next = CachedHttpDate()
+        httpDate.store(next)
+        return next
+    } finally {
+        refreshingDate.store(false)
+    }
+}
+
+func getRFC1123String(_: Array<Byte>): Str {
+    Str(currentHttpDate().headerBytes)
+}
+
+func getRFC1123String(dateArr: Array<Byte>, t!: DateTime): Str {
     writeTwoNum(dateArr, t.second, 41)
     writeTwoNum(dateArr, t.minute, 38)
     writeTwoNum(dateArr, t.hour, 35)

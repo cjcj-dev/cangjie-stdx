@@ -10,51 +10,167 @@ package stdx.net.http
 
 import std.io.*
 import std.net.*
+import std.sync.{AtomicInt64, AtomicOptionReference}
+import std.time.MonoTime
 import stdx.log.*
 
-// A parked HTTP/1 server keeps only a small first-read window, its
-// native receive region (on Linux TCP), and a small response window.
-const INITIAL_WINDOW = 256
+private let idleBufsReleaseDelay = Duration.millisecond * 50
+private const BODY_WINDOW = 16 * 1024
 
-// Ownership is scoped to the synchronous socket operation. In particular,
-// a concurrent timeout may close the socket but must never free memory
-// still in use by the runtime. No pointer escapes, even on EOF or error.
-@When[os == "Linux"]
-private func nativeBuffer(size: Int64): CPointer<Byte> {
-    let ptr = LibC.malloc<Byte>(count: size)
-    if (ptr.isNull()) {
-        throw IllegalMemoryException("Cannot allocate HTTP socket buffer.")
+// A slot owns its pointer until an atomic exchange transfers ownership to
+// exactly one caller. No linked-list ABA, unbounded queue or GC finalizer.
+// At most 256 4 KiB windows and 64 16 KiB body windows survive a burst.
+class NativeBufPool {
+    private let slots: Array<AtomicOptionReference<NativeBuf>>
+
+    NativeBufPool(let capacity: Int64, let width: Int64) {
+        slots = Array(64 * width, {_ => AtomicOptionReference<NativeBuf>()})
     }
-    ptr
+
+    func take(): NativeBuf {
+        let start = (Thread.currentThread.id & 63) * width
+        for (i in start..start + width) {
+            if (let Some(buf) <- slots[i].swap(None)) {
+                return buf
+            }
+        }
+        return NativeBuf(capacity)
+    }
+
+    func put(buf: NativeBuf): Unit {
+        let start = (Thread.currentThread.id & 63) * width
+        for (i in start..start + width) {
+            if (slots[i].compareAndSwap(None, Some(buf))) {
+                return
+            }
+        }
+        buf.dispose()
+    }
+
+    func drain(): Unit {
+        for (slot in slots) {
+            if (let Some(buf) <- slot.swap(None)) {
+                buf.dispose()
+            }
+        }
+    }
+}
+
+let httpWindows = NativeBufPool(READ_CHUNK_SIZE, 4)
+let httpBodies = NativeBufPool(BODY_WINDOW, 1)
+
+class NativeBuf {
+    // Account only on allocation and eviction, never on a pool hit.
+    static let liveBytes = AtomicInt64(0)
+    let ptr: CPointer<Byte>
+
+    NativeBuf(let size: Int64) {
+        ptr = LibC.malloc<Byte>(count: size)
+        if (ptr.isNull()) {
+            throw IllegalMemoryException("Cannot allocate HTTP socket buffer.")
+        }
+        liveBytes.fetchAdd(size)
+    }
+
+    func dispose(): Unit {
+        unsafe { LibC.free(ptr) }
+        liveBytes.fetchSub(size)
+    }
+
+    func release(): Unit {
+        match {
+            case size == READ_CHUNK_SIZE => httpWindows.put(this)
+            case size == BODY_WINDOW => httpBodies.put(this)
+            case _ => dispose()
+        }
+    }
+
+    func copyFrom(offset: Int64, src: Array<Byte>): Unit {
+        if (offset < 0 || src.size > size - offset) {
+            throw IndexOutOfBoundsException()
+        }
+        unsafe { copyNative(ptr + offset, src) }
+    }
+
+    func copyTo(offset: Int64, dst: Array<Byte>): Unit {
+        if (offset < 0 || dst.size > size - offset) {
+            throw IndexOutOfBoundsException()
+        }
+        unsafe {
+            for (i in 0..dst.size) {
+                dst[i] = ptr.read(offset + i)
+            }
+        }
+    }
+}
+
+private func takeWindow(size: Int64): NativeBuf {
+    if (size <= WRITE_CHUNK_SIZE) {
+        return httpWindows.take()
+    }
+    if (size <= BODY_WINDOW) {
+        return httpBodies.take()
+    }
+    return NativeBuf(size)
+}
+
+@When[os == "Linux"]
+private func rawTcp(socket: StreamingSocket): ?TcpSocket {
+    socket as TcpSocket
 }
 
 @When[os != "Linux"]
-private func readSocket(socket: StreamingSocket, dst: Array<Byte>): Int64 {
-    socket.read(dst)
+private func rawTcp(_: StreamingSocket): ?TcpSocket {
+    None
 }
 
 @When[os == "Linux"]
+private func receive(tcp: TcpSocket, buf: NativeBuf, len: Int64): Int64 {
+    unsafe { tcp.readRaw(buf.ptr, min(buf.size, len)) }
+}
+
+@When[os != "Linux"]
+private func receive(_: TcpSocket, _: NativeBuf, _: Int64): Int64 {
+    throw UnsupportedException()
+}
+
+@When[os == "Linux"]
+private func sendNative(tcp: TcpSocket, buf: NativeBuf, len: Int64, second!: ?NativeBuf = None,
+    count!: Int64 = 0): Unit {
+    if (len < 0 || len > buf.size || count < 0 || count > (second?.size ?? 0)) {
+        throw IndexOutOfBoundsException()
+    }
+    unsafe {
+        if (let Some(body) <- second) {
+            tcp.writev(buf.ptr, len, body.ptr, count)
+        } else {
+            tcp.writeRaw(buf.ptr, len)
+        }
+    }
+}
+
+@When[os != "Linux"]
+private func sendNative(_: TcpSocket, _: NativeBuf, _: Int64, second!: ?NativeBuf = None,
+    count!: Int64 = 0): Unit {
+    throw UnsupportedException()
+}
+
+// Clients and upgraded connections may outlive the HTTP service. Borrow
+// only for the duration of their synchronous operation.
 private func readSocket(socket: StreamingSocket, dst: Array<Byte>): Int64 {
-    if (let tcp: TcpSocket <- socket) {
-        // readFull can supply an entire HTTP/2 frame or WebSocket message.
-        let capacity = min(dst.size, 64 * 1024)
-        let ptr = nativeBuffer(capacity)
+    if (let Some(tcp) <- rawTcp(socket)) {
+        let buf = takeWindow(min(dst.size, BODY_WINDOW))
         try {
-            unsafe {
-                let n = tcp.readRaw(ptr, capacity)
-                for (i in 0..n) {
-                    dst[i] = ptr.read(i)
-                }
-                return n
-            }
+            let n = receive(tcp, buf, dst.size)
+            buf.copyTo(0, dst[..n])
+            return n
         } finally {
-            unsafe { LibC.free(ptr) }
+            buf.release()
         }
     }
     socket.read(dst)
 }
 
-@When[os == "Linux"]
 private unsafe func copyNative(dst: CPointer<Byte>, data: Array<Byte>): Unit {
     // Keep the input movable even for large bodies. Copy in groups of
     // eight without assuming alignment of the second iovec.
@@ -78,67 +194,37 @@ private unsafe func copyNative(dst: CPointer<Byte>, data: Array<Byte>): Unit {
     }
 }
 
-@When[os != "Linux"]
-private func writeSocket(socket: StreamingSocket, data: Array<Byte>, body!: Array<Byte> = Str.empty.raw): Unit {
-    socket.write(data)
-    if (!body.isEmpty()) {
-        socket.write(body)
-    }
-}
-
-@When[os == "Linux"]
-private func writeSocket(socket: StreamingSocket, data: Array<Byte>, body!: Array<Byte> = Str.empty.raw): Unit {
-    if (let tcp: TcpSocket <- socket && !data.isEmpty()) {
-        let ptr = nativeBuffer(data.size + body.size)
-        try {
-            unsafe {
-                copyNative(ptr, data)
-                if (body.isEmpty()) {
-                    tcp.writeRaw(ptr, data.size)
-                } else {
-                    let second = ptr + data.size
-                    copyNative(second, body)
-                    tcp.writev(ptr, data.size, second, body.size)
-                }
-            }
-        } finally {
-            unsafe { LibC.free(ptr) }
-        }
-        return
-    }
-    socket.write(data)
-    if (!body.isEmpty()) {
-        socket.write(body)
-    }
-}
-
-/**
- * BufferedReader - Used to represent the conn(e.g. a tcp socket connection) message
- */
 class BufferedReader {
-    private let initial: Array<Byte>
-    var buf: Array<Byte>
     let socket: StreamingSocket
-
-    // starting point for reading data out from this BufferedReader
+    private var buf: Array<Byte>
+    private var window: ?NativeBuf = None
+    var tcp: ?TcpSocket = None
     var curRead: Int64 = 0
-    // starting point for writing data into this BufferedReader
     var curWrite: Int64 = 0
 
     var _logger: ?Logger = None
 
     init(socket: StreamingSocket, initialSize: Int64) {
         this.socket = socket
-        initial = Array<Byte>(initialSize, repeat: 0)
-        buf = initial
+        buf = if (initialSize == 0) { Str.empty.raw } else { Array<Byte>(initialSize, repeat: 0) }
     }
 
-    func idle(): Unit {
-        if (remainingData == 0) {
-            reset()
-            if (buf.size > initial.size) {
-                buf = initial
+    // Only the serving coroutine releases windows. A concurrent timeout
+    // or shutdown may close the socket while readRaw is still using one.
+    func releaseWindow(preserve!: Bool = false): Unit {
+        if (let Some(w) <- window) {
+            if (preserve && remainingData > 0) {
+                // An upgrade transfers any read-ahead to the new owner.
+                buf = Array<Byte>(remainingData, repeat: 0)
+                w.copyTo(curRead, buf)
+                curWrite = buf.size
+                curRead = 0
+            } else {
+                buf = Str.empty.raw
+                reset()
             }
+            window = None
+            w.release()
         }
     }
 
@@ -151,52 +237,79 @@ class BufferedReader {
         }
     }
 
-    // boundary of both reading and writing out from or into this BufferedReader
-    prop end: Int64 {
-        get() {
-            return buf.size
-        }
-    }
-
     prop remainingData: Int64 {
         get() {
             return curWrite - curRead
         }
     }
 
-    prop remainingCap: Int64 {
-        get() {
-            return end - curWrite
+    func fill(): Int64 {
+        reset()
+        if (let Some(sock) <- tcp) {
+            let w = window ?? httpWindows.take()
+            window = w
+            curWrite = receive(sock, w, READ_CHUNK_SIZE)
+        } else {
+            if (buf.isEmpty()) {
+                buf = Array<Byte>(256, repeat: 0)
+            } else if (buf.size < READ_CHUNK_SIZE) {
+                buf = Array<Byte>(READ_CHUNK_SIZE, repeat: 0)
+            }
+            curWrite = readSocket(socket, buf)
         }
+        checkEof()
+        return curWrite
     }
 
-    func fill(): Int64 {
-        let readBytes = readSocket(socket, getWriteBuffer())
-        if (readBytes == 0) {
+    private func checkEof(): Unit {
+        if (curWrite == 0) {
             if (logger.enabled(LogLevel.TRACE)) {
                 httpLogTrace(logger, "[BufferedReader#fill] prepare to close socket")
             }
-            socket.close() // make sure the socket is closed
+            socket.close()
             throw ConnectionException("Socket is closed.")
         }
-        curWrite += readBytes
-        return readBytes
     }
 
-    private func getWriteBuffer(): Array<Byte> {
-        if (curRead > 0 && curRead == curWrite) { // data has been read
+    func idle(): Unit {
+        if (remainingData == 0) {
             reset()
-            if (buf.size < READ_CHUNK_SIZE) {
-                buf = Array<Byte>(READ_CHUNK_SIZE, repeat: 0)
-            }
+            buf = Str.empty.raw
         }
-        return buf.slice(curWrite, remainingCap)
+    }
+
+    func waitForByte(): Unit {
+        reset()
+        buf = Array<Byte>(1, repeat: 0)
+        // TcpSocket.read releases its temporary array handle before parking.
+        curWrite = socket.read(buf)
+        checkEof()
     }
 
     func tryReadLine(): Str {
         let beg = curRead
         let limit = curWrite
         var pos = beg
+        if (let Some(w) <- window) {
+            // Str requires a managed array. Materialize only the current
+            // line, never a second copy of the entire receive window.
+            unsafe {
+                while (pos < limit) {
+                    pos++
+                    if (w.ptr.read(pos - 1) == LF) {
+                        break
+                    }
+                }
+            }
+            let len = pos - beg
+            if (buf.size < len) {
+                buf = Array<Byte>(max(256i64, len), repeat: 0)
+            }
+            let line = buf[..len]
+            w.copyTo(beg, line)
+            curRead = pos
+            return Str(line)
+        }
         while (pos < limit) {
             let b = buf[pos]
             pos++
@@ -209,13 +322,13 @@ class BufferedReader {
     }
 
     func read(buf: Array<Byte>): Int64 {
-        if (remainingData <= 0) { // no data to read
-            return 0
+        let len = min(buf.size, remainingData)
+        if (let Some(w) <- window) {
+            w.copyTo(curRead, buf[..len])
+        } else {
+            this.buf.copyTo(buf, curRead, 0, len)
         }
-        let beg = curRead
-        let len = min(buf.size, curWrite - beg)
-        this.buf.copyTo(buf, beg, 0, len)
-        curRead = beg + len
+        curRead += len
         return len
     }
 
@@ -237,9 +350,72 @@ class BufferedWriter {
         }
     }
 
-    func idle(): Unit {
-        if (curWrite == 0 && !storage.isEmpty()) {
+    var tcp: ?TcpSocket = None
+    private var window: ?NativeBuf = None
+    private var bodyWindow: ?NativeBuf = None
+
+    func releaseWindows(): Unit {
+        if (let Some(w) <- window) {
+            window = None
+            w.release()
+        }
+        if (let Some(w) <- bodyWindow) {
+            bodyWindow = None
+            w.release()
+        }
+        if (curWrite == 0) {
             storage = Str.empty.raw
+        }
+    }
+
+    func headerWindow(): NativeBuf {
+        let w = window ?? httpWindows.take()
+        window = w
+        return w
+    }
+
+    private func largeWindow(size: Int64): NativeBuf {
+        if (let Some(w) <- bodyWindow) {
+            if (w.size >= size) {
+                return w
+            }
+            bodyWindow = None
+            w.release()
+        }
+        let w = takeWindow(size)
+        bodyWindow = w
+        return w
+    }
+
+    func sendResponse(head: NativeBuf, len: Int64, body: Array<Byte>): Unit {
+        let sock = tcp.getOrThrow()
+        if (body.size <= head.size - len) {
+            head.copyFrom(len, body)
+            sendNative(sock, head, len + body.size)
+        } else {
+            // HttpRawBody is movable. Stage it once in a separate reusable
+            // region so neither iovec needs a GC pin during a blocked send.
+            let second = largeWindow(body.size)
+            second.copyFrom(0, body)
+            sendNative(sock, head, len, second: second, count: body.size)
+        }
+    }
+
+    func send(data: Array<Byte>): Unit {
+        if (let Some(sock) <- tcp) {
+            let w = if (data.size <= WRITE_CHUNK_SIZE) { headerWindow() } else { largeWindow(data.size) }
+            w.copyFrom(0, data)
+            sendNative(sock, w, data.size)
+        } else if (let Some(sock) <- rawTcp(socket)) {
+            let w = takeWindow(data.size)
+            try {
+                w.copyFrom(0, data)
+                sendNative(sock, w, data.size)
+            } finally {
+                w.release()
+            }
+        } else {
+            socket.write(data)
         }
     }
 
@@ -263,7 +439,7 @@ class BufferedWriter {
     func write(data: Array<Byte>): Unit {
         if ((WRITE_CHUNK_SIZE - curWrite) < data.size) {
             flush()
-            writeSocket(socket, data)
+            send(data)
             return
         }
         data.copyTo(buf, 0, curWrite, data.size)
@@ -322,7 +498,7 @@ class BufferedWriter {
     }
 
     func flush(): Unit {
-        writeSocket(socket, buf[..curWrite])
+        send(buf[..curWrite])
         curWrite = 0
     }
 }
@@ -441,12 +617,67 @@ class BufferedConn <: StreamingSocket {
 
     public func write(buffer: Array<Byte>): Unit {
         if (buffer.size > 0) {
-            writeSocket(socket, buffer)
+            bufferedWriter.send(buffer)
         }
     }
 
-    func writeResponse(head: Array<Byte>, body: Array<Byte>): Unit {
-        writeSocket(socket, head, body: body)
+    func enableServerWindows(): Unit {
+        let tcp = rawTcp(socket)
+        bufferedReader.tcp = tcp
+        bufferedWriter.tcp = tcp
+    }
+
+    func detachServerWindows(upgrading!: Bool = false): Unit {
+        if (bufferedReader.tcp.isNone()) {
+            return
+        }
+        bufferedReader.releaseWindow(preserve: upgrading)
+        bufferedWriter.releaseWindows()
+        bufferedReader.tcp = None
+        bufferedWriter.tcp = None
+    }
+
+    // Called before the first request too, so silent new peers cannot
+    // hold a receive window indefinitely. Never discard a pipelined byte.
+    func waitForRequest(): Unit {
+        if (bufferedReader.tcp.isNone()) {
+            bufferedReader.idle()
+            bufferedWriter.releaseWindows()
+            return
+        }
+        if (bufferedReader.remainingData != 0 || bufferedWriter.curWrite != 0) {
+            return
+        }
+        let original = socket.readTimeout
+        if (let Some(limit) <- original && limit <= idleBufsReleaseDelay) {
+            fill()
+            return
+        }
+        let start: ?MonoTime = if (original.isSome()) { Some(MonoTime.now()) } else { None }
+        try {
+            socket.readTimeout = idleBufsReleaseDelay
+            try {
+                fill()
+                return
+            } catch (e: SocketTimeoutException) {
+                if (let Some(limit) <- original) {
+                    let left = limit - (MonoTime.now() - start.getOrThrow())
+                    if (left <= Duration.Zero) {
+                        throw e
+                    }
+                    socket.readTimeout = left
+                } else {
+                    socket.readTimeout = None
+                }
+            }
+            bufferedReader.releaseWindow()
+            bufferedWriter.releaseWindows()
+            bufferedReader.waitForByte()
+        } finally {
+            if (!socket.isClosed()) {
+                socket.readTimeout = original
+            }
+        }
     }
 
     // chunk = chunk-size CRLF chunk-data CRLF, RFC 9112 7.1.

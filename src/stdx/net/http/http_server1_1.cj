@@ -41,8 +41,15 @@ class HttpServer1 <: ProtocolService {
         httpConn.maxRequestBodySize = maxRequestBodySize
         httpConn.logger = logger
 
-        while (!server.quit.load() && !quit && !httpConn.isClosed()) {
-            process(httpConn)
+        try {
+            while (!server.quit.load() && !quit && !httpConn.isClosed()) {
+                process(httpConn)
+            }
+        } finally {
+            keepAliveTimer.cancel()
+            synchronized(httpConn.writerMtx) {
+                httpConn.conn.detachServerWindows()
+            }
         }
     }
 
@@ -118,7 +125,6 @@ class HttpServer1 <: ProtocolService {
             return quitAndClose()
         }
 
-        httpConn.idle()
         let timeout = keepAliveTimeout(request)
         if (timeout != Duration.Max) {
             keepAliveTimer = HttpTimer(start: timeout, task: quitAndClose)
@@ -191,24 +197,31 @@ class HttpServer1 <: ProtocolService {
     }
 }
 
-// Never flush a partial header. Large header storage is request-scoped.
+// Never flush a partial header. Write directly into the native send
+// window on TCP. Other transports and oversized headers use an array.
 private class ResponseBuffer <: HeaderBuffer {
-    private let initial = Array<Byte>(INITIAL_WINDOW, repeat: 0)
-    private var data: Array<Byte>
+    private var data = Str.empty.raw
+    private var head: ?NativeBuf = None
     private var size = 0
 
-    init() {
-        data = initial
+    func begin(conn: BufferedConn): Unit {
+        if (conn.bufferedWriter.tcp.isSome()) {
+            head = conn.bufferedWriter.headerWindow()
+        }
     }
 
     func reset(): Unit {
         size = 0
-        data = initial
+        head = None
+        data = Str.empty.raw
     }
 
     func send(conn: BufferedConn, body: Str): Unit {
-        if (body.size > WRITE_CHUNK_SIZE) {
-            conn.writeResponse(data[..size], body.raw)
+        if (let Some(w) <- head) {
+            conn.bufferedWriter.sendResponse(w, size, body.raw)
+        } else if (body.size > WRITE_CHUNK_SIZE) {
+            conn.write(data[..size])
+            conn.write(body.raw)
         } else {
             append(body)
             conn.write(data[..size])
@@ -220,13 +233,23 @@ private class ResponseBuffer <: HeaderBuffer {
     }
 
     public func append(str: Str): Unit {
-        if (size + str.size > data.size) {
-            let larger = Array<Byte>(max(data.size * 2, size + str.size), repeat: 0)
+        let required = size + str.size
+        if (let Some(w) <- head) {
+            if (required <= w.size) {
+                w.copyFrom(size, str.raw)
+                size = required
+                return
+            }
+            data = Array<Byte>(max(w.size * 2, required), repeat: 0)
+            w.copyTo(0, data[..size])
+            head = None
+        } else if (required > data.size) {
+            let larger = Array<Byte>(max(256i64, max(data.size * 2, required)), repeat: 0)
             data.copyTo(larger, 0, 0, size)
             data = larger
         }
         str.raw.copyTo(data, 0, size, str.size)
-        size += str.size
+        size = required
     }
 }
 
@@ -241,7 +264,6 @@ class HttpEngineConn1 <: HttpEngineConn & BodyProviderConn {
     var writeTimer = HttpTimer.empty
 
     private var internalHeaders: ?HttpHeaders = None
-    private let date = HttpDateCache()
     // Retain only small immutable copies, never a view of the read buffer.
     // Avoid retaining credentials, cookies or arbitrary extension values.
     private var lastHost = ""
@@ -282,13 +304,9 @@ class HttpEngineConn1 <: HttpEngineConn & BodyProviderConn {
 
     init(socket: StreamingSocket) {
         remoteAddress = socket.remoteAddress
-        conn = BufferedConn(socket, initialSize: INITIAL_WINDOW)
+        conn = BufferedConn(socket, initialSize: 0)
+        conn.enableServerWindows()
         responseBuffer = ResponseBuffer()
-    }
-
-    func idle(): Unit {
-        conn.bufferedReader.idle()
-        conn.bufferedWriter.idle()
     }
 
     public prop clientCertificate: ?Array<Certificate> {
@@ -302,6 +320,7 @@ class HttpEngineConn1 <: HttpEngineConn & BodyProviderConn {
 
     public func getSocket(): StreamingSocket {
         writeTimer.cancel()
+        conn.detachServerWindows(upgrading: true)
         return conn
     }
 
@@ -344,6 +363,7 @@ class HttpEngineConn1 <: HttpEngineConn & BodyProviderConn {
             if (readTimeout != Duration.Max) {
                 readTimer = setReadTimout()
             }
+            conn.waitForRequest()
             // 1. read request line
             let (line, method, requestTarget, version) = readRequestLine()
             // 2. read headers
@@ -891,7 +911,7 @@ class HttpEngineConn1 <: HttpEngineConn & BodyProviderConn {
         }
         checkConnection(headers)
 
-        headers.set(Str("date"), date.current())
+        headers.set(Str("date"), currentHttpDate().headerStr)
 
         // check the logic of "content-length" and "transfer-encoding" in response header
         var (contentLength, chunked) = checkClAndTe(headers)
@@ -1026,13 +1046,14 @@ class HttpEngineConn1 <: HttpEngineConn & BodyProviderConn {
     private func writeSimpleResponse(headers: ?HttpHeaders, request: HttpRequest, raw: HttpRawBody): Unit {
         let connection = if (request.isPersistent) { "keep-alive" } else { "close" }
         let length = lengthText(raw.length)
-        let now = date.current()
+        let now = currentHttpDate()
         let buf = responseBuffer
+        buf.begin(conn)
         try {
             buf.append("HTTP/1.1 200 OK\r\n")
             if (let Some(h) <- headers) {
                 // Preserve header mutations visible through setHeaders/build.
-                h.setResponseFields(connection, now, length)
+                h.setResponseFields(connection, now.headerStr, length)
                 if (let Some(value) <- h.slot(HDR_CONTENT_TYPE)) {
                     buf.append("content-type: ")
                     value.writeTo(buf)
@@ -1042,7 +1063,7 @@ class HttpEngineConn1 <: HttpEngineConn & BodyProviderConn {
             buf.append("connection: ")
             buf.append(connection)
             buf.append("\r\ndate: ")
-            buf.append(now)
+            buf.append(Str(now.headerBytes))
             buf.append("\r\ncontent-length: ")
             buf.append(length)
             buf.append("\r\n\r\n")
@@ -1065,17 +1086,19 @@ class HttpEngineConn1 <: HttpEngineConn & BodyProviderConn {
                 throw HttpException("Response requires Content-Length header or chunked encoding.")
             }
 
-            let connId = ThreadContext.connId
-            writeTimer = HttpTimer(
-                start: writeTimeout,
-                task: {
-                    =>
-                        ThreadContext.connId = connId // set connection id for logger
-                        httpLogWarn(logger, "[HttpEngineConn1#writeResponse writeTimer] write response timeout")
-                        close()
-                        ThreadContext.connId = None // clear connection id
-                }
-            )
+            if (writeTimeout != Duration.Max) {
+                let connId = ThreadContext.connId
+                writeTimer = HttpTimer(
+                    start: writeTimeout,
+                    task: {
+                        =>
+                            ThreadContext.connId = connId // set connection id for logger
+                            httpLogWarn(logger, "[HttpEngineConn1#writeResponse writeTimer] write response timeout")
+                            close()
+                            ThreadContext.connId = None // clear connection id
+                    }
+                )
+            }
 
             let combine = !chunked && request.method != "HEAD" && cl == bodyData.size
             writeResponseHead(response, body: if (combine) { Str(bodyData) } else { Str.empty })
@@ -1176,6 +1199,7 @@ class HttpEngineConn1 <: HttpEngineConn & BodyProviderConn {
 
     func writeResponseHead(response: HttpResponse, body!: Str = Str.empty): Unit {
         let buf = responseBuffer
+        buf.begin(conn)
         try {
             if (response.version == HTTP1_1 && response.status == HttpStatusCode.STATUS_OK) {
                 buf.append("HTTP/1.1 200 OK\r\n")
