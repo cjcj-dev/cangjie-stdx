@@ -77,15 +77,31 @@ func getString(str: Str): String {
     return str.toString()
 }
 
+// Validate and fold a caller-owned field name in one scan. Lowercase names
+// borrow the immutable String. Only allocate after the first uppercase byte.
 func toLowerCaseStr(str: String): Str {
-    if (!str.hasUpper()) {
-        return Str(str)
+    if (str == "Content-Type" || str == "content-type") {
+        return Str("content-type")
     }
-    if (let Some(v) <- stringTable.get(Str(str))) {
-        return Str(v)
-    } else {
-        return Str(str.toAsciiLower())
+    var name = Str(str)
+    if (name.isEmpty()) {
+        throw HttpException("Invalid header name: '${str}'.")
     }
+    var copied = false
+    for (i in 0..name.size) {
+        let b = name[i]
+        if (!isHttpTokenByte(b)) {
+            throw HttpException("Invalid header name: '${str}'.")
+        }
+        if (b.isAsciiUpperCase()) {
+            if (!copied) {
+                name = name.clone()
+                copied = true
+            }
+            name.raw[i] = b + (b'a' - b'A')
+        }
+    }
+    return name
 }
 
 extend String {
@@ -199,17 +215,20 @@ private func hasNoLeadingZeros(s: String): Bool {
 
 func checkCl(hv: HeaderValue, headers: HttpHeaders): Int64 {
     let clStr = checkFirstClStr(hv.single) ?? throw HttpException("Invalid content-length value.")
-    if (!hasNoLeadingZeros(clStr.toString())) {
+    let text = if (clStr.size == hv.single.size) { hv.single } else { clStr.toString() }
+    if (!hasNoLeadingZeros(text)) {
         throw HttpException("Invalid content-length: contains leading zeros.")
     }
-    let cl = Int64.tryParse(clStr.toString()) ?? throw HttpException("Invalid content-length value.")
+    let cl = Int64.tryParse(text) ?? throw HttpException("Invalid content-length value.")
     if (cl < 0) {
         throw HttpException("Invalid content-length: value is negative.")
     }
     for (i in 0..hv.extra.size) {
         checkOtherClStr(hv.extra[i], clStr)
     }
-    headers.set("content-length", clStr.toString()) // a new String
+    if (!hv.isSingle() || text.size != hv.single.size) {
+        headers.set(Str("content-length"), text)
+    }
     return cl
 }
 

@@ -233,7 +233,7 @@ class ScriptedSocket <: StreamingSocket {
         written.add(all: buffer)
         writeSizes.add(buffer.size)
         let tail = written.size - LAST_CHUNK.size
-        if (tail >= 0 && String.fromUtf8(written.toArray()[tail..]) == LAST_CHUNK) {
+        if (!responseReady.load() && tail >= 0 && String.fromUtf8(written.toArray()[tail..]) == LAST_CHUNK) {
             responseReady.store(true)
         }
     }
@@ -340,17 +340,20 @@ class ScriptedListener <: ServerSocket {
 
 // Sends `request` to a server whose handler writes `chunks` one by one.
 func respond(request: String, step: Int64, chunks: Array<String>): ScriptedSocket {
-    let socket = ScriptedSocket(request, step)
-    let server = ServerBuilder().listener(ScriptedListener(socket)).build()
-    server.logger.level = LogLevel.OFF
-    server.distributor.register("/") {
-        ctx =>
+    return respondWith(request, step) { ctx =>
         ctx.responseBuilder.header("transfer-encoding", "chunked")
         let writer = HttpResponseWriter(ctx)
         for (chunk in chunks) {
             writer.write(chunk.toArray())
         }
     }
+}
+
+func respondWith(request: String, step: Int64, handler: (HttpContext) -> Unit): ScriptedSocket {
+    let socket = ScriptedSocket(request, step)
+    let server = ServerBuilder().listener(ScriptedListener(socket)).build()
+    server.logger.level = LogLevel.OFF
+    server.distributor.register("/", handler)
     let serving = spawn {
         server.serve()
     }
@@ -381,6 +384,78 @@ func testServer(): Unit {
             let status = String.fromUtf8(rejected.written.toArray())
             expect(status.startsWith("HTTP/1.1 400 Bad Request\r\n"), "server_bare_${name}_${step}")
         }
+    }
+}
+
+func testFixedResponses(): Unit {
+    let get = "GET / HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n"
+    for (size in [0, 10, 4096, 4097]) {
+        let body = repeated("x", size)
+        let socket = respondWith(get, 3) { ctx =>
+            ctx.responseBuilder.header("Set-Cookie", "a=1").header("set-cookie", "b=2").body(body)
+        }
+        let wire = String.fromUtf8(socket.written.toArray())
+        expect(wire.contains("content-length: ${size}\r\n"), "fixed_length_${size}")
+        expect(wire.contains("set-cookie: a=1\r\nset-cookie: b=2\r\n"), "fixed_cookies_${size}")
+        expect(wire.endsWith("\r\n\r\n${body}"), "fixed_wire_${size}")
+        if (size <= 4096) {
+            expect(socket.writeSizes.size == 1, "fixed_single_write_${size}")
+        }
+    }
+
+    let binary: Array<Byte> = [0, 255, 13, 10, 128]
+    let raw = respondWith(get, 2) { ctx => ctx.responseBuilder.body(binary) }
+    let data = raw.written.toArray()
+    expect(raw.writeSizes.size == 1 && data[data.size - binary.size..] == binary, "fixed_binary")
+    let stream = respondWith(get, 1) { ctx =>
+        ctx.responseBuilder.header("Content-Length", "5").body(SteppedInput("abcdef", 2))
+    }
+    expect(stream.writeSizes.size == 1, "fixed_stream_single_write")
+    expect(String.fromUtf8(stream.written.toArray()).endsWith("\r\n\r\nabcde"), "fixed_stream_prefix")
+
+    // A short declared length must restrict the coalesced bytes too.
+    let short = respondWith(get, 1) { ctx =>
+        ctx.responseBuilder.header("Content-Length", "3").body("abcdef")
+    }
+    expect(String.fromUtf8(short.written.toArray()).endsWith("\r\n\r\nabc"), "fixed_prefix")
+    let writer = respondWith(get, 3) { ctx =>
+        ctx.responseBuilder.header("Content-Length", "3")
+        HttpResponseWriter(ctx).write("abc".toArray())
+    }
+    expect(writer.writeSizes.size == 1, "fixed_writer_single_write")
+    expect(String.fromUtf8(writer.written.toArray()).endsWith("\r\n\r\nabc"), "fixed_writer_no_last_chunk")
+
+    // Force a refill between requests. A custom name must survive the next
+    // read, and a HEAD response cannot leave body bytes before the next status.
+    let first = "HEAD / HTTP/1.1\r\nHost: a\r\nX-MiXeD: first\r\n\r\n"
+    let second = "PATCH / HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n"
+    let previous = ArrayList<HttpHeaders>()
+    let pipeline = respondWith(first + second, 7) { ctx =>
+        if (ctx.request.method == "HEAD") {
+            previous.add(ctx.request.headers)
+            ctx.responseBuilder.status(404).body("absent")
+        } else {
+            let value = previous[0].getFirst("x-mixed") ?? "missing"
+            ctx.responseBuilder.body("${ctx.request.method} ${value}")
+        }
+    }
+    let wire = String.fromUtf8(pipeline.written.toArray())
+    expect(pipeline.writeSizes.size == 2, "pipeline_write_count")
+    expect(wire.contains("\r\n\r\nHTTP/1.1 200 OK\r\n"), "pipeline_no_head_body")
+    expect(wire.endsWith("\r\n\r\nPATCH first"), "pipeline_stable_headers")
+    let empty = respondWith(get, 2) { ctx => ctx.responseBuilder.status(204).body("ignored") }
+    let emptyWire = String.fromUtf8(empty.written.toArray())
+    expect(emptyWire.endsWith("\r\n\r\n") && !emptyWire.contains("content-length:"), "no_content_framing")
+}
+
+func testInvalidFields(): Unit {
+    for ((name, field) in [("empty", ": x"), ("space", "x : y"), ("control", "x: \u{b}v"),
+        ("duplicate", "hOst: b"), ("length", "content-length: "),
+        ("conflict", "Content-Length: 1\r\nTransfer-Encoding: chunked")]) {
+        let request = "GET / HTTP/1.1\r\nHost: a\r\n${field}\r\n\r\n"
+        let socket = respond(request, 2, ["ok"])
+        let wire = String.fromUtf8(socket.written.toArray())
+        expect(wire.startsWith("HTTP/1.1 400 Bad Request\r\n"), "invalid_field_${name}")
     }
 }
 
@@ -417,6 +492,8 @@ main(): Int64 {
     testHttpRead()
     testHttpWrite()
     testServer()
+    testFixedResponses()
+    testInvalidFields()
     println("stdx_stream_scan_test: total=${totalChecks} failed=${failedChecks}")
     return if (failedChecks == 0) {
         0

@@ -8,17 +8,24 @@
 
 package stdx.net.http
 
-const HTTP_TOKEN_LOW_MASK: UInt64 = 0x03FF_6CFA_0000_0000u64
-const HTTP_TOKEN_HIGH_MASK: UInt64 = 0x57FF_FFFF_C7FF_FFFEu64
+// RFC 9110 sections 5.5 and 5.6.2. A tchar is also allowed in field
+// content. HTAB, SP and obs-text are permitted in values, never in names.
+private const FIELD_VALUE = 1u8
+private const FIELD_TOKEN = 2u8
+private let fieldBytes = Array<Byte>(256, {i =>
+    let b = Byte(i)
+    if (b.isAsciiNumberOrLetter()) {
+        return FIELD_VALUE | FIELD_TOKEN
+    }
+    match (b) {
+        case b'!' | b'#' | b'$' | b'%' | b'&' | b'\'' | b'*' | b'+' | b'-' | b'.' | b'^' | b'_' | b'`' | b'|' | b'~' =>
+            FIELD_VALUE | FIELD_TOKEN
+        case _ => if ((b >= 0x20 && b != 0x7f) || b == b'\t') { FIELD_VALUE } else { 0u8 }
+    }
+})
 
 func isHttpTokenByte(b: Byte): Bool {
-    if (b < 64u8) {
-        return ((HTTP_TOKEN_LOW_MASK >> UInt64(b)) & 1u64) != 0u64
-    }
-    if (b < 128u8) {
-        return ((HTTP_TOKEN_HIGH_MASK >> UInt64(b - 64u8)) & 1u64) != 0u64
-    }
-    return false
+    (fieldBytes[Int64(b)] & FIELD_TOKEN) != 0
 }
 
 /**
@@ -61,8 +68,7 @@ struct Str <: ToString & Equatable<Str> & Hashable {
 
     func isValidHeaderValue(): Bool {
         for (i in 0..size) {
-            let b = raw[i]
-            if ((b < 0x20u8 && b != 0x09u8) || b == 0x7fu8) {
+            if ((fieldBytes[Int64(raw[i])] & FIELD_VALUE) == 0) {
                 return false
             }
         }
@@ -78,10 +84,11 @@ struct Str <: ToString & Equatable<Str> & Hashable {
             return None
         }
 
-        for (i in beg..size where raw[i] == b) {
-            return slice(beg, end: i)
+        var end = beg
+        while (end < size && raw[end] != b) {
+            end++
         }
-        return slice(beg)
+        return Str(raw[beg..end])
     }
 
     func splitLast(b: Byte): Str {
@@ -103,7 +110,14 @@ struct Str <: ToString & Equatable<Str> & Hashable {
     }
 
     func splitAnyMatch(b: Byte, sub: Str): Bool {
-        return !splitAllMatch(b, {str => str.trim() != sub})
+        var beg = 0
+        while (let Some(part) <- splitFirst(b, beg)) {
+            if (part.trim() == sub) {
+                return true
+            }
+            beg += part.size + 1
+        }
+        return false
     }
 
     func contains(b: Byte): Bool {
@@ -230,8 +244,13 @@ struct Str <: ToString & Equatable<Str> & Hashable {
     }
 }
 
-extend StringBuilder {
-    func append(str: Str) {
+interface HeaderBuffer {
+    func append(str: String): Unit
+    func append(str: Str): Unit
+}
+
+extend StringBuilder <: HeaderBuffer {
+    public func append(str: Str) {
         unsafe { appendFromUtf8Unchecked(str.raw) }
     }
 }

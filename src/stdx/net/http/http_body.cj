@@ -404,7 +404,7 @@ class HttpChunkedBodyProvider <: InputStream & Resource {
             }
 
             let (name, value) = parseAndCheckHeaderLine(trailerLine, isReq)
-            if (validTrailerName(name)) {
+            if (!value.isEmpty() && !trailerNameForbidden(name)) {
                 trailer.add(name, value)
             }
         }
@@ -428,13 +428,6 @@ class HttpChunkedBodyProvider <: InputStream & Resource {
             case rsp: HttpResponse => rsp._bodySize = contentLength
             case _ => ()
         }
-    }
-
-    private func validTrailerName(name: String): Bool {
-        // forbidden fields are rejected regardless of any "Trailer" declaration;
-        // the declaration is an optional hint (RFC 9110 6.5.1) and is not
-        // enforced: undeclared (non-forbidden) entries are kept
-        return !trailerNameForbidden(Str(name))
     }
 
     /// Throws:
@@ -523,7 +516,7 @@ class HttpExpectBodyProvider <: InputStream {
             if (!respondedContinue && !ctx.responseFlushedByUser && !ctx.upgraded && !ctx.responded) {
                 // response 100-continue
                 let response = HttpResponseBuilder().version(request.version).status(100).build()
-                conn.writeWithoutBody(response)
+                conn.writeResponseHead(response)
                 respondedContinue = true
             }
         }

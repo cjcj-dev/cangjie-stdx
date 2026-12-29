@@ -321,8 +321,25 @@ class HttpTimer {
     }
 }
 
-func getRFC1123String(dateArr: Array<Byte>): Str {
-    let t = DateTime.nowUTC()
+// Owned by one HTTP/1 connection. Use the same wall-clock sample for the
+// second and the formatted value, including when the system clock steps.
+class HttpDateCache {
+    private let scratch = "xxx, xx xxx xxxxxxxxxxxxxxxxxxxxxx xx:xx:xx GMT".toArray()
+    private var second = -1
+    private var value = ""
+
+    func current(): String {
+        let now = DateTime.nowUTC()
+        let stamp = now.toUnixTimeStamp().toSeconds()
+        if (second != stamp || value.isEmpty()) {
+            value = getRFC1123String(scratch, t: now).toString()
+            second = stamp
+        }
+        return value
+    }
+}
+
+func getRFC1123String(dateArr: Array<Byte>, t!: DateTime = DateTime.nowUTC()): Str {
     writeTwoNum(dateArr, t.second, 41)
     writeTwoNum(dateArr, t.minute, 38)
     writeTwoNum(dateArr, t.hour, 35)
@@ -381,53 +398,75 @@ func parseAndCheckResponseLine(line: Str): (String, UInt16) {
     return (version, statusCode)
 }
 
-func parseAndCheckRequestLine(line: Str): (String, String, String) {
-    // parse and check method
-    let method = line.splitFirst(WS) ?? throw HttpStatusException(HttpStatusCode.STATUS_BAD_REQUEST, // cjlint-ignore !G.EXP.03
-        "Invalid request method, request line: '${line}'.")
-    if (method.isEmpty() || !method.isValidToken()) { // cjlint-ignore !G.EXP.03
-        throw HttpStatusException(HttpStatusCode.STATUS_METHOD_NOT_ALLOWED, "Invalid request method: '${method}'.")
+// The request owns the complete line for HttpRequest.toString(). Slice
+// that immutable copy and keep common method names as literals.
+func parseAndCheckRequestLine(line: String): (String, String, Protocol) {
+    if (line.isEmpty()) {
+        throw HttpStatusException(HttpStatusCode.STATUS_BAD_REQUEST, "Invalid request line.")
     }
-    if (method.size > MAX_METHOD_SIZE) {
-        throw HttpStatusException(HttpStatusCode.STATUS_BAD_REQUEST, "Invalid request method: '${method}'.")
+    let first = line.indexOf(WS) ?? line.size
+    let method = match (line[..first]) {
+        case "GET" => "GET"
+        case "POST" => "POST"
+        case "PUT" => "PUT"
+        case "DELETE" => "DELETE"
+        case "HEAD" => "HEAD"
+        case other =>
+            if (other.isEmpty() || !isTokenString(other)) {
+                throw HttpStatusException(HttpStatusCode.STATUS_METHOD_NOT_ALLOWED, "Invalid request method: '${other}'.")
+            }
+            if (first > MAX_METHOD_SIZE) {
+                throw HttpStatusException(HttpStatusCode.STATUS_BAD_REQUEST, "Invalid request method: '${other}'.")
+            }
+            other
     }
-
-    // parse target
-    var i = method.size + 1
-    let target = line.splitFirst(WS, i) ?? throw HttpStatusException(HttpStatusCode.STATUS_BAD_REQUEST, // cjlint-ignore !G.EXP.03
-        "Invalid request target, request line: '${line}'.")
-
-    // parse and check version
-    i += target.size + 1
-    let version = line.splitFirst(WS, i) ?? throw HttpStatusException(HttpStatusCode.STATUS_BAD_REQUEST, // cjlint-ignore !G.EXP.03
-        "Invalid request version, request line: '${line}'.")
-    if (version != Str("HTTP/1.1") && version != Str("HTTP/1.0")) { // cjlint-ignore !G.EXP.03
-        throw HttpStatusException(HttpStatusCode.STATUS_HTTP_VERSION_NOT_SUPPORTED,
-            "Invalid request version: '${version}'.")
+    if (first + 1 >= line.size) {
+        throw HttpStatusException(HttpStatusCode.STATUS_BAD_REQUEST, "Invalid request target, request line: '${line}'.")
     }
-
-    if (i + version.size != line.size) {
-        throw HttpStatusException(HttpStatusCode.STATUS_BAD_REQUEST,
-            "Invalid request line, more than three elements: '${line}'.")
+    let second = line.indexOf(WS, first + 1) ?? line.size
+    if (second == first + 1 || second + 1 >= line.size) {
+        throw HttpStatusException(HttpStatusCode.STATUS_BAD_REQUEST, "Invalid request line: '${line}'.")
     }
-    return (method.toString(), target.toString(), version.toString())
+    let version = match (line[second + 1..]) {
+        case "HTTP/1.1" => Protocol.HTTP1_1
+        case "HTTP/1.0" => Protocol.HTTP1_0
+        case other =>
+            if (other.indexOf(WS).isSome()) {
+                throw HttpStatusException(HttpStatusCode.STATUS_BAD_REQUEST,
+                    "Invalid request line, more than three elements: '${line}'.")
+            }
+            throw HttpStatusException(HttpStatusCode.STATUS_HTTP_VERSION_NOT_SUPPORTED,
+                "Invalid request version: '${other}'.")
+    }
+    return (method, line[first + 1..second], version)
 }
 
-func parseAndCheckHeaderLine(line: Str, isReq: Bool): (String, String) {
-    // parse and check name
-    let name = line.splitFirst(SYMBOL_COLON) ?? throw chooseException("Invalid header field line: '${line}'.", isReq) // cjlint-ignore !G.EXP.03
-    if (!name.isValidToken()) {
+func parseAndCheckHeaderLine(line: Str, isReq: Bool): (Str, String) {
+    var colon = 0
+    while (colon < line.size && isHttpTokenByte(line[colon])) {
+        colon++
+    }
+    if (colon == 0 || colon == line.size || line[colon] != SYMBOL_COLON) {
         throw chooseException("Invalid header field line: '${line}'.", isReq)
     }
-    if (name.size == line.size) {
-        throw chooseException("Invalid header field line: '${line}'.", isReq)
-    }
-    // parse and check value
-    let value = line.slice(name.size + 1).trim()
+
+    // Validate before trimming so only SP and HTAB can be discarded as OWS.
+    let value = line.slice(colon + 1)
     if (!value.isValidHeaderValue()) {
         throw chooseException("Invalid header field line: '${line}'.", isReq)
     }
-    return (getString(name), value.toString())
+    // Never keep a slice of the socket's reusable read buffer in a message.
+    let name = line.slice(0, end: colon)
+    let key = if (let Some(known) <- stringTable.get(name)) {
+        Str(known)
+    } else {
+        let lower = name.raw.clone()
+        for (i in 0..lower.size where lower[i].isAsciiUpperCase()) {
+            lower[i] += b'a' - b'A'
+        }
+        Str(lower)
+    }
+    return (key, value.trim().toString())
 }
 
 func chooseException(msg: String, isReq: Bool): Exception {
@@ -492,7 +531,7 @@ func checkConnection(headers: HttpHeaders): Unit {
                 return
             }
         }
-        headers.add("connection", HopByHopHeaders[i])
+        headers.add(Str("connection"), HopByHopHeaders[i])
     }
 
     // if there is not "close", "keep-alive", "upgrade" in connection values, add "keep-alive" to connection values
@@ -504,7 +543,7 @@ func checkConnection(headers: HttpHeaders): Unit {
             }
         case _ => ()
     }
-    headers.add("connection", "keep-alive")
+    headers.add(Str("connection"), "keep-alive")
 }
 
 func checkTrailerInHeader(headers: HttpHeaders, isReq: Bool): Unit {

@@ -48,29 +48,26 @@ public class HttpHeaders <: Iterable<(String, Collection<String>)> {
      * @throws HttpException, if field name or value invalid.
      */
     public func add(name: String, value: String): Unit {
-        let valueTrim = value.trimAscii()
-        if (!checkField(name, valueTrim)) {
-            return
-        }
-        let nameStr = toLowerCaseStr(name)
-        if (let Some(hv) <- map.get(nameStr)) {
-            var new = hv
-            new.add(valueTrim)
-            map.add(nameStr, new)
-        } else {
-            map.add(nameStr, HeaderValue(valueTrim))
+        let key = toLowerCaseStr(name)
+        let trimmed = checkFieldValue(value)
+        if (!trimmed.isEmpty()) {
+            add(key, trimmed)
         }
     }
 
+    // Internal callers supply validated, lowercase names with stable storage.
     func add(name: Str, value: String): Unit {
         if (let Some(hv) <- map.get(name)) {
-            var new = hv
-            new.add(value)
-            map.add(name, new)
+            hv.add(value)
         } else {
-            map.add(name, HeaderValue(value))
+            set(name, value)
         }
     }
+
+    func set(name: Str, value: String): Unit {
+        map.add(name, HeaderValue(value))
+    }
+
     /**
      * Sets the specified key-value pair to the HttpHeaders.
      * If the specified headers contains the name in this headers fieldMap, the key-value pair in this headers fieldMap is overwritten.
@@ -82,12 +79,11 @@ public class HttpHeaders <: Iterable<(String, Collection<String>)> {
      * @throws HttpException if field name or value invalid.
      */
     public func set(name: String, value: String): Unit {
-        let valueTrim = value.trimAscii()
-        if (!checkField(name, valueTrim)) {
-            return
+        let key = toLowerCaseStr(name)
+        let trimmed = checkFieldValue(value)
+        if (!trimmed.isEmpty()) {
+            set(key, trimmed)
         }
-        let nameStr = toLowerCaseStr(name)
-        map.add(nameStr, HeaderValue(valueTrim))
     }
 
     /**
@@ -147,13 +143,13 @@ public class HttpHeaders <: Iterable<(String, Collection<String>)> {
         return buf.toString()
     }
 
-    func writeTo(buf: StringBuilder): Unit {
+    func writeTo<T>(buf: T): Unit where T <: HeaderBuffer {
         writeTo(buf, "")
     }
 
     // serialize headers while skipping the excluded field name
     // (case insensitive), leaving the headers object itself untouched
-    func writeTo(buf: StringBuilder, exclude: String): Unit {
+    func writeTo<T>(buf: T, exclude: String): Unit where T <: HeaderBuffer {
         let hasExclude = !exclude.isEmpty()
         let excludeStr = if (hasExclude) { Str(exclude) } else { Str.empty }
         for ((n, v) in map) {
@@ -204,17 +200,12 @@ public class HttpHeaders <: Iterable<(String, Collection<String>)> {
         map.clear()
     }
 
-    private func checkField(name: String, value: String): Bool {
-        if (name.isEmpty() || !Str(name).isValidToken()) { // cjlint-ignore !G.EXP.03
-            throw HttpException("Invalid header name: '${name}'.")
+    private func checkFieldValue(value: String): String {
+        let trimmed = value.trimAscii()
+        if (!Str(trimmed).isValidHeaderValue()) {
+            throw HttpException("Invalid header value: '${trimmed}'.")
         }
-        if (value.isEmpty()) {
-            return false
-        }
-        if (!Str(value).isValidHeaderValue()) {
-            throw HttpException("Invalid header value: '${value}'.")
-        }
-        return true
+        return trimmed
     }
 }
 
@@ -292,7 +283,7 @@ class HeaderValue <: Collection<String> {
         return buf.toString()
     }
 
-    func writeTo(buf: StringBuilder): Unit {
+    func writeTo<T>(buf: T): Unit where T <: HeaderBuffer {
         buf.append(_single)
         for (i in 0.._extra.size) {
             buf.append(",")

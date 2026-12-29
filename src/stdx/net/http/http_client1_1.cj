@@ -1320,7 +1320,9 @@ class ConnNode <: BodyProviderConn {
                 throw HttpException("Response header count '${headerCount}' exceeds limit '${DEFAULT_MAX_HEADER_COUNT}'.")
             }
 
-            header.add(name, value)
+            if (!value.isEmpty()) {
+                header.add(name, value)
+            }
             line = readLine()
         }
         return header

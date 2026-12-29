@@ -59,17 +59,15 @@ class HttpServer1 <: ProtocolService {
         try {
             if (logger.enabled(LogLevel.DEBUG)) {
                 httpLogDebug(logger, "[HttpServer1#process] start handle req: ${request.toString()}")
-            }
-            // user handler
-            let handlerStartTime = MonoTime.now()
-            handler.handle(context) // if websocket or chunk, ctx will set flag
-            let handlerEndTime = MonoTime.now()
-            if (logger.enabled(LogLevel.DEBUG)) {
-                let duration = handlerEndTime - handlerStartTime
+                let handlerStartTime = MonoTime.now()
+                handler.handle(context)
+                let duration = MonoTime.now() - handlerStartTime
                 httpLogDebug(
                     logger,
                     "[HttpServer1#process] Handler for request ${context.request.method} ${context.request.url} took ${duration.toMilliseconds()} ms."
                 )
+            } else {
+                handler.handle(context)
             }
         } catch (e: SocketException | ConnectionException | TlsException) {
             // Unable to send 500 response, log only.
@@ -90,7 +88,7 @@ class HttpServer1 <: ProtocolService {
             if (!context.upgraded && !context.responseFlushedByUser) { // websocket && chunked
                 let headers = HttpHeaders()
                 headers.add("content-type", "text/plain; charset=utf-8")
-                headers.add("connection", "close")
+                headers.add(Str("connection"), "close")
                 context
                     .responseBuilder
                     .status(HttpStatusCode.STATUS_INTERNAL_SERVER_ERROR)
@@ -114,7 +112,10 @@ class HttpServer1 <: ProtocolService {
             return quitAndClose()
         }
 
-        keepAliveTimer = HttpTimer(start: keepAliveTimeout(request), task: quitAndClose)
+        let timeout = keepAliveTimeout(request)
+        if (timeout != Duration.Max) {
+            keepAliveTimer = HttpTimer(start: timeout, task: quitAndClose)
+        }
     }
 
     func consumeRequestAndWriteResponse(context: HttpContext): ?Unit {
@@ -126,7 +127,7 @@ class HttpServer1 <: ProtocolService {
 
             let headers = HttpHeaders()
             headers.add("content-type", "text/plain; charset=utf-8")
-            headers.add("connection", "close")
+            headers.add(Str("connection"), "close")
             context
                 .responseBuilder
                 .status(HttpStatusCode.STATUS_INTERNAL_SERVER_ERROR)
@@ -189,16 +190,41 @@ class HttpServer1 <: ProtocolService {
     }
 }
 
+// Shares the connection's scratch space with chunk framing. The two are used
+// sequentially under the response writer lock. Never flush a partial header.
+private class ResponseBuffer <: HeaderBuffer {
+    var data: Array<Byte>
+    var size = 0
+
+    init(buffer: Array<Byte>) {
+        data = buffer
+    }
+
+    public func append(str: String): Unit {
+        append(Str(str))
+    }
+
+    public func append(str: Str): Unit {
+        if (size + str.size > data.size) {
+            let larger = Array<Byte>(max(data.size * 2, size + str.size), repeat: 0)
+            data.copyTo(larger, 0, 0, size)
+            data = larger
+        }
+        str.raw.copyTo(data, 0, size, str.size)
+        size += str.size
+    }
+}
+
 class HttpEngineConn1 <: HttpEngineConn & BodyProviderConn {
     let conn: BufferedConn
-    var _version = "HTTP/1.1"
+    private let responseBuffer: ResponseBuffer
     var _logger: ?Logger = None
     let _isReadTimeout = AtomicBool(false)
 
     var writeTimer = HttpTimer.empty
 
     let trash = Array<Byte>(4096, repeat: 0)
-    let dateArr: Array<Byte> = "xxx, xx xxx xxxxxxxxxxxxxxxxxxxxxx xx:xx:xx GMT".toArray() //47 byte
+    private let date = HttpDateCache()
 
     public prop isReadTimeout: AtomicBool {
         get() {
@@ -208,6 +234,7 @@ class HttpEngineConn1 <: HttpEngineConn & BodyProviderConn {
 
     init(socket: StreamingSocket) {
         conn = BufferedConn(socket)
+        responseBuffer = ResponseBuffer(conn.bufferedWriter.buf)
     }
 
     public prop clientCertificate: ?Array<Certificate> {
@@ -260,11 +287,15 @@ class HttpEngineConn1 <: HttpEngineConn & BodyProviderConn {
         var readHeaderTimer = HttpTimer.empty
         try {
             // arm the read timer before reading the request line
-            readTimer = setReadTimout()
+            if (readTimeout != Duration.Max) {
+                readTimer = setReadTimout()
+            }
             // 1. read request line
             let (line, method, requestTarget, version) = readRequestLine()
             // 2. read headers
-            readHeaderTimer = setReadHeaderTimout()
+            if (readHeaderTimeout != Duration.Max) {
+                readHeaderTimer = setReadHeaderTimout()
+            }
             let headers = readHeaderFields()
             readHeaderTimer.cancel()
             // check http header fields
@@ -272,16 +303,12 @@ class HttpEngineConn1 <: HttpEngineConn & BodyProviderConn {
             // check 100-continue
             // A server that receives a 100-continue expectation in an HTTP/1.0 request ignore that expectation.
             // RFC 9110 10.1.1. Expect
-            let expectContinue = (version != "HTTP/1.0") && expected100Continue(headers) // cjlint-ignore !G.EXP.03
+            let expectContinue = (version != HTTP1_0) && expected100Continue(headers) // cjlint-ignore !G.EXP.03
 
             // 3. set body && build request
-            let request = HttpRequestBuilder()
-                .method(method.toString())
-                .url(requestTarget)
-                .version(Protocol.fromString(version))
-                .setHeaders(headers)
-                .remoteAddr(conn.socket.remoteAddress)
-                .build()
+            // The parser has already validated the method, target and version.
+            let request = HttpRequest(_method: method, _url: requestTarget, _version: version,
+                _headers: headers, _remoteAddr: conn.socket.remoteAddress)
             request._body = match {
                 case expectContinue => HttpExpectBodyProvider(this, request, chunked, contentLength, readTimer,
                     maxRequestBodySize)
@@ -329,7 +356,7 @@ class HttpEngineConn1 <: HttpEngineConn & BodyProviderConn {
     /**
      * @return (contentLength, chunked)
      */
-    func checkHeaderFields(headers: HttpHeaders, version: String): (?Int64, Bool) {
+    func checkHeaderFields(headers: HttpHeaders, version: Protocol): (?Int64, Bool) {
         // check field-name: Host in request Header
         checkHost(headers, version)
 
@@ -353,24 +380,23 @@ class HttpEngineConn1 <: HttpEngineConn & BodyProviderConn {
         return (contentLength, chunked)
     }
 
-    /**
-     * @return ArrayList<(name, value)>
-     */
     func readHeaderFields(): HttpHeaders {
-        // The header rule meets the HTTP header rule. For details, see HttpHeaders.
         let headers = HttpHeaders()
         var headerSize = 0
         var headerCount = 0
-        var headerline = Str.empty
-
-        try {
-            headerline = readLine()
-        } catch (e: HttpException) {
-            throw HttpStatusException(HttpStatusCode.STATUS_REQUEST_HEADER_FIELDS_TOO_LARGE,
-                "Single header size exceeds limit '${MAX_LINE_SIZE}'.")
-        }
-        while (!headerline.isEmpty()) {
-            if (logger.enabled(LogLevel.DEBUG)) {
+        let debug = logger.enabled(LogLevel.DEBUG)
+        while (true) {
+            // Header token and value validation also rejects embedded CR.
+            let headerline = try {
+                conn.readLine(strictCrlf: true)
+            } catch (_: HttpException) {
+                throw HttpStatusException(HttpStatusCode.STATUS_REQUEST_HEADER_FIELDS_TOO_LARGE,
+                    "Single header size exceeds limit '${MAX_LINE_SIZE}'.")
+            }
+            if (headerline.isEmpty()) {
+                break
+            }
+            if (debug) {
                 httpLogDebug(logger, "[HttpEngineConn1#readHeaderFields] header line: ${headerline}.")
             }
 
@@ -395,12 +421,10 @@ class HttpEngineConn1 <: HttpEngineConn & BodyProviderConn {
                     "Header count '${headerCount}' exceeds limit '${DEFAULT_MAX_HEADER_COUNT}'.")
             }
 
-            headers.add(name, value)
-            try {
-                headerline = readLine()
-            } catch (_: HttpException) {
-                throw HttpStatusException(HttpStatusCode.STATUS_REQUEST_HEADER_FIELDS_TOO_LARGE,
-                    "Single header size exceeds limit '${MAX_LINE_SIZE}'.")
+            if (!value.isEmpty()) {
+                headers.add(name, value)
+            } else if (name == Str("content-length") || name == Str("transfer-encoding") || name == Str("host")) {
+                throw HttpStatusException(HttpStatusCode.STATUS_BAD_REQUEST, "Empty ${name} header.")
             }
         }
         return headers
@@ -438,7 +462,7 @@ class HttpEngineConn1 <: HttpEngineConn & BodyProviderConn {
     /**
      * @return (line, method, requestTarget, version)
      */
-    func readRequestLine(): (String, String, URL, String) {
+    func readRequestLine(): (String, String, URL, Protocol) {
         // read request-line
         // If the start-line cannot be parsed, the system considers the request as a bad request and returns a response with status code 400 to the client.
         // In the interest of robustness, a server that is expecting to receive and parse a request-line SHOULD ignore at least one empty line (CRLF) received prior to the request-line.
@@ -455,15 +479,20 @@ class HttpEngineConn1 <: HttpEngineConn & BodyProviderConn {
         // A request-line begins with a method token, followed by a single space (SP), the request-target,
         // and another single space (SP), and ends with the protocol version.
         // RFC 9112 3
-        var (method, _requestTarget, version) = parseAndCheckRequestLine(line)
+        let text = try {
+            line.toString()
+        } catch (_: IllegalArgumentException) {
+            throw HttpStatusException(HttpStatusCode.STATUS_BAD_REQUEST, "Invalid request line.")
+        }
+        let (method, _requestTarget, version) = parseAndCheckRequestLine(text)
 
         if (logger.enabled(LogLevel.DEBUG)) {
             httpLogDebug(logger,
                 "[HttpEngineConn1#readRequestLine] request line: ${method} ${_requestTarget} ${version}")
         }
 
-        let requestTarget: URL = parseUrl(_requestTarget.toString(), method)
-        return (line.toString(), method, requestTarget, version)
+        let requestTarget: URL = parseUrl(_requestTarget, method)
+        return (text, method, requestTarget, version)
     }
 
     /*
@@ -485,13 +514,15 @@ class HttpEngineConn1 <: HttpEngineConn & BodyProviderConn {
      * replace each bare CR with SP before processing the element or forwarding the message.
      */
     func checkLine(line: Str): Unit {
-        if (!line.byteMatches({byte => return byte != CR})) {
+        if (line.contains(CR)) {
             throw HttpStatusException(HttpStatusCode.STATUS_BAD_REQUEST, "Invalid line contains bare CR.")
         }
     }
 
     func parseUrl(_requestTarget: String, method: String): URL {
-        httpLogTrace(logger, "[HttpEngineConn1#parseUrl] parsing request target.")
+        if (logger.enabled(LogLevel.TRACE)) {
+            httpLogTrace(logger, "[HttpEngineConn1#parseUrl] parsing request target.")
+        }
         // url must be one of these forms: origin-form, absolute-form, authority-form, asterisk-form
         match (method) {
             case "CONNECT" => try {
@@ -584,10 +615,10 @@ class HttpEngineConn1 <: HttpEngineConn & BodyProviderConn {
      * A server MUST respond with a 400 (Bad Request) status code to any HTTP/1.1 request message that lacks a Host header field
      * and to any request message that contains more than one Host header field line or a Host header field with an invalid field value.
      */
-    func checkHost(headers: HttpHeaders, version: String): Unit {
+    func checkHost(headers: HttpHeaders, version: Protocol): Unit {
         // host should be and only one
         let hv = match (version) {
-            case "HTTP/1.0" => headers.getInternal("host") ?? return ()
+            case HTTP1_0 => headers.getInternal("host") ?? return ()
             case _ => headers.getInternal("host") ?? throw HttpStatusException(HttpStatusCode.STATUS_BAD_REQUEST, // cjlint-ignore !G.EXP.03
                 "Missing Host header.")
         }
@@ -643,12 +674,9 @@ class HttpEngineConn1 <: HttpEngineConn & BodyProviderConn {
      */
     func writeResponse(response: HttpResponse): Unit {
         let (contentLengthInHeader, chunked) = checkResponseHeader(response, response.bodySize)
+        let isHeadRequest = response.request?.method == "HEAD"
         let contentLength: Int64
         if (!chunked) {
-            let isHeadRequest = match (response.request) {
-                case Some(request) => request.method == "HEAD"
-                case None => false
-            }
             contentLength = checkClWithBodySize(response, contentLengthInHeader, isHeadRequest: isHeadRequest)
         } else {
             contentLength = -1
@@ -658,13 +686,19 @@ class HttpEngineConn1 <: HttpEngineConn & BodyProviderConn {
             httpLogDebug(logger, "[HttpEngineConn1#writeResponse] response:\r\n${response}")
         }
 
-        // 1. write response status-line and response header
-        // status-line = HTTP-version SP status-code SP [ reason-phrase ]
-        // The header rule meets the HTTP header rule. For details, see HttpHeaders.
-        writeWithoutBody(response)
-        if (response.request?.method == "HEAD" && response.status / 100 == 2) {
+        if (isHeadRequest || (!chunked && contentLength == 0)) {
+            writeResponseHead(response)
             return
         }
+        if (!chunked && contentLength <= WRITE_CHUNK_SIZE) {
+            let body = match (response.body) {
+                case raw: HttpRawBody => Str(raw.rawBody[..contentLength])
+                case stream => readSmallBody(stream, contentLength)
+            }
+            writeResponseHead(response, body: body)
+            return
+        }
+        writeResponseHead(response)
 
         // 2. write body
         if (chunked) {
@@ -705,12 +739,27 @@ class HttpEngineConn1 <: HttpEngineConn & BodyProviderConn {
         }
     }
 
+    // A user-supplied stream must not get a reference to the reusable
+    // response buffer. Read exactly the declared bytes before committing.
+    private func readSmallBody(stream: InputStream, length: Int64): Str {
+        let bytes = Array<Byte>(length, repeat: 0)
+        var offset = 0
+        while (offset < length) {
+            let n = stream.read(bytes[offset..])
+            if (n == 0) {
+                throw HttpException("Body size '${offset}' is less than declared content-length '${length}'.")
+            }
+            offset += n
+        }
+        return Str(bytes)
+    }
+
     func writeBodyByCl(body: InputStream, contentLength: Int64): Unit {
         match (body) {
             case b: HttpRawBody => conn.write(b.rawBody.slice(0, contentLength))
             case _: HttpEmptyBody => conn.write(Array<Byte>()) // no body data
             case _ =>
-                let buff = Array<Byte>(4096, repeat: 0)
+                let buff = Array<Byte>(WRITE_CHUNK_SIZE, repeat: 0)
                 var readLen = body.read(buff)
                 var contentLen = contentLength
                 while (readLen > 0 && contentLen > 0) {
@@ -722,16 +771,20 @@ class HttpEngineConn1 <: HttpEngineConn & BodyProviderConn {
         }
     }
 
-    func checkResponseHeader(response: HttpResponse, bodySize: ?Int64): (?Int64, Bool) {
+    private func forbidsBody(response: HttpResponse): Bool {
         let status = response.status
-        let headers = response.headers
+        return status / 100 == 1 || status == HttpStatusCode.STATUS_NO_CONTENT ||
+            status == HttpStatusCode.STATUS_NOT_MODIFIED ||
+            (status / 100 == 2 && response.request?.method == "CONNECT")
+    }
 
+    func checkResponseHeader(response: HttpResponse, bodySize: ?Int64): (?Int64, Bool) {
         if (logger.enabled(LogLevel.DEBUG)) {
             httpLogDebug(
                 logger,
                 "[HttpEngineConn1#checkResponse] raw status line: ${response.version} ${response.status} ${response.phrase}"
             )
-            httpLogDebug(logger, "[HttpEngineConn1#checkResponse] raw response headers: ${headers.toString()}")
+            httpLogDebug(logger, "[HttpEngineConn1#checkResponse] raw response headers: ${response.headers.toString()}")
         }
 
         // A server that sends a 100 (Continue) response MUST ultimately send a final status code, once it receives and processes the request content,
@@ -745,13 +798,13 @@ class HttpEngineConn1 <: HttpEngineConn & BodyProviderConn {
             httpLogInfo(logger, "[HttpEngineConn1#checkResponse] The final status code cannot be 100")
         }
 
+        let headers = response.headers
         if (!(response.request?.isPersistent ?? true) && response.isPersistent) {
-            headers.add("connection", "close")
+            headers.add(Str("connection"), "close")
         }
         checkConnection(headers)
 
-        let dateStr = getRFC1123String(dateArr)
-        headers.set("date", dateStr.toString())
+        headers.set(Str("date"), date.current())
 
         // check the logic of "content-length" and "transfer-encoding" in response header
         var (contentLength, chunked) = checkClAndTe(headers)
@@ -771,18 +824,19 @@ class HttpEngineConn1 <: HttpEngineConn & BodyProviderConn {
         // is always terminated by the first empty line after the header fields, regardless of the header fields present in the message,
         // and thus cannot contain a message body or trailer section.
         // RFC 9112 6.3.1
-        let statusWithoutContent = status / 100 == 1 || status == HttpStatusCode.STATUS_NO_CONTENT || status == HttpStatusCode
-            .STATUS_NOT_MODIFIED
-        if (statusWithoutContent) {
+        if (forbidsBody(response)) {
             if (let Some(size) <- bodySize) {
                 if (chunked && size > 0) {
-                    throw HttpException("Response body is not allowed for status '${status}'.")
+                    throw HttpException("Response body is not allowed for status '${response.status}'.")
                 }
             }
             response._body = HttpEmptyBody.INSTANCE
             httpLogInfo(logger, "[HttpEngineConn1#checkResponse] the body should be empty")
             contentLength = 0
-            headers.set("content-length", "0")
+            // A 304 may carry an explicit representation length (RFC 9110 8.6).
+            if (response.status != HttpStatusCode.STATUS_NOT_MODIFIED) {
+                headers.del("content-length")
+            }
             headers.del("transfer-encoding")
             response.trailers.reset()
             chunked = false
@@ -814,7 +868,8 @@ class HttpEngineConn1 <: HttpEngineConn & BodyProviderConn {
             ctx.responded = true
             if (ctx.responseFlushedByUser) {
                 httpLogDebug(logger, "[HttpEngineConn1#writeResponse] response: ${response}")
-                if (ctx.request.method == "HEAD" && response.status / 100 == 2) {
+                if (!ctx.responseFlushedWithChunked || ctx.request.method == "HEAD") {
+                    writeTimer.cancel()
                     return
                 }
                 // 1. write last-chunk
@@ -826,6 +881,10 @@ class HttpEngineConn1 <: HttpEngineConn & BodyProviderConn {
                 writeTimer.cancel()
                 return
             }
+            if (writeTimeout == Duration.Max) {
+                writeResponse(response)
+                return
+            }
             writeTimer = HttpTimer(
                 start: writeTimeout,
                 task: {
@@ -834,8 +893,11 @@ class HttpEngineConn1 <: HttpEngineConn & BodyProviderConn {
                         close()
                 }
             )
-            writeResponse(response)
-            writeTimer.cancel()
+            try {
+                writeResponse(response)
+            } finally {
+                writeTimer.cancel()
+            }
         }
     }
 
@@ -864,11 +926,16 @@ class HttpEngineConn1 <: HttpEngineConn & BodyProviderConn {
                 }
             )
 
-            writeWithoutBody(response)
+            let combine = !chunked && request.method != "HEAD" && cl == bodyData.size &&
+                bodyData.size <= WRITE_CHUNK_SIZE
+            writeResponseHead(response, body: if (combine) { Str(bodyData) } else { Str.empty })
             ctx.responseFlushedByUser = true
             ctx.responseFlushedWithChunked = chunked
+            if (combine) {
+                return
+            }
         }
-        if (bodyData.size == 0 || (request.method == "HEAD" && response.status / 100 == 2)) {
+        if (bodyData.size == 0 || request.method == "HEAD" || forbidsBody(response)) {
             return
         }
 
@@ -893,7 +960,7 @@ class HttpEngineConn1 <: HttpEngineConn & BodyProviderConn {
             }
             response.headers.del("content-length")
             response.headers.del("transfer-encoding")
-            writeWithoutBody(response)
+            writeResponseHead(response)
         } else {
             // http/1.X response to upgrade request must have status 101
             // cjlint-ignore -start !G.OTH.03
@@ -906,7 +973,7 @@ class HttpEngineConn1 <: HttpEngineConn & BodyProviderConn {
             if (response.status != HttpStatusCode.STATUS_SWITCHING_PROTOCOLS) {
                 throw HttpException("Invalid response status '${response.status}' to upgrade request: expected 101.")
             }
-            writeWithoutBody(response)
+            writeResponseHead(response)
         }
     }
 
@@ -921,13 +988,16 @@ class HttpEngineConn1 <: HttpEngineConn & BodyProviderConn {
                 return cl
             case (None, Some(cl)) => return cl
             case (Some(bodySize), None) =>
-                response.headers.set("content-length", bodySize.toString())
+                response.headers.set(Str("content-length"), bodySize.toString())
                 return bodySize
             case (None, None) => throw HttpException("Unknown body size for Content-Length header.")
         }
     }
 
     func consumeRequest(ctx: HttpContext): Unit {
+        if (ctx.request.body is HttpEmptyBody) {
+            return
+        }
         try {
             // clear request body
             httpLogDebug(logger, "[HttpEngineConn1#consumeRequest]: start read unfinished body")
@@ -948,16 +1018,31 @@ class HttpEngineConn1 <: HttpEngineConn & BodyProviderConn {
         }
     }
 
-    func writeWithoutBody(response: HttpResponse): Unit {
-        var buf = StringBuilder()
-        buf.append(response.version)
-        buf.append(" ")
-        buf.append(response.status)
-        buf.append(" ")
-        buf.append(response.phrase)
-        buf.append("\r\n")
-        response.headers.writeTo(buf)
-        conn.write(buf.toString())
+    func writeResponseHead(response: HttpResponse, body!: Str = Str.empty): Unit {
+        let buf = responseBuffer
+        buf.size = 0
+        try {
+            if (response.version == HTTP1_1 && response.status == HttpStatusCode.STATUS_OK) {
+                buf.append("HTTP/1.1 200 OK\r\n")
+            } else {
+                buf.append(response.version.toString())
+                buf.append(" ")
+                buf.append(response.status.toString())
+                buf.append(" ")
+                buf.append(response.phrase)
+                buf.append("\r\n")
+            }
+            response.headers.writeTo(buf)
+            if (!body.isEmpty()) {
+                buf.append(body)
+            }
+            conn.write(buf.data[..buf.size])
+        } finally {
+            // Don't pin an unusually large header for the connection lifetime.
+            if (buf.data.size > 2 * WRITE_CHUNK_SIZE) {
+                buf.data = conn.bufferedWriter.buf
+            }
+        }
     }
 
     func writeChunk(buf: Array<Byte>): Unit {

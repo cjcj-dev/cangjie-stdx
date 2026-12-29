@@ -79,18 +79,18 @@ class BufferedReader {
     }
 
     func tryReadLine(): Str {
-        if (remainingData <= 0) { // no data to read
-            return Str.empty
-        }
-
         let beg = curRead
-        while (curRead < curWrite && buf[curRead] != LF) {
-            curRead++
+        let limit = curWrite
+        var pos = beg
+        while (pos < limit) {
+            let b = buf[pos]
+            pos++
+            if (b == LF) {
+                break
+            }
         }
-        if (curRead < curWrite) { // got `b`
-            curRead++ // read `b`
-        }
-        return Str(buf[beg..curRead])
+        curRead = pos
+        return Str(buf[beg..pos])
     }
 
     func read(buf: Array<Byte>): Int64 {
@@ -236,8 +236,7 @@ class BufferedConn <: StreamingSocket {
             throw HttpException("ReadLine size ${line.size} exceeds limit ${MAX_LINE_SIZE}.")
         }
         if (line.endWith(LF)) {
-            checkLineTerminator(line, strictCrlf)
-            return line.removeLast(LF).removeLast(CR)
+            return stripTerminator(line, strictCrlf)
         }
 
         var sb = StringBuilder()
@@ -254,21 +253,19 @@ class BufferedConn <: StreamingSocket {
             }
         } while (!line.endWith(LF)) // read to r'\n'
 
-        let fullLine = Str(sb.toString())
-        checkLineTerminator(fullLine, strictCrlf)
-        return fullLine.removeLast(LF).removeLast(CR)
+        return stripTerminator(Str(sb.toString()), strictCrlf)
     }
 
-    // A field line must be terminated by CRLF; a bare LF is a classic request
-    // smuggling primitive, so the request direction rejects it with 400.
-    // RFC 9112 2.2, RFC 9110 5.1
-    /// Throws: HttpStatusException, when strictCrlf is enabled and the line
-    /// terminator is a bare LF (RFC 9112 2.2).
-    func checkLineTerminator(line: Str, strictCrlf: Bool): Unit {
-        if (strictCrlf && !line.removeLast(LF).endWith(CR)) {
+    // Called only after finding LF, including when CR and LF span reads.
+    private func stripTerminator(line: Str, strictCrlf: Bool): Str {
+        if (line.size >= 2 && line[line.size - 2] == CR) {
+            return Str(line.raw[..line.size - 2])
+        }
+        if (strictCrlf) {
             throw HttpStatusException(HttpStatusCode.STATUS_BAD_REQUEST,
                 "Invalid line: bare LF is not allowed as a line terminator.")
         }
+        return Str(line.raw[..line.size - 1])
     }
 
     // read util the buf is full
