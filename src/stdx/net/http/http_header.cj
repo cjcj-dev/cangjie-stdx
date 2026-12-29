@@ -10,6 +10,29 @@ package stdx.net.http
 
 import std.collection.*
 import std.io.*
+import std.sync.AtomicOptionReference
+
+const HDR_HOST = 0
+const HDR_CONNECTION = 1
+const HDR_CONTENT_LENGTH = 2
+const HDR_TRANSFER_ENCODING = 3
+const HDR_CONTENT_TYPE = 4
+const HDR_ACCEPT = 5
+const HDR_DATE = 6
+const HDR_USER_AGENT = 7
+const HDR_EXPECT = 8
+const HDR_TRAILER = 9
+const HDR_UPGRADE = 10
+const HDR_KEEP_ALIVE = 11
+const HDR_COOKIE = 12
+const HDR_AUTHORIZATION = 13
+const HDR_PROXY_CONNECTION = 14
+const HDR_TE = 15
+const HDR_CUSTOM = -1
+let headerNames = [
+    "host", "connection", "content-length", "transfer-encoding", "content-type", "accept", "date",
+    "user-agent", "expect", "trailer", "upgrade", "keep-alive", "cookie", "authorization", "proxy-connection", "te"
+]
 
 /**
  * HttpHeaders indicates all key-value pairs in the HTTP message field-line.
@@ -48,7 +71,8 @@ public class HttpHeaders <: Iterable<(String, Collection<String>)> {
      * @throws HttpException, if field name or value invalid.
      */
     public func add(name: String, value: String): Unit {
-        let key = toLowerCaseStr(name)
+        let id = Str(name).headerId()
+        let key = if (id >= 0) { Str(headerNames[id]) } else { toLowerCaseStr(name) }
         let trimmed = checkFieldValue(value)
         if (!trimmed.isEmpty()) {
             add(key, trimmed)
@@ -79,7 +103,8 @@ public class HttpHeaders <: Iterable<(String, Collection<String>)> {
      * @throws HttpException if field name or value invalid.
      */
     public func set(name: String, value: String): Unit {
-        let key = toLowerCaseStr(name)
+        let id = Str(name).headerId()
+        let key = if (id >= 0) { Str(headerNames[id]) } else { toLowerCaseStr(name) }
         let trimmed = checkFieldValue(value)
         if (!trimmed.isEmpty()) {
             set(key, trimmed)
@@ -143,8 +168,17 @@ public class HttpHeaders <: Iterable<(String, Collection<String>)> {
         return buf.toString()
     }
 
+    // Older optimized SDK consumers call the concrete overload directly.
+    func writeTo(buf: StringBuilder): Unit {
+        writeTo<StringBuilder>(buf)
+    }
+
     func writeTo<T>(buf: T): Unit where T <: HeaderBuffer {
         writeTo(buf, "")
+    }
+
+    func writeTo(buf: StringBuilder, exclude: String): Unit {
+        writeTo<StringBuilder>(buf, exclude)
     }
 
     // serialize headers while skipping the excluded field name
@@ -198,6 +232,17 @@ public class HttpHeaders <: Iterable<(String, Collection<String>)> {
 
     func clear(): Unit {
         map.clear()
+    }
+
+    // Retain the entry point called by clients optimized against the SDK.
+    func checkField(name: String, value: String): Bool {
+        if (name.isEmpty() || !Str(name).isValidToken()) {
+            throw HttpException("Invalid header name: '${name}'.")
+        }
+        if (!Str(value).isValidHeaderValue()) {
+            throw HttpException("Invalid header value: '${value}'.")
+        }
+        return !value.isEmpty()
     }
 
     private func checkFieldValue(value: String): String {
@@ -283,6 +328,11 @@ class HeaderValue <: Collection<String> {
         return buf.toString()
     }
 
+    // Older optimized SDK consumers call the concrete overload directly.
+    func writeTo(buf: StringBuilder): Unit {
+        writeTo<StringBuilder>(buf)
+    }
+
     func writeTo<T>(buf: T): Unit where T <: HeaderBuffer {
         buf.append(_single)
         for (i in 0.._extra.size) {
@@ -347,5 +397,151 @@ class HeaderValueIterator <: Iterator<String> {
             return hv.extra[pos].toString()
         }
         return None
+    }
+}
+
+// SDK clients can inline the frozen HttpHeaders.getFirst and isEmpty
+// methods, which read the map directly. For bodyless HTTP/1 requests the
+// internal empty stream owns the parsed fields. Only publish a regular
+// HttpHeaders, never a partially populated map. Each request owns its own
+// storage even if a handler keeps the request after returning.
+class Http1Message <: SeekableInputStream {
+    public prop length: Int64 {
+        get() { 0 }
+    }
+
+    public func seek(_: SeekPosition): Int64 {
+        0
+    }
+
+    public func read(_: Array<Byte>): Int64 {
+        0
+    }
+
+    private var present = 0
+    private var order = VArray<Byte, $16>(repeat: 0)
+    private var count = 0
+    private var repeated: ?Array<?HeaderValue> = None
+    private let published = AtomicOptionReference<HttpHeaders>()
+    private var host = ""
+    private var connection = ""
+    private var contentLength = ""
+    private var transferEncoding = ""
+    private var contentType = ""
+    private var accept = ""
+    private var date = ""
+    private var userAgent = ""
+    private var expect = ""
+    private var trailer = ""
+    private var upgrade = ""
+    private var keepAlive = ""
+    private var cookie = ""
+    private var authorization = ""
+    private var proxyConnection = ""
+    private var te = ""
+
+    func has(id: Int64): Bool {
+        (present & (1 << id)) != 0
+    }
+
+    func simpleRequest(): Bool {
+        const SPECIAL = (1 << HDR_CONTENT_LENGTH) | (1 << HDR_TRANSFER_ENCODING) |
+            (1 << HDR_TRAILER) | (1 << HDR_EXPECT)
+        return published.load().isNone() && (present & SPECIAL) == 0
+    }
+
+    func single(id: Int64): String {
+        return match {
+            case id == HDR_HOST => host
+            case id == HDR_CONNECTION => connection
+            case id == HDR_CONTENT_LENGTH => contentLength
+            case id == HDR_TRANSFER_ENCODING => transferEncoding
+            case id == HDR_CONTENT_TYPE => contentType
+            case id == HDR_ACCEPT => accept
+            case id == HDR_DATE => date
+            case id == HDR_USER_AGENT => userAgent
+            case id == HDR_EXPECT => expect
+            case id == HDR_TRAILER => trailer
+            case id == HDR_UPGRADE => upgrade
+            case id == HDR_KEEP_ALIVE => keepAlive
+            case id == HDR_COOKIE => cookie
+            case id == HDR_AUTHORIZATION => authorization
+            case id == HDR_PROXY_CONNECTION => proxyConnection
+            case id == HDR_TE => te
+            case _ => throw IllegalArgumentException("Invalid header slot.")
+        }
+    }
+
+    func multiple(id: Int64): ?HeaderValue {
+        if (let Some(values) <- repeated) {
+            return values[id]
+        }
+        return None
+    }
+
+    private func insert(id: Int64, value: String): Unit {
+        order[count] = Byte(id)
+        count++
+        present |= 1 << id
+        match {
+            case id == HDR_HOST => host = value
+            case id == HDR_CONNECTION => connection = value
+            case id == HDR_CONTENT_LENGTH => contentLength = value
+            case id == HDR_TRANSFER_ENCODING => transferEncoding = value
+            case id == HDR_CONTENT_TYPE => contentType = value
+            case id == HDR_ACCEPT => accept = value
+            case id == HDR_DATE => date = value
+            case id == HDR_USER_AGENT => userAgent = value
+            case id == HDR_EXPECT => expect = value
+            case id == HDR_TRAILER => trailer = value
+            case id == HDR_UPGRADE => upgrade = value
+            case id == HDR_KEEP_ALIVE => keepAlive = value
+            case id == HDR_COOKIE => cookie = value
+            case id == HDR_AUTHORIZATION => authorization = value
+            case id == HDR_PROXY_CONNECTION => proxyConnection = value
+            case id == HDR_TE => te = value
+            case _ => throw IllegalArgumentException("Invalid header slot.")
+        }
+    }
+
+    func add(name: Str, id: Int64, value: String): Unit {
+        if (id < 0 || published.load().isSome()) {
+            headers().add(name, value)
+        } else if (!has(id)) {
+            insert(id, value)
+        } else {
+            if (repeated.isNone()) {
+                repeated = Array<?HeaderValue>(headerNames.size, repeat: None)
+            }
+            let values = repeated.getOrThrow()
+            let hv = values[id] ?? HeaderValue(single(id))
+            hv.add(value)
+            values[id] = hv
+        }
+    }
+
+    func headers(): HttpHeaders {
+        if (let Some(h) <- published.load()) {
+            return h
+        }
+        let h = HttpHeaders()
+        for (i in 0..count) {
+            let id = Int64(order[i])
+            h.map.add(Str(headerNames[id]), multiple(id) ?? HeaderValue(single(id)))
+        }
+        if (published.compareAndSwap(None, h)) {
+            return h
+        }
+        return published.load().getOrThrow()
+    }
+
+    func connectionContains(token: String): Bool {
+        if (let Some(h) <- published.load()) {
+            return h.getInternal("connection")?.splitAnyMatch(SYMBOL_COMMA, token) ?? false
+        }
+        if (let Some(hv) <- multiple(HDR_CONNECTION)) {
+            return hv.splitAnyMatch(SYMBOL_COMMA, token)
+        }
+        return has(HDR_CONNECTION) && Str(connection).splitAnyMatch(SYMBOL_COMMA, Str(token))
     }
 }

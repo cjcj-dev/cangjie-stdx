@@ -13,7 +13,9 @@ import std.sync.Mutex
 import stdx.crypto.common.Certificate
 
 public class HttpContext {
-    let writerMtx = Mutex()
+    // HTTP/1 serializes response writes and upgrades on the connection.
+    // HTTP/2 streams continue to own independent locks.
+    let writerMtx: Mutex
     // response flushed by user
     var responseFlushedByUser: Bool = false
     // response flushed by user and with chunked
@@ -25,7 +27,18 @@ public class HttpContext {
 
     var _httpConn: ?HttpEngineConn = None
 
-    HttpContext(let _request: HttpRequest, let _responseBuilder: HttpResponseBuilder) {}
+    let _request: HttpRequest
+    let _responseBuilder: HttpResponseBuilder
+
+    init(request: HttpRequest, builder: HttpResponseBuilder) {
+        this(request, builder, Mutex())
+    }
+
+    init(request: HttpRequest, builder: HttpResponseBuilder, lock: Mutex) {
+        _request = request
+        _responseBuilder = builder
+        writerMtx = lock
+    }
 
     mut prop httpConn: HttpEngineConn {
         get() {
@@ -91,6 +104,8 @@ public func upgrade(ctx: HttpContext): StreamingSocket {
         ctx.httpConn.writeUpgradeResponse(ctx)
         ctx.upgraded = true
     }
-    ctx.request._body = HttpEmptyBody.INSTANCE
+    if (ctx.request.http1Fields.isNone()) {
+        ctx.request._body = HttpEmptyBody.INSTANCE
+    }
     return ctx.httpConn.getSocket()
 }

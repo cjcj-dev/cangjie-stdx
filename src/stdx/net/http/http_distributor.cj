@@ -35,7 +35,14 @@ class DirectDistributor <: HttpRequestDistributor {
     }
 
     public func distribute(path: String): HttpRequestHandler {
+        // Registered keys are canonical. A hit needs no second path scan.
+        if (let Some(handler) <- map.get(path)) {
+            return handler
+        }
         let distribute = canonicalPath(path)
+        if (distribute == path) {
+            return NotFoundHandler()
+        }
         return match (map.get(distribute)) {
             case Some(handler) => handler
             case None => NotFoundHandler()

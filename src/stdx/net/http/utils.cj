@@ -96,6 +96,21 @@ func canonicalPath(path: String): String {
         return path
     }
     let raw = unsafe { path.rawData() }
+    if (raw[0] == b'/') {
+        var i = 1
+        while (i < raw.size) {
+            if (raw[i - 1] == b'/') {
+                if (raw[i] == b'/' || (raw[i] == b'.' && i + 1 < raw.size &&
+                    (raw[i + 1] == b'/' || (raw[i + 1] == b'.' && i + 2 < raw.size && raw[i + 2] == b'/')))) {
+                    break
+                }
+            }
+            i++
+        }
+        if (i == raw.size) {
+            return path
+        }
+    }
     let newPath = Array<Byte>(raw.size + 1, repeat: b'/')
     var partLeft = 0
     var partRight = 0
@@ -442,6 +457,11 @@ func parseAndCheckRequestLine(line: String): (String, String, Protocol) {
 }
 
 func parseAndCheckHeaderLine(line: Str, isReq: Bool): (Str, String) {
+    let (name, _, value) = parseHeaderField(line, isReq)
+    return (name, value.toString())
+}
+
+func parseHeaderField(line: Str, isReq: Bool): (Str, Int64, Str) {
     var colon = 0
     while (colon < line.size && isHttpTokenByte(line[colon])) {
         colon++
@@ -457,7 +477,10 @@ func parseAndCheckHeaderLine(line: Str, isReq: Bool): (Str, String) {
     }
     // Never keep a slice of the socket's reusable read buffer in a message.
     let name = line.slice(0, end: colon)
-    let key = if (let Some(known) <- stringTable.get(name)) {
+    let id = name.headerId()
+    let key = if (id >= 0) {
+        Str(headerNames[id])
+    } else if (let Some(known) <- stringTable.get(name)) {
         Str(known)
     } else {
         let lower = name.raw.clone()
@@ -466,7 +489,7 @@ func parseAndCheckHeaderLine(line: Str, isReq: Bool): (Str, String) {
         }
         Str(lower)
     }
-    return (key, value.trim().toString())
+    return (key, id, value.trim())
 }
 
 func chooseException(msg: String, isReq: Bool): Exception {

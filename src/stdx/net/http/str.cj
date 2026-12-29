@@ -189,6 +189,37 @@ struct Str <: ToString & Equatable<Str> & Hashable {
         }
     }
 
+    // The dispatch only selects a candidate. Compare every byte, including
+    // punctuation, before treating a caller's name as a validated token.
+    func headerId(): Int64 {
+        if (size < 2 || size > 17) {
+            return HDR_CUSTOM
+        }
+        let first = toLower(raw[0])
+        let id = match (size) {
+            case 2 => HDR_TE
+            case 4 => if (first == b'h') { HDR_HOST } else { HDR_DATE }
+            case 6 => match (first) {
+                case b'a' => HDR_ACCEPT
+                case b'c' => HDR_COOKIE
+                case _ => HDR_EXPECT
+            }
+            case 7 => if (first == b't') { HDR_TRAILER } else { HDR_UPGRADE }
+            case 10 => match (first) {
+                case b'c' => HDR_CONNECTION
+                case b'u' => HDR_USER_AGENT
+                case _ => HDR_KEEP_ALIVE
+            }
+            case 12 => HDR_CONTENT_TYPE
+            case 13 => HDR_AUTHORIZATION
+            case 14 => HDR_CONTENT_LENGTH
+            case 16 => HDR_PROXY_CONNECTION
+            case 17 => HDR_TRANSFER_ENCODING
+            case _ => return HDR_CUSTOM
+        }
+        return if (this == Str(headerNames[id])) { id } else { HDR_CUSTOM }
+    }
+
     @OverflowWrapping
     public func hashCode(): Int64 {
         var h: UInt32 = 5381

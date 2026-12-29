@@ -440,6 +440,10 @@ public class HttpRequest <: ToString {
         var _writeTimeout!: ?Duration = None
     ) {}
 
+    prop http1Fields: ?Http1Message {
+        get() { _body as Http1Message }
+    }
+
     var requestLine: ?String = None
     private var formRead = false
 
@@ -508,6 +512,9 @@ public class HttpRequest <: ToString {
      */
     public prop headers: HttpHeaders {
         get() {
+            if (let Some(fields) <- http1Fields) {
+                return fields.headers()
+            }
             ensureHttpHeaders(_headers, {h => _headers = h})
         }
     }
@@ -518,7 +525,7 @@ public class HttpRequest <: ToString {
      */
     public prop body: InputStream {
         get() {
-            _body
+            if (_body is Http1Message) { HttpEmptyBody.INSTANCE } else { _body }
         }
     }
 
@@ -598,6 +605,9 @@ public class HttpRequest <: ToString {
      */
     public prop isPersistent: Bool {
         get() {
+            if (let Some(fields) <- http1Fields) {
+                return !fields.connectionContains("close")
+            }
             if (let Some(hv) <- (_headers?.getInternal("connection") ?? return true)) {
                 return !hv.splitAnyMatch(SYMBOL_COMMA, "close")
             }
@@ -640,7 +650,7 @@ public class HttpRequest <: ToString {
             }
         }
         str.append("\r\n")
-        str.append(_headers?.toString() ?? "\r\n")
+        str.append(http1Fields?.headers().toString() ?? _headers?.toString() ?? "\r\n")
         appendBodySize(str, bodySize)
         str.append(_trailers?.toString() ?? "")
         return str.toString()
