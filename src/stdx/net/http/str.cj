@@ -192,30 +192,12 @@ struct Str <: ToString & Equatable<Str> & Hashable {
     // The dispatch only selects a candidate. Compare every byte, including
     // punctuation, before treating a caller's name as a validated token.
     func headerId(): Int64 {
-        if (size < 2 || size > 17) {
+        if (size == 0) {
             return HDR_CUSTOM
         }
-        let first = toLower(raw[0])
-        let id = match (size) {
-            case 2 => HDR_TE
-            case 4 => if (first == b'h') { HDR_HOST } else { HDR_DATE }
-            case 6 => match (first) {
-                case b'a' => HDR_ACCEPT
-                case b'c' => HDR_COOKIE
-                case _ => HDR_EXPECT
-            }
-            case 7 => if (first == b't') { HDR_TRAILER } else { HDR_UPGRADE }
-            case 10 => match (first) {
-                case b'c' => HDR_CONNECTION
-                case b'u' => HDR_USER_AGENT
-                case _ => HDR_KEEP_ALIVE
-            }
-            case 12 => HDR_CONTENT_TYPE
-            case 13 => HDR_AUTHORIZATION
-            case 14 => HDR_CONTENT_LENGTH
-            case 16 => HDR_PROXY_CONNECTION
-            case 17 => HDR_TRANSFER_ENCODING
-            case _ => return HDR_CUSTOM
+        let id = headerCandidate(size, toLower(raw[0]))
+        if (id < 0) {
+            return HDR_CUSTOM
         }
         return if (this == Str(headerNames[id])) { id } else { HDR_CUSTOM }
     }
@@ -273,6 +255,55 @@ struct Str <: ToString & Equatable<Str> & Hashable {
     func clone(): Str {
         return Str(raw.clone())
     }
+}
+
+// Both managed and native readers verify the entire candidate before using its slot.
+func headerCandidate(size: Int64, first: Byte): Int64 {
+    if (size < 2 || size > 17) {
+        return HDR_CUSTOM
+    }
+    return match (size) {
+        case 2 => HDR_TE
+        case 4 => if (first == b'h') { HDR_HOST } else { HDR_DATE }
+        case 6 => match (first) {
+            case b'a' => HDR_ACCEPT
+            case b'c' => HDR_COOKIE
+            case _ => HDR_EXPECT
+        }
+        case 7 => if (first == b't') { HDR_TRAILER } else { HDR_UPGRADE }
+        case 10 => match (first) {
+            case b'c' => HDR_CONNECTION
+            case b'u' => HDR_USER_AGENT
+            case _ => HDR_KEEP_ALIVE
+        }
+        case 12 => HDR_CONTENT_TYPE
+        case 13 => HDR_AUTHORIZATION
+        case 14 => HDR_CONTENT_LENGTH
+        case 16 => HDR_PROXY_CONNECTION
+        case 17 => HDR_TRANSFER_ENCODING
+        case _ => return HDR_CUSTOM
+    }
+}
+
+// The caller has checked every byte of this nonempty token and owns the
+// window until return. Extension names get their own lowercase storage.
+unsafe func nativeHeaderName(ptr: CPointer<Byte>, size: Int64): (Str, Int64) {
+    let id = headerCandidate(size, ptr.read(0).toAsciiLowerCase())
+    if (id >= 0) {
+        let name = Str(headerNames[id])
+        var i = 0
+        while (i < size && ptr.read(i).toAsciiLowerCase() == name[i]) {
+            i++
+        }
+        if (i == size) {
+            return (name, id)
+        }
+    }
+    let key = Array<Byte>(size, repeat: 0)
+    for (i in 0..size) {
+        key[i] = ptr.read(i).toAsciiLowerCase()
+    }
+    return (Str(key), HDR_CUSTOM)
 }
 
 interface HeaderBuffer {

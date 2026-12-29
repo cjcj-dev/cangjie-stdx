@@ -21,7 +21,10 @@ type RequestAddress = String
 func appendBodySize(str: StringBuilder, bodySize: Option<Int64>): Unit {
     match (bodySize) {
         case Some(0) => ()
-        case Some(s) => str.append("body size: ${s}\r\n")
+        case Some(s) =>
+            str.append("body size: ")
+            str.append(s)
+            str.append("\r\n")
         case None => str.append("unknown body size\r\n")
     }
 }
@@ -425,7 +428,7 @@ public class HttpRequest <: ToString {
     HttpRequest(
         var _method!: String = "GET",
         var _url!: ?URL = None,
-        var _version!: Protocol = HTTP2_0,
+        var _version!: Protocol = http20,
         var _headers!: ?HttpHeaders = None,
         var _body!: InputStream = HttpEmptyBody.INSTANCE,
         var _trailers!: ?HttpHeaders = None,
@@ -601,7 +604,7 @@ public class HttpRequest <: ToString {
             if (_headers?.connectionContains("close") ?? false) {
                 return false
             }
-            if (_version == HTTP1_0) {
+            if (isHttp10(_version)) {
                 return _headers?.connectionContains("keep-alive") ?? false
             }
             return true
@@ -626,27 +629,38 @@ public class HttpRequest <: ToString {
      * @return String that can represent the request.
      */
     public override func toString(): String {
-        let str = StringBuilder()
+        let str = StringBuilder(192)
+        writeTo(str)
+        return str.toString()
+    }
+
+    func writeTo(str: StringBuilder): Unit {
         if (let Some(s) <- requestLine) {
             str.append(s)
         } else {
-            match (_method) {
-                case "CONNECT" =>
-                    let host = _url?.hostName ?? ""
-                    let port = _url?.port ?? ""
-                    if (!port.isEmpty()) {
-                        str.append("${_method} ${host}:${port} ${_version.toString()}")
-                    } else {
-                        str.append("${_method} ${host} ${_version.toString()}")
-                    }
-                case _ => str.append("${_method} ${_url?.path ?? ""} ${_version.toString()}")
+            str.append(_method)
+            str.append(" ")
+            if (_method == "CONNECT") {
+                str.append(_url?.hostName ?? "")
+                let port = _url?.port ?? ""
+                if (!port.isEmpty()) {
+                    str.append(":")
+                    str.append(port)
+                }
+            } else {
+                str.append(_url?.path ?? "")
             }
+            str.append(" ")
+            str.append(_version.toString())
         }
         str.append("\r\n")
-        str.append(_headers?.toString() ?? "\r\n")
+        if (let Some(headers) <- _headers) {
+            headers.writeTo(str)
+        } else {
+            str.append("\r\n")
+        }
         appendBodySize(str, bodySize)
-        str.append(_trailers?.toString() ?? "")
-        return str.toString()
+        _trailers?.writeTo(str)
     }
 
     /**

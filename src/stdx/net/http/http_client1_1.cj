@@ -713,7 +713,7 @@ class HttpEngine1 {
             httpLogDebug(logger,
                 "[HttpEngine1#getTunnelConnector] Client1_1 getTunnelConnector,https proxy:${safeProxyUrl(client.httpsProxy)}")
         }
-        let req = HttpRequestBuilder().connect().url(client.httpsProxy).version(HTTP1_1).setHeaders(headers).build()
+        let req = HttpRequestBuilder().connect().url(client.httpsProxy).version(http11).setHeaders(headers).build()
         let (resp, conn) = httpClient1.connect(req)
         if (conn.isNone()) {
             throw HttpException(proxyConnectErrorMessage(resp, logger))

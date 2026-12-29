@@ -1179,7 +1179,7 @@ public class Server { // cjlint-ignore !G.ENU.01
                 }
 
                 (alpn(result.alpnProtocol), conn)
-            case (_, _) => (HTTP1_1, socket)
+            case (_, _) => (http11, socket)
         }
 
         if (logger.enabled(LogLevel.TRACE)) {
@@ -1196,9 +1196,9 @@ public class Server { // cjlint-ignore !G.ENU.01
         // alpn protocol ids ref: https://www.iana.org/assignments/tls-extensiontype-values/tls-extensiontype-values.xhtml#alpn-protocol-ids
         // cjlint-ignore -end
         return match (alpnProtocolName) {
-            case Some("h2") => HTTP2_0
-            case Some("http/1.1") | None => HTTP1_1
-            case Some("http/1.0") => HTTP1_0
+            case Some("h2") => http20
+            case Some("http/1.1") | None => http11
+            case Some("http/1.0") => http10
             case Some(v) => UnknownProtocol(v)
         }
     }

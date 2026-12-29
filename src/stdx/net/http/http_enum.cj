@@ -8,6 +8,32 @@
 
 package stdx.net.http
 
+// Share the payload-free variants. UnknownProtocol carries its own text.
+let http10 = Protocol.HTTP1_0
+let http11 = Protocol.HTTP1_1
+let http20 = Protocol.HTTP2_0
+
+func isHttp10(version: Protocol): Bool {
+    match (version) {
+        case HTTP1_0 => true
+        case _ => false
+    }
+}
+
+func isHttp11(version: Protocol): Bool {
+    match (version) {
+        case HTTP1_1 => true
+        case _ => false
+    }
+}
+
+func isHttp20(version: Protocol): Bool {
+    match (version) {
+        case HTTP2_0 => true
+        case _ => false
+    }
+}
+
 public enum Protocol <: Equatable<Protocol> & ToString {
     | HTTP1_0 //HTTP/1.0
     | HTTP1_1 //HTTP/1.1
@@ -16,9 +42,9 @@ public enum Protocol <: Equatable<Protocol> & ToString {
 
     static func fromString(str: String): Protocol {
         match (str) {
-            case "HTTP/1.0" => HTTP1_0
-            case "HTTP/1.1" => HTTP1_1
-            case "HTTP/2.0" => HTTP2_0
+            case "HTTP/1.0" => http10
+            case "HTTP/1.1" => http11
+            case "HTTP/2.0" => http20
             case _ => UnknownProtocol(str)
         }
     }

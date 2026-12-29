@@ -22,9 +22,9 @@ func mutexLogger(): Logger {
 // elements. Never share caller-supplied attributes between records.
 private let noHttpAttrs = Array<Attr>()
 
-private func prefixedMessage(connId: ?UInt64, message: String): String {
+func httpLogStart(connId: ?UInt64, message: String, extra: Int64): StringBuilder {
     // Two decimal UInt64s and the delimiters fit in 64 bytes.
-    let buf = StringBuilder(64 + message.size)
+    let buf = StringBuilder(64 + message.size + extra)
     buf.append("[thread#")
     buf.append(Thread.currentThread.id)
     if (let Some(id) <- connId) {
@@ -33,11 +33,20 @@ private func prefixedMessage(connId: ?UInt64, message: String): String {
     }
     buf.append("] ")
     buf.append(message)
-    return buf.toString()
+    return buf
+}
+
+func httpLogFinish(logger: Logger, level: LogLevel, buf: StringBuilder): Unit {
+    logger.log(level, buf.toString(), noHttpAttrs)
+}
+
+// Keep the entry point used by previously compiled callers.
+private func prefixedMessage(connId: ?UInt64, message: String): String {
+    httpLogStart(connId, message, 0).toString()
 }
 
 func httpLogConn(logger: Logger, level: LogLevel, connId: ?UInt64, message: String) {
-    logger.log(level, prefixedMessage(connId, message), noHttpAttrs)
+    httpLogFinish(logger, level, httpLogStart(connId, message, 0))
 }
 
 func httpLog(logger: Logger, level: LogLevel, message: String, attrs: Array<Attr>) {

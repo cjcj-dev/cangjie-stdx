@@ -476,8 +476,8 @@ func parseAndCheckRequestLine(line: String): (String, String, Protocol) {
         throw HttpStatusException(HttpStatusCode.STATUS_BAD_REQUEST, "Invalid request line: '${line}'.")
     }
     let version = match (line[second + 1..]) {
-        case "HTTP/1.1" => Protocol.HTTP1_1
-        case "HTTP/1.0" => Protocol.HTTP1_0
+        case "HTTP/1.1" => http11
+        case "HTTP/1.0" => http10
         case other =>
             if (other.indexOf(WS).isSome()) {
                 throw HttpStatusException(HttpStatusCode.STATUS_BAD_REQUEST,
@@ -580,10 +580,7 @@ func checkOtherTeStr(te: String): Unit {
 }
 
 func checkConnection(headers: HttpHeaders): Unit {
-    // Include all HopByHopHeaders and Connection itself.
-    const HOP = (1 << HDR_CONNECTION) | (1 << HDR_PROXY_CONNECTION) | (1 << HDR_KEEP_ALIVE) |
-        (1 << HDR_TE) | (1 << HDR_TRANSFER_ENCODING) | (1 << HDR_UPGRADE)
-    if (!headers.hasAny(HOP)) {
+    if (!headers.hasAny(HOP_FIELDS)) {
         headers.setKnown(HDR_CONNECTION, "keep-alive")
         return
     }

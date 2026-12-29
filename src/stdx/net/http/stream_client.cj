@@ -704,7 +704,7 @@ class ClientStream {
 
         let response = HttpResponseBuilder()
             .status(status)
-            .version(HTTP2_0)
+            .version(http20)
             .setHeaders(headers)
             .body(body)
             .request(req)
@@ -752,7 +752,7 @@ class ClientStream {
             }
             index++
         }
-        requestBuilder.setHeaders(headers).version(HTTP2_0)
+        requestBuilder.setHeaders(headers).version(http20)
         return requestBuilder.build()
     }
 

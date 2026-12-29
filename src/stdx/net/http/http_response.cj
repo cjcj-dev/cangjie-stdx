@@ -15,7 +15,7 @@ import std.collection.ArrayList
  * A builder of HttpResponse, which is used by the server to return responses.
  */
 public class HttpResponseBuilder {
-    var _version: Protocol = HTTP1_1
+    var _version: Protocol = http11
     var _status: ?UInt16 = None
     var _headers: ?HttpHeaders = None
     var _body: InputStream = HttpEmptyBody.INSTANCE
@@ -23,7 +23,7 @@ public class HttpResponseBuilder {
     var _request: ?HttpRequest = None
 
     func reset(): Unit {
-        _version = HTTP1_1
+        _version = http11
         _status = None
         match (_headers) {
             case Some(value) => value.reset()
@@ -336,12 +336,29 @@ public class HttpResponse <: ToString {
      * @return String that can represent the response.
      */
     public override func toString(): String {
-        var str = StringBuilder()
-        str.append("${_version} ${_status} ${phrase}\r\n")
-        str.append(_headers?.toString() ?? "\r\n")
-        appendBodySize(str, bodySize)
-        str.append(_trailers?.toString() ?? "")
+        let str = StringBuilder(192)
+        writeTo(str)
         return str.toString()
+    }
+
+    func writeStatus(str: StringBuilder): Unit {
+        str.append(_version.toString())
+        str.append(" ")
+        str.append(_status)
+        str.append(" ")
+        str.append(phrase)
+    }
+
+    func writeTo(str: StringBuilder): Unit {
+        writeStatus(str)
+        str.append("\r\n")
+        if (let Some(headers) <- _headers) {
+            headers.writeTo(str)
+        } else {
+            str.append("\r\n")
+        }
+        appendBodySize(str, bodySize)
+        _trailers?.writeTo(str)
     }
 
     prop phrase: String {

@@ -33,6 +33,12 @@ let headerNames = [
     "user-agent", "expect", "trailer", "upgrade", "keep-alive", "cookie", "authorization", "proxy-connection", "te"
 ]
 
+// Join the separator once for every named slot, for both text and wire output.
+private let fieldPrefixes = Array<String>(headerNames.size, {i => headerNames[i] + ": "})
+
+const HOP_FIELDS = (1 << HDR_CONNECTION) | (1 << HDR_PROXY_CONNECTION) | (1 << HDR_KEEP_ALIVE) |
+    (1 << HDR_TE) | (1 << HDR_TRANSFER_ENCODING) | (1 << HDR_UPGRADE)
+
 /**
  * HttpHeaders indicates all key-value pairs in the HTTP message field-line.
  *
@@ -107,7 +113,9 @@ public class HttpHeaders <: Iterable<(String, Collection<String>)> {
     }
 
     func simpleResponse(): Bool {
-        !hasAny(!(1 << HDR_CONTENT_TYPE)) && (overflow?.isEmpty() ?? true)
+        // All application fields are allowed. Only explicit framing or
+        // hop-by-hop fields need additional validation before generation.
+        !hasAny(HOP_FIELDS | (1 << HDR_CONTENT_LENGTH))
     }
 
     func slot(id: Int64): ?HeaderValue {
@@ -315,7 +323,7 @@ public class HttpHeaders <: Iterable<(String, Collection<String>)> {
     }
 
     func toString(): String {
-        var buf = StringBuilder()
+        let buf = StringBuilder(128)
         writeTo(buf)
         return buf.toString()
     }
@@ -345,9 +353,13 @@ public class HttpHeaders <: Iterable<(String, Collection<String>)> {
         }
         while (bits != 0) {
             let id = trailingZeros(bits)
-            buf.append(headerNames[id])
-            buf.append(": ")
-            slot(id).getOrThrow().writeTo(buf)
+            buf.append(fieldPrefixes[id])
+            let value = slot(id).getOrThrow()
+            if (value.isSingle()) {
+                buf.append(value.single)
+            } else {
+                value.writeTo(buf)
+            }
             buf.append("\r\n")
             bits &= bits - 1
         }
@@ -520,7 +532,10 @@ class HeaderValue <: Collection<String> {
     }
 
     func toString(): String {
-        var buf = StringBuilder()
+        if (isSingle()) {
+            return _single
+        }
+        let buf = StringBuilder(_single.size + 32)
         writeTo(buf)
         return buf.toString()
     }

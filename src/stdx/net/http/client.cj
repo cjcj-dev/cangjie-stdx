@@ -620,7 +620,7 @@ public class Client { // cjlint-ignore !G.ENU.01
             if (req.headers.getFirst(":protocol").isSome()) {
                 throw HttpException("H2 upgrade failed: ALPN negotiation failed.")
             }
-            req._version = HTTP1_1
+            req._version = http11
             httpLogDebug(logger, "[Client#doRequest] h2 negotiate failed, and try h1 request again")
             return getClient(req).request(req)
         }
@@ -920,7 +920,7 @@ public class Client { // cjlint-ignore !G.ENU.01
      * @throws UrlSyntaxException if 'url' is empty or invalid.
      * @throws IllegalArgumentException if there is an invalid UTF-8 leading code in 'url'.
      */
-    public func connect(url: String, header!: HttpHeaders = HttpHeaders(), version!: Protocol = HTTP1_1): (HttpResponse, 
+    public func connect(url: String, header!: HttpHeaders = HttpHeaders(), version!: Protocol = http11): (HttpResponse,
         ?StreamingSocket) {
         if (isClosed.load()) {
             throw HttpException("Client is already closed.")
@@ -928,7 +928,7 @@ public class Client { // cjlint-ignore !G.ENU.01
         let req = HttpRequestBuilder().connect().url(url).version(version).setHeaders(header).build()
         checkReq(req)
         setCookie(req)
-        if (req.version == HTTP2_0 && !enableH2) {
+        if (isHttp20(req.version) && !enableH2) {
             throw HttpException("HTTP/2 is not enabled.")
         }
         let client = getClient(req)
@@ -977,10 +977,10 @@ public class Client { // cjlint-ignore !G.ENU.01
         if (req.headers.getFirst("upgrade").isNone()) {
             throw HttpException("Request header must contain Upgrade header.")
         }
-        if (req.version == UnknownProtocol("HTTP/1.1")) {
-            req._version = HTTP1_1
+        if (let UnknownProtocol("HTTP/1.1") <- req.version) {
+            req._version = http11
         }
-        if (req.version != HTTP1_1) {
+        if (!isHttp11(req.version)) {
             throw HttpException("Only HTTP/1.1 supports upgrade.")
         }
         // a client must not send content in a TRACE request.
@@ -1022,7 +1022,7 @@ public class Client { // cjlint-ignore !G.ENU.01
                     throw HttpException("HTTP/2 is not enabled.")
                 }
                 httpLogDebug(logger, "[Client#getClient] Using HTTP/1.1 client")
-                request._version = HTTP1_1
+                request._version = http11
                 getOrCreateH1()
             case (HTTP2_0, true) | (UnknownProtocol("HTTP/1.1"), true) =>
                 // h2c is not supported: HTTP/2 is negotiated via ALPN, which only
@@ -1035,11 +1035,11 @@ public class Client { // cjlint-ignore !G.ENU.01
                 let hasExtendedConnect = request.headers.getFirst(":protocol").isSome()
                 if (request.url.scheme != "https" && !hasExtendedConnect) {
                     httpLogWarn(logger, "[Client#getClient] HTTP/2 requires HTTPS, using HTTP/1.1 client for cleartext target")
-                    request._version = HTTP1_1
+                    request._version = http11
                     getOrCreateH1()
                 } else {
                     httpLogDebug(logger, "[Client#getClient] Using HTTP/2 client")
-                    request._version = HTTP2_0
+                    request._version = http20
                     getOrCreateH2()
                 }
             case (HTTP1_0, _) => throw HttpException("HTTP/1.0 request is not supported.")

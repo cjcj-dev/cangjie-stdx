@@ -698,7 +698,7 @@ public class WebSocket {
      * @throws HttpException, if some thing wrong is http request
      * @throws WebSocketException, if handshake failed, including get conn from pool failed, check response from server failed.
      */
-    public static func upgradeFromClient(client: Client, url: URL, version!: Protocol = HTTP1_1,
+    public static func upgradeFromClient(client: Client, url: URL, version!: Protocol = http11,
         subProtocols!: ArrayList<String> = ArrayList<String>(), headers!: HttpHeaders = HttpHeaders()): (WebSocket, 
         HttpHeaders) {
 
@@ -768,7 +768,7 @@ func constructUpgradeRequest(url: URL, webSocketKey: String, subProtocols: Array
     // along with a list of required and optional header fields.
     // RFC 6455 4.1.
     let upgradeRequestBuilder = HttpRequestBuilder().url(upgradeUrl)
-    if (version == HTTP2_0) {
+    if (isHttp20(version)) {
         upgradeRequestBuilder.version(version).connect()
         upgradeRequestBuilder.headers.map.add(Str(":protocol"), HeaderValue("websocket"))
     } else {
@@ -901,7 +901,7 @@ func validateUpgradeResponse(resp: HttpResponse, acceptValue: String, subProtoco
  */
 func parseUpgradeRequest1(ctx: HttpContext): String {
     // an HTTP/1.1 or higher GET request.
-    if (ctx.request.version == HTTP1_0) {
+    if (isHttp10(ctx.request.version)) {
         responseAndThrows(ctx, HttpStatusCode.STATUS_BAD_REQUEST, "upgrade request requires HTTP/1.1 or higher")
     }
     if (ctx.request.method != "GET") {

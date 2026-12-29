@@ -85,11 +85,40 @@ class NativeBuf {
         }
     }
 
+    // Grow an uncommitted head without staging it in a managed array.
+    // Ownership of the result passes to the caller, even for pooled sizes.
+    func grow(used: Int64, required: Int64): NativeBuf {
+        if (used < 0 || used > size || required <= size) {
+            throw IndexOutOfBoundsException()
+        }
+        let larger = takeWindow(max(size * 2, required))
+        unsafe {
+            for (i in 0..used) {
+                larger.ptr.write(i, ptr.read(i))
+            }
+        }
+        return larger
+    }
+
     func copyFrom(offset: Int64, src: Array<Byte>): Unit {
         if (offset < 0 || src.size > size - offset) {
             throw IndexOutOfBoundsException()
         }
         unsafe { copyNative(ptr + offset, src) }
+    }
+
+    // Only the fresh array becomes part of the String. After publication
+    // no reader, pool or refill has a writable reference to it.
+    func ownedText(start: Int64, end: Int64, ascii: Bool): ?String {
+        if (start == end) {
+            return ""
+        }
+        let bytes = Array<Byte>(end - start, repeat: 0)
+        copyTo(start, bytes)
+        if (!ascii && !String.checkUtf8Encoding(bytes)) {
+            return None
+        }
+        unsafe { String.withRawData(bytes) }
     }
 
     func copyTo(offset: Int64, dst: Array<Byte>): Unit {
@@ -286,6 +315,107 @@ class BufferedReader {
         checkEof()
     }
 
+    // These probes never publish a pointer or move curRead on failure.
+    // Incomplete lines, non-TCP transports and invalid input go through
+    // readLine for accumulation, size limits and the original diagnostics.
+    func tryRequestLine(): ?(String, String, String, Protocol) {
+        let w = window ?? return None
+        let start = curRead
+        let limit = min(curWrite, start + MAX_LINE_SIZE)
+        var first = start
+        var ascii = true
+        unsafe {
+            while (first < limit && isHttpTokenByte(w.ptr.read(first))) {
+                first++
+            }
+            if (first == start || first - start > MAX_METHOD_SIZE || first >= limit || w.ptr.read(first) != WS) {
+                return None
+            }
+            var second = first + 1
+            while (second < limit) {
+                let b = w.ptr.read(second)
+                if (b == WS) {
+                    break
+                }
+                if (b == CR || b == LF) {
+                    return None
+                }
+                ascii = ascii && b < 128
+                second++
+            }
+            // SP, eight version bytes and CRLF must all be in this window.
+            if (second == first + 1 || second + 11 > limit ||
+                w.ptr.read(second + 9) != CR || w.ptr.read(second + 10) != LF) {
+                return None
+            }
+            let prefix = Str("HTTP/1.")
+            for (i in 0..prefix.size where w.ptr.read(second + 1 + i) != prefix[i]) {
+                return None
+            }
+            let version = match (w.ptr.read(second + 8)) {
+                case b'0' => http10
+                case b'1' => http11
+                case _ => return None
+            }
+            // HttpRequest.toString needs the original target even after URL
+            // parsing. Both slices share that one immutable allocation.
+            let text = w.ownedText(start, second + 9, ascii) ?? return None
+            curRead = second + 11
+            return (text, text[..first - start], text[first + 1 - start..second - start], version)
+        }
+    }
+
+    func tryHeaderField(debug: Bool): ?(Str, Int64, String, String) {
+        let w = window ?? return None
+        let start = curRead
+        let limit = min(curWrite, start + MAX_LINE_SIZE)
+        if (start + 2 > limit) {
+            return None
+        }
+        unsafe {
+            if (w.ptr.read(start) == CR && w.ptr.read(start + 1) == LF) {
+                curRead += 2
+                return (Str.empty, HDR_CUSTOM, "", "")
+            }
+            var colon = start
+            while (colon < limit && isHttpTokenByte(w.ptr.read(colon))) {
+                colon++
+            }
+            if (colon == start || colon >= limit || w.ptr.read(colon) != SYMBOL_COLON) {
+                return None
+            }
+            var beg = colon + 1
+            while (beg < limit && (w.ptr.read(beg) == WS || w.ptr.read(beg) == b'\t')) {
+                beg++
+            }
+            var end = beg
+            var ascii = true
+            while (end < limit) {
+                let b = w.ptr.read(end)
+                if (!checkValueBytes(b)) {
+                    break
+                }
+                ascii = ascii && b < 128
+                end++
+            }
+            if (end + 2 > limit || w.ptr.read(end) != CR || w.ptr.read(end + 1) != LF) {
+                return None
+            }
+            var last = end
+            while (last > beg && (w.ptr.read(last - 1) == WS || w.ptr.read(last - 1) == b'\t')) {
+                last--
+            }
+            // DEBUG needs the exact input (including whitespace and case).
+            // Slice the owned diagnostic text instead of copying twice.
+            let offset = if (debug) { start } else { beg }
+            let text = w.ownedText(offset, if (debug) { end } else { last }, ascii) ?? return None
+            let value = if (debug) { text[beg - start..last - start] } else { text }
+            let (name, id) = nativeHeaderName(w.ptr + start, colon - start)
+            curRead = end + 2
+            return (name, id, value, text)
+        }
+    }
+
     func tryReadLine(): Str {
         let beg = curRead
         let limit = curWrite
@@ -390,8 +520,18 @@ class BufferedWriter {
     func sendResponse(head: NativeBuf, len: Int64, body: Array<Byte>): Unit {
         let sock = tcp.getOrThrow()
         if (body.size <= head.size - len) {
-            head.copyFrom(len, body)
+            if (!body.isEmpty()) {
+                head.copyFrom(len, body)
+            }
             sendNative(sock, head, len + body.size)
+        } else if (body.size <= WRITE_CHUNK_SIZE) {
+            let joined = head.grow(len, len + body.size)
+            try {
+                joined.copyFrom(len, body)
+                sendNative(sock, joined, len + body.size)
+            } finally {
+                joined.release()
+            }
         } else {
             // HttpRawBody is movable. Stage it once in a separate reusable
             // region so neither iovec needs a GC pin during a blocked send.
