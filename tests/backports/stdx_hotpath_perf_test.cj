@@ -293,6 +293,38 @@ func testHttpHeadersAndTokenMask(): Unit {
     expect(cookieCount == 2, "http_headers_cookie_count")
 }
 
+func testHeaderSlots(): Unit {
+    let names = ["Host", "Connection", "Content-Length", "Transfer-Encoding", "Content-Type",
+        "Accept", "Date", "User-Agent", "Expect", "Trailer", "Upgrade", "Keep-Alive", "Cookie",
+        "Authorization", "Proxy-Connection", "TE", "X-Mixed", "Set-Cookie"]
+    let fields = HttpHeaders()
+    for (name in names) {
+        fields.add(name, "  ${name}  ")
+        let values = fields.get(name)
+        fields.add(name.toAsciiLower(), "second")
+        expect(values.size == 2, "live_values_${name}")
+        expect(fields.getFirst(name.toAsciiUpper()) == Some(name), "first_${name}")
+    }
+    var count = 0
+    for ((key, values) in fields) {
+        expect(key.toAsciiLower() == key && values.size == 2, "iterator_${key}")
+        count++
+    }
+    expect(count == names.size, "iterator_count")
+    let copied = HttpResponseBuilder().addHeaders(fields).build().headers
+    for (name in names) {
+        fields.set(name.toAsciiUpper(), "replaced")
+        expect(fields.get(name).size == 1 && fields.getFirst(name) == "replaced", "set_${name}")
+        fields.del(name.toAsciiLower())
+        expect(fields.getFirst(name).isNone() && fields.get(name).isEmpty(), "delete_${name}")
+        expect(copied.getFirst(name) == Some(name) && copied.get(name).size == 2, "copy_${name}")
+    }
+    expect(fields.isEmpty(), "slots_and_overflow_empty")
+    fields.add("Connection", "Upgrade")
+    fields.add("connection", "keep-alive, CLOSE")
+    expect(!HttpResponseBuilder().setHeaders(fields).build().isPersistent, "multiple_connection_close")
+}
+
 main(): Int64 {
     testHexCodec()
     testBase64Codec()
@@ -300,6 +332,7 @@ main(): Int64 {
     testUrlAndForm()
     testJsonAndStream()
     testHttpHeadersAndTokenMask()
+    testHeaderSlots()
     println("STDX_HOTPATH_PERF_TEST total=${totalChecks} failed=${failedChecks}")
     return if (failedChecks == 0 && totalChecks > 350) { 0 } else { 1 }
 }

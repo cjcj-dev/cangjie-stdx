@@ -448,6 +448,100 @@ func testFixedResponses(): Unit {
     expect(emptyWire.endsWith("\r\n\r\n") && !emptyWire.contains("content-length:"), "no_content_framing")
 }
 
+func testKeepAliveOwnership(): Unit {
+    // The first handler leaves a body to drain. The next request is already
+    // in the same read window, and a later request forces a larger refill.
+    let first = "POST / HTTP/1.1\r\nHost: first\r\nContent-Length: 3\r\nCookie: a\r\nCookie: b\r\n\r\nabc"
+    let second = "GET / HTTP/1.1\r\nHost: second\r\n\r\n"
+    let last = "GET / HTTP/1.1\r\nHost: last\r\nX-Pad: ${repeated("p", 6000)}\r\nConnection: close\r\n\r\n"
+    let held = ArrayList<HttpContext>()
+    let supplied = HttpHeaders()
+    supplied.add("Content-Type", "text/plain")
+    let socket = respondWith(first + second + last, 1 << 30) { ctx =>
+        held.add(ctx)
+        match (held.size) {
+            case 1 => ctx.responseBuilder.setHeaders(supplied).body("one")
+            case 2 => ctx.responseBuilder.status(201).body("two")
+            case _ => ctx.responseBuilder.status(202).body("last")
+        }
+    }
+    expect(held.size == 3, "pipeline_after_drain")
+    if (held.size != 3) {
+        return
+    }
+    expect(held[0].request.headers.getFirst("HOST") == "first", "retained_host")
+    expect(held[0].request.headers.get("cookie").size == 2, "retained_cookie")
+    expect(held[1].request.headers.getFirst("host") == "second", "retained_second")
+    expect(held[2].request.headers.getFirst("X-Pad")?.size == 6000, "large_refill")
+    expect(held[0].responseBuilder.build().headers.getFirst("content-length") == "3", "retained_builder")
+    expect(supplied.getFirst("connection") == "keep-alive", "retained_supplied_headers")
+    let wire = String.fromUtf8(socket.written.toArray())
+    expect(wire.contains("oneHTTP/1.1 201") && wire.contains("twoHTTP/1.1 202"), "pipeline_boundaries")
+    expect(wire.contains("content-length: 4\r\n") && wire.endsWith("\r\n\r\nlast"), "reset_wire_headers")
+}
+
+func testLargeResponseBodies(): Unit {
+    let get = "GET / HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n"
+    let body = repeated("abcd", 4096)
+    let writer = respondWith(get, 256) { ctx =>
+        ctx.responseBuilder.header("Content-Length", body.size.toString())
+        HttpResponseWriter(ctx).write(body.toArray())
+    }
+    expect(String.fromUtf8(writer.written.toArray()).endsWith("\r\n\r\n${body}"), "large_writer")
+    let stream = respondWith(get, 256) { ctx =>
+        ctx.responseBuilder.header("Content-Length", body.size.toString()).body(SteppedInput(body + "extra", 5001))
+    }
+    expect(String.fromUtf8(stream.written.toArray()).endsWith("\r\n\r\n${body}"), "large_stream_limit")
+    let raw = respondWith(get, 256) { ctx =>
+        ctx.responseBuilder.header("Content-Length", body.size.toString()).body(body + "extra")
+    }
+    expect(String.fromUtf8(raw.written.toArray()).endsWith("\r\n\r\n${body}"), "large_raw_limit")
+}
+
+// Use a real socket so the Linux raw read, write and writev paths all run.
+// The body is an unaligned slice with an incomplete final word.
+func testTcpKeepAlive(): Unit {
+    let server = ServerBuilder().addr("127.0.0.1").port(0).build()
+    server.logger.level = LogLevel.OFF
+    let ready = AtomicBool(false)
+    let text = repeated("abcd", 4097)
+    let bytes = text.toArray()
+    server.afterBind({ => ready.store(true) })
+    server.distributor.register("/", { ctx =>
+        if (ctx.request.headers.getFirst("host") == "small") {
+            ctx.responseBuilder.body("ok")
+        } else {
+            ctx.responseBuilder.header("Content-Type", "text/plain").body(bytes[1..])
+        }
+    })
+    let serving = spawn { server.serve() }
+    try {
+        for (_ in 0..1000 where !ready.load()) {
+            sleep(Duration.millisecond * 5)
+        }
+        try (socket = TcpSocket("127.0.0.1", server.port)) {
+            socket.connect(timeout: Duration.second * 5)
+            socket.readTimeout = Duration.second * 5
+            let small = "GET / HTTP/1.1\r\nHost: small\r\n\r\n"
+            let large = "GET / HTTP/1.1\r\nHost: large\r\nConnection: close\r\n\r\n"
+            socket.write((small + large).toArray())
+            let reply = ArrayList<Byte>()
+            let buf = Array<Byte>(511, repeat: 0)
+            var n = socket.read(buf)
+            while (n > 0) {
+                reply.add(all: buf[..n])
+                n = socket.read(buf)
+            }
+            let wire = String.fromUtf8(reply.toArray())
+            expect(wire.contains("\r\n\r\nokHTTP/1.1 200 OK\r\n"), "tcp_pipeline_boundary")
+            expect(wire.endsWith("\r\n\r\n" + text[1..]), "tcp_writev_slice")
+        }
+    } finally {
+        server.close()
+        serving.get()
+    }
+}
+
 func testInvalidFields(): Unit {
     for ((name, field) in [("empty", ": x"), ("space", "x : y"), ("control", "x: \u{b}v"),
         ("duplicate", "hOst: b"), ("length", "content-length: "),
@@ -493,6 +587,9 @@ main(): Int64 {
     testHttpWrite()
     testServer()
     testFixedResponses()
+    testKeepAliveOwnership()
+    testLargeResponseBodies()
+    testTcpKeepAlive()
     testInvalidFields()
     println("stdx_stream_scan_test: total=${totalChecks} failed=${failedChecks}")
     return if (failedChecks == 0) {

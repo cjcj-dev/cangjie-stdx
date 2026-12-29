@@ -12,11 +12,112 @@ import std.io.*
 import std.net.*
 import stdx.log.*
 
+// A parked HTTP/1 server keeps only a small first-read window, its
+// native receive region (on Linux TCP), and a small response window.
+const INITIAL_WINDOW = 256
+
+// Ownership is scoped to the synchronous socket operation. In particular,
+// a concurrent timeout may close the socket but must never free memory
+// still in use by the runtime. No pointer escapes, even on EOF or error.
+@When[os == "Linux"]
+private func nativeBuffer(size: Int64): CPointer<Byte> {
+    let ptr = LibC.malloc<Byte>(count: size)
+    if (ptr.isNull()) {
+        throw IllegalMemoryException("Cannot allocate HTTP socket buffer.")
+    }
+    ptr
+}
+
+@When[os != "Linux"]
+private func readSocket(socket: StreamingSocket, dst: Array<Byte>): Int64 {
+    socket.read(dst)
+}
+
+@When[os == "Linux"]
+private func readSocket(socket: StreamingSocket, dst: Array<Byte>): Int64 {
+    if (let tcp: TcpSocket <- socket) {
+        // readFull can supply an entire HTTP/2 frame or WebSocket message.
+        let capacity = min(dst.size, 64 * 1024)
+        let ptr = nativeBuffer(capacity)
+        try {
+            unsafe {
+                let n = tcp.readRaw(ptr, capacity)
+                for (i in 0..n) {
+                    dst[i] = ptr.read(i)
+                }
+                return n
+            }
+        } finally {
+            unsafe { LibC.free(ptr) }
+        }
+    }
+    socket.read(dst)
+}
+
+@When[os == "Linux"]
+private unsafe func copyNative(dst: CPointer<Byte>, data: Array<Byte>): Unit {
+    // Keep the input movable even for large bodies. Copy in groups of
+    // eight without assuming alignment of the second iovec.
+    var i = 0
+    while (i <= data.size - 8) {
+        let (b0, b1, b2, b3) = (data[i], data[i + 1], data[i + 2], data[i + 3])
+        let (b4, b5, b6, b7) = (data[i + 4], data[i + 5], data[i + 6], data[i + 7])
+        dst.write(i, b0)
+        dst.write(i + 1, b1)
+        dst.write(i + 2, b2)
+        dst.write(i + 3, b3)
+        dst.write(i + 4, b4)
+        dst.write(i + 5, b5)
+        dst.write(i + 6, b6)
+        dst.write(i + 7, b7)
+        i += 8
+    }
+    while (i < data.size) {
+        dst.write(i, data[i])
+        i++
+    }
+}
+
+@When[os != "Linux"]
+private func writeSocket(socket: StreamingSocket, data: Array<Byte>, body!: Array<Byte> = Str.empty.raw): Unit {
+    socket.write(data)
+    if (!body.isEmpty()) {
+        socket.write(body)
+    }
+}
+
+@When[os == "Linux"]
+private func writeSocket(socket: StreamingSocket, data: Array<Byte>, body!: Array<Byte> = Str.empty.raw): Unit {
+    if (let tcp: TcpSocket <- socket && !data.isEmpty()) {
+        let ptr = nativeBuffer(data.size + body.size)
+        try {
+            unsafe {
+                copyNative(ptr, data)
+                if (body.isEmpty()) {
+                    tcp.writeRaw(ptr, data.size)
+                } else {
+                    let second = ptr + data.size
+                    copyNative(second, body)
+                    tcp.writev(ptr, data.size, second, body.size)
+                }
+            }
+        } finally {
+            unsafe { LibC.free(ptr) }
+        }
+        return
+    }
+    socket.write(data)
+    if (!body.isEmpty()) {
+        socket.write(body)
+    }
+}
+
 /**
  * BufferedReader - Used to represent the conn(e.g. a tcp socket connection) message
  */
 class BufferedReader {
-    let buf = Array<Byte>(READ_CHUNK_SIZE, repeat: 0)
+    private let initial: Array<Byte>
+    var buf: Array<Byte>
     let socket: StreamingSocket
 
     // starting point for reading data out from this BufferedReader
@@ -26,8 +127,19 @@ class BufferedReader {
 
     var _logger: ?Logger = None
 
-    init(socket: StreamingSocket) {
+    init(socket: StreamingSocket, initialSize: Int64) {
         this.socket = socket
+        initial = Array<Byte>(initialSize, repeat: 0)
+        buf = initial
+    }
+
+    func idle(): Unit {
+        if (remainingData == 0) {
+            reset()
+            if (buf.size > initial.size) {
+                buf = initial
+            }
+        }
     }
 
     mut prop logger: Logger {
@@ -59,7 +171,7 @@ class BufferedReader {
     }
 
     func fill(): Int64 {
-        let readBytes = getWriteBuffer() |> socket.read
+        let readBytes = readSocket(socket, getWriteBuffer())
         if (readBytes == 0) {
             if (logger.enabled(LogLevel.TRACE)) {
                 httpLogTrace(logger, "[BufferedReader#fill] prepare to close socket")
@@ -74,6 +186,9 @@ class BufferedReader {
     private func getWriteBuffer(): Array<Byte> {
         if (curRead > 0 && curRead == curWrite) { // data has been read
             reset()
+            if (buf.size < READ_CHUNK_SIZE) {
+                buf = Array<Byte>(READ_CHUNK_SIZE, repeat: 0)
+            }
         }
         return buf.slice(curWrite, remainingCap)
     }
@@ -112,7 +227,22 @@ class BufferedReader {
 
 class BufferedWriter {
     let socket: StreamingSocket
-    let buf = Array<Byte>(WRITE_CHUNK_SIZE, repeat: 0)
+    private var storage = Str.empty.raw
+    private prop buf: Array<Byte> {
+        get() {
+            if (storage.isEmpty()) {
+                storage = Array<Byte>(WRITE_CHUNK_SIZE, repeat: 0)
+            }
+            storage
+        }
+    }
+
+    func idle(): Unit {
+        if (curWrite == 0 && !storage.isEmpty()) {
+            storage = Str.empty.raw
+        }
+    }
+
     var curWrite = 0
 
     var _logger: ?Logger = None
@@ -133,7 +263,7 @@ class BufferedWriter {
     func write(data: Array<Byte>): Unit {
         if ((WRITE_CHUNK_SIZE - curWrite) < data.size) {
             flush()
-            socket.write(data)
+            writeSocket(socket, data)
             return
         }
         data.copyTo(buf, 0, curWrite, data.size)
@@ -192,7 +322,7 @@ class BufferedWriter {
     }
 
     func flush(): Unit {
-        socket.write(buf[..curWrite])
+        writeSocket(socket, buf[..curWrite])
         curWrite = 0
     }
 }
@@ -207,9 +337,9 @@ class BufferedConn <: StreamingSocket {
 
     var _logger: ?Logger = None
 
-    init(socket: StreamingSocket) {
+    init(socket: StreamingSocket, initialSize!: Int64 = READ_CHUNK_SIZE) {
         this.socket = socket
-        this.bufferedReader = BufferedReader(socket)
+        this.bufferedReader = BufferedReader(socket, initialSize)
         this.bufferedWriter = BufferedWriter(socket)
     }
 
@@ -275,7 +405,7 @@ class BufferedConn <: StreamingSocket {
         readLen += len
         while (readLen < buf.size) {
             // read from socket
-            len = socket.read(buf[readLen..buf.size])
+            len = readSocket(socket, buf[readLen..buf.size])
             if (len == 0) {
                 throw ConnectionException("Socket is closed.")
             }
@@ -285,9 +415,6 @@ class BufferedConn <: StreamingSocket {
     }
 
     func fill() {
-        if (bufferedReader.remainingCap == 0) {
-            bufferedReader.reset()
-        }
         bufferedReader.fill()
     }
 
@@ -314,8 +441,12 @@ class BufferedConn <: StreamingSocket {
 
     public func write(buffer: Array<Byte>): Unit {
         if (buffer.size > 0) {
-            socket.write(buffer)
+            writeSocket(socket, buffer)
         }
+    }
+
+    func writeResponse(head: Array<Byte>, body: Array<Byte>): Unit {
+        writeSocket(socket, head, body: body)
     }
 
     // chunk = chunk-size CRLF chunk-data CRLF, RFC 9112 7.1.

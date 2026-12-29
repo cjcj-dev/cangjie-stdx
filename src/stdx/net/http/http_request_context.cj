@@ -104,8 +104,6 @@ public func upgrade(ctx: HttpContext): StreamingSocket {
         ctx.httpConn.writeUpgradeResponse(ctx)
         ctx.upgraded = true
     }
-    if (ctx.request.http1Fields.isNone()) {
-        ctx.request._body = HttpEmptyBody.INSTANCE
-    }
+    ctx.request._body = HttpEmptyBody.INSTANCE
     return ctx.httpConn.getSocket()
 }

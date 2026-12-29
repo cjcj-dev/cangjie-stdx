@@ -319,10 +319,7 @@ public class HttpResponse <: ToString {
      */
     public prop isPersistent: Bool {
         get() {
-            if (let Some(h) <- _headers) {
-                return !(h.get("connection") |> splitValuesByComma |> "close".caseInsensitiveMatchOne)
-            }
-            return true
+            return !(_headers?.connectionContains("close") ?? false)
         }
     }
 

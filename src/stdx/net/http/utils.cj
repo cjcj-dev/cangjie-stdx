@@ -502,13 +502,13 @@ func chooseException(msg: String, isReq: Bool): Exception {
 
 func checkClAndTe(headers: HttpHeaders): (?Int64, Bool) {
     var isChunked = false
-    if (let Some(teHv) <- headers.getInternal("transfer-encoding")) {
+    if (let Some(teHv) <- headers.slot(HDR_TRANSFER_ENCODING)) {
         checkTe(teHv)
         isChunked = true
     }
 
     var contentLength: ?Int64 = None
-    if (let Some(clHv) <- headers.getInternal("content-length")) {
+    if (let Some(clHv) <- headers.slot(HDR_CONTENT_LENGTH)) {
         if (isChunked) {
             throw HttpException("Both content-length and transfer-encoding are present.")
         }
@@ -547,9 +547,16 @@ func checkOtherTeStr(te: String): Unit {
 }
 
 func checkConnection(headers: HttpHeaders): Unit {
+    // Include all HopByHopHeaders and Connection itself.
+    const HOP = (1 << HDR_CONNECTION) | (1 << HDR_PROXY_CONNECTION) | (1 << HDR_KEEP_ALIVE) |
+        (1 << HDR_TE) | (1 << HDR_TRANSFER_ENCODING) | (1 << HDR_UPGRADE)
+    if (!headers.hasAny(HOP)) {
+        headers.set(Str("connection"), "keep-alive")
+        return
+    }
     // if some value in header names and hopByHop list, but not in connection values, add it to connection values
     for (i in 0..HopByHopHeaders.size where !headers.getInternal(HopByHopHeaders[i]).isNone()) {
-        if (let Some(hv) <- headers.getInternal("connection")) {
+        if (let Some(hv) <- headers.slot(HDR_CONNECTION)) {
             if (hv.splitAnyMatch(SYMBOL_COMMA, HopByHopHeaders[i])) {
                 return
             }
@@ -558,7 +565,7 @@ func checkConnection(headers: HttpHeaders): Unit {
     }
 
     // if there is not "close", "keep-alive", "upgrade" in connection values, add "keep-alive" to connection values
-    match (headers.getInternal("connection")) {
+    match (headers.slot(HDR_CONNECTION)) {
         case Some(hv) =>
             if (hv.splitAnyMatch(SYMBOL_COMMA, "close") || hv.splitAnyMatch(SYMBOL_COMMA, "keep-alive") || // cjlint-ignore !G.EXP.03
                 hv.splitAnyMatch(SYMBOL_COMMA, "upgrade")) { // cjlint-ignore !G.EXP.03
@@ -570,7 +577,7 @@ func checkConnection(headers: HttpHeaders): Unit {
 }
 
 func checkTrailerInHeader(headers: HttpHeaders, isReq: Bool): Unit {
-    if (let Some(hv) <- headers.getInternal("trailer")) {
+    if (let Some(hv) <- headers.slot(HDR_TRAILER)) {
         let ret = hv.splitAllMatch(SYMBOL_COMMA, {v => !trailerNameForbidden(v.trim())})
         if (!ret) {
             throw chooseException("Invalid trailer header: contains forbidden field.", isReq)
@@ -580,7 +587,7 @@ func checkTrailerInHeader(headers: HttpHeaders, isReq: Bool): Unit {
 
 func checkTrailer(response: HttpResponse): Unit {
     if (let Some(tr) <- response._trailers) {
-        if (let Some(hv) <- response.headers.getInternal("trailer")) {
+        if (let Some(hv) <- response.headers.slot(HDR_TRAILER)) {
             checkTrailer(tr, hv)
         } else {
             response._trailers = None
@@ -590,7 +597,7 @@ func checkTrailer(response: HttpResponse): Unit {
 
 func checkTrailer(responseBuilder: HttpResponseBuilder): Unit {
     if (let Some(tr) <- responseBuilder._trailers) {
-        if (let Some(hv) <- responseBuilder.headers.getInternal("trailer")) {
+        if (let Some(hv) <- responseBuilder.headers.slot(HDR_TRAILER)) {
             checkTrailer(tr, hv)
         } else {
             responseBuilder._trailers = None
@@ -651,22 +658,25 @@ func checkTrailer(request: HttpRequest): Unit {
             }
         }
         for (n in toRemove) {
-            tr.map.remove(n)
+            tr.remove(n)
         }
     }
 }
 
 func checkTrailer(trailer: HttpHeaders, header: HeaderValue) {
-    let iter = trailer.map.iterator()
-    while (let Some((n, _)) <- iter.next()) {
+    let toRemove = ArrayList<Str>()
+    for ((n, _) in trailer.map) {
         if (!header.splitAnyMatch(SYMBOL_COMMA, n)) {
-            iter.remove()
+            toRemove.add(n)
         }
+    }
+    for (n in toRemove) {
+        trailer.remove(n)
     }
 }
 
 func checkExpect(request: HttpRequest): Unit {
-    if (let Some(hv) <- request.headers.getInternal("expect")) {
+    if (let Some(hv) <- request.headers.slot(HDR_EXPECT)) {
         if (!hv.splitAllMatch(SYMBOL_COMMA, {str => str == Str("100-continue")})) {
             throw HttpException("Invalid expect header: only '100-continue' is supported.")
         }
@@ -678,7 +688,7 @@ func checkExpect(request: HttpRequest): Unit {
 }
 
 func expected100Continue(headers: HttpHeaders): Bool {
-    let hv = headers.getInternal("expect") ?? return false
+    let hv = headers.slot(HDR_EXPECT) ?? return false
     if (!hv.splitAllMatch(SYMBOL_COMMA, {v => v == Str("100-continue")})) {
         throw HttpStatusException(HttpStatusCode.STATUS_EXPECTATION_FAILED, "Invalid expect header value.")
     }
@@ -687,7 +697,7 @@ func expected100Continue(headers: HttpHeaders): Bool {
 
 // for client only
 func checkUserAgent(version: Protocol, headers: HttpHeaders): Unit {
-    if (headers.getInternal("user-agent").isNone()) {
+    if (headers.slot(HDR_USER_AGENT).isNone()) {
         match (version) {
             case HTTP1_1 | HTTP1_0 => headers.set("user-agent", "CANGJIEUSERAGENT_1_1")
             case HTTP2_0 => headers.set("user-agent", "CANGJIEUSERAGENT_2_0")
