@@ -161,44 +161,53 @@ class Stream {
     }
 
     private func onDataRead(frame: DataFrame): Unit {
-        if (localWindow.load() < frame.payloadLen) {
-            throw HttpStreamException(FlowControlError,
-                "Payload length of data frame exceeds window on stream '${streamId}'.")
-        }
-
-        receivedBodySize += frame.data.size
-        if (reqContentLength >= 0) {
-            if (receivedBodySize > reqContentLength) {
-                throw HttpStreamException(ProtocolError, "Body size exceeds content-length '${reqContentLength}'.")
+        try {
+            if (localWindow.load() < frame.payloadLen) {
+                throw HttpStreamException(FlowControlError,
+                    "Payload length of data frame exceeds window on stream '${streamId}'.")
             }
-        }
 
-        match (status) {
-            case Open =>
-                if (frame.streamEnd) {
-                    readTimer.cancel()
-                    if (server.logger.enabled(LogLevel.DEBUG)) {
-                        httpLogDebug(server.logger,
-                            "[Stream#onDataRead] cancel read timer after read body on stream ${streamId}")
-                    }
-                    status = HalfClosedRemote
+            receivedBodySize += frame.data.size
+            if (reqContentLength >= 0) {
+                if (receivedBodySize > reqContentLength) {
+                    throw HttpStreamException(ProtocolError, "Body size exceeds content-length '${reqContentLength}'.")
                 }
-            case HalfClosedLocal =>
-                if (frame.streamEnd) {
-                    readTimer.cancel()
-                    status = Closed
-                    if (server.logger.enabled(LogLevel.DEBUG)) {
-                        httpLogDebug(server.logger,
-                            "[Stream#onDataRead] cancel read timer after read body on stream ${streamId}")
-                        httpLogDebug(server.logger,
-                            "[Stream#onDataRead] purge stream when read data with streamEnd on stream ${streamId}")
+            }
+
+            match (status) {
+                case Open =>
+                    if (frame.streamEnd) {
+                        readTimer.cancel()
+                        if (server.logger.enabled(LogLevel.DEBUG)) {
+                            httpLogDebug(server.logger,
+                                "[Stream#onDataRead] cancel read timer after read body on stream ${streamId}")
+                        }
+                        status = HalfClosedRemote
                     }
-                    purgeStream() //status should be set to Closed when purge?
-                }
-            case _ => throw HttpStreamException(StreamClosed,
-                "Received data frame on stream '${streamId}', status is '${status}'.")
+                case HalfClosedLocal =>
+                    if (frame.streamEnd) {
+                        readTimer.cancel()
+                        status = Closed
+                        if (server.logger.enabled(LogLevel.DEBUG)) {
+                            httpLogDebug(server.logger,
+                                "[Stream#onDataRead] cancel read timer after read body on stream ${streamId}")
+                            httpLogDebug(server.logger,
+                                "[Stream#onDataRead] purge stream when read data with streamEnd on stream ${streamId}")
+                        }
+                        purgeStream() //status should be set to Closed when purge?
+                    }
+                case _ => throw HttpStreamException(StreamClosed,
+                    "Received data frame on stream '${streamId}', status is '${status}'.")
+            }
+        } catch (se: HttpStreamException) {
+            // Connection-level flow control already deducted frame.payloadLen in readFrames();
+            // release both the payload buffer and connection window credit for rejected DATA.
+            frame.recyclePayload(server.arrayPool)
+            server.windowUpdateOnDataConsumed(frame.payloadLen)
+            throw se
         }
         if (!dataBBQ.enqueue(frame)) {
+            frame.recyclePayload(server.arrayPool)
             server.windowUpdateOnDataConsumed(frame.payloadLen)
         }
 
@@ -302,12 +311,12 @@ class Stream {
         if (status == Idle) {
             throw HttpConnectionException(ProtocolError, "Received rst frame on idle stream.")
         }
-        purgeStream(rstCount: false)
         status = Closed
         cancelAllTimers()
+        cleanDataQueue()
         server.addRstStreamCnt(frame)
         this.isRst.store(true)
-        dataBBQ.close()
+        purgeStream(rstCount: false)
     }
 
     /*
@@ -434,7 +443,8 @@ class Stream {
             dataBBQ.close()
         }
         while (let Some(frame) <- dataBBQ.dequeue()) {
-            // release window
+            // recycle buffer and release connection window credit
+            frame.recyclePayload(server.arrayPool)
             server.windowUpdateOnDataConsumed(frame.payloadLen)
         }
     }
@@ -543,7 +553,7 @@ class Stream {
 
         status = Closed
         cancelAllTimers()
-        dataBBQ.close()
+        cleanDataQueue()
 
         // capture the stream identity BEFORE purging: after purgeStream() the object
         // may be taken from the pool and reset() for another logical stream (even on

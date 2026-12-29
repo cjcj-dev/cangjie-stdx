@@ -8,8 +8,9 @@
 
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 
-#define FL_TO_STR_MAX 310 /* 310 is the maxlength of double to string size */
 #define JSON_CONTROL_CHARACTER (-2)
 
 extern int64_t CJ_ReadString(const uint8_t* str, int64_t left, int64_t right)
@@ -79,13 +80,22 @@ extern int64_t CJ_JSON_FloatPrint(const double num, uint8_t* dest, const int64_t
         return -1;
     }
 
-    size_t capacity = destSize < FL_TO_STR_MAX ? (size_t)destSize : FL_TO_STR_MAX;
-    int printed = snprintf((char*)dest, capacity, "%f", num);
-    if (printed < 0 || (size_t)printed >= capacity) {
-        if (printed < 0 || destSize < FL_TO_STR_MAX) {
-            dest[0] = '\0';
-        }
+    // Format a finite double with shortest round-trip precision so small values
+    // like 1e-7 / 1e-308 are preserved and large values like 1e308 fit in <= 24 bytes.
+    char tmp[32];
+    int printed = snprintf(tmp, sizeof(tmp), "%.15g", num);
+    if (printed <= 0 || (size_t)printed >= sizeof(tmp)) {
         return -1;
     }
-    return printed;
+    if (strtod(tmp, NULL) != num) {
+        printed = snprintf(tmp, sizeof(tmp), "%.17g", num);
+        if (printed <= 0 || (size_t)printed >= sizeof(tmp)) {
+            return -1;
+        }
+    }
+    if ((int64_t)printed > destSize) {
+        return -1;
+    }
+    memcpy(dest, tmp, (size_t)printed);
+    return (int64_t)printed;
 }

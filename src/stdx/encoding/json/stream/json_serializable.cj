@@ -26,6 +26,9 @@ extend Int64 <: JsonSerializable {
     @OverflowWrapping
     public func toJson(w: JsonWriter): Unit {
         w.beforeValue()
+        if (w.buffer.size - w.curPos < 24) {
+            w.flushOutBuf()
+        }
         if (this < 0) {
             w.buffer[w.curPos] = b'-'
             w.curPos++
@@ -64,6 +67,9 @@ extend UInt64 <: JsonSerializable {
     @OverflowWrapping
     public func toJson(w: JsonWriter): Unit {
         w.beforeValue()
+        if (w.buffer.size - w.curPos < 24) {
+            w.flushOutBuf()
+        }
         w.curPos += uitoa(this, w.buffer[w.curPos..])
     }
 }
@@ -99,6 +105,9 @@ extend Float64 <: JsonSerializable {
             throw IllegalStateException("Failed to serialize JSON float.")
         }
         w.beforeValue()
+        if (w.buffer.size - w.curPos < 32) {
+            w.flushOutBuf()
+        }
         unsafe {
             let dest = acquireArrayRawData(w.buffer)
             let printedLen = CJ_JSON_FloatPrint(this, dest.pointer + w.curPos, w.buffer.size - w.curPos)
@@ -107,14 +116,6 @@ extend Float64 <: JsonSerializable {
                 throw IllegalStateException("Failed to serialize JSON float.")
             }
             w.curPos += printedLen
-        }
-        // the result of CJ_JSON_FloatPrint have at least 6 decimal points
-        // there is no out-of-bounds risk
-        while (w.buffer[w.curPos - 1] == b'0') {
-            w.curPos--
-        }
-        if (w.buffer[w.curPos - 1] == b'.') {
-            w.curPos--
         }
     }
 }

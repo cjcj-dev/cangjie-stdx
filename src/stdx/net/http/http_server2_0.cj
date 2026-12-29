@@ -77,10 +77,12 @@ class HttpServer2 <: ProtocolService {
     // re-register a timer and repeat the cleanup on every frame
     private let shutdownStarted = AtomicBool(false)
 
-    // flow control on connection level
+    // flow control on connection level (RFC 9113 §6.9.2: starts at 65535;
+    // localWindow + queuedUnconsumedBytes + pendingConnWindowUpdate == DEFAULT_WINDOW_SIZE)
     var localWindow = AtomicUInt32(DEFAULT_WINDOW_SIZE)
     var remoteWindow = AtomicUInt32(DEFAULT_WINDOW_SIZE)
-    //threshold to send window update
+    private let pendingConnWindowUpdate = AtomicUInt32(0)
+    //threshold to send stream window update
     var flowThreshold = DEFAULT_WINDOW_SIZE / 2
 
     // hpack
@@ -307,13 +309,6 @@ class HttpServer2 <: ProtocolService {
                         httpLogDebug(logger, "[HttpServer2#readFrames] Data frame received.")
                     }
                     processDataFlow(frame.payloadLen)
-
-                    if (stream.dataBBQ.isClosed()) {
-                        if (logger.enabled(LogLevel.DEBUG)) {
-                            httpLogDebug(logger, "[HttpServer2#readFrames] Data queue has been closed.")
-                        }
-                        windowUpdateOnDataConsumed(frame.payloadLen)
-                    }
                 }
                 preProcessStreamFrame(frame, stream)
         }
@@ -425,12 +420,16 @@ class HttpServer2 <: ProtocolService {
     }
 
     func windowUpdateOnDataConsumed(len: UInt32): Unit {
-        if (len <= 0) {
+        if (len == 0) {
             return
         }
 
-        // Release local window when Data-Frame has been consumed.
-        // Send Window-Update to peer.
+        // Accumulate exact consumed/dropped bytes and credit connection window once
+        // half the connection window has been released.
+        let acc = pendingConnWindowUpdate.fetchAdd(len) + len
+        if (acc < DEFAULT_WINDOW_SIZE / 2) {
+            return
+        }
         sendWindowUpdate()
     }
 
@@ -1078,15 +1077,12 @@ class HttpServer2 <: ProtocolService {
     }
 
     func sendWindowUpdate(): Unit {
-        let remain = localWindow.load()
-        if (remain > DEFAULT_WINDOW_SIZE / 2) {
+        let inc = pendingConnWindowUpdate.swap(0)
+        if (inc == 0) {
             return
         }
-        let initial = localSettings[SettingsInitialWindowSize.code]
-        if (!localWindow.compareAndSwap(remain, initial)) {
-            return
-        }
-        let frame = WindowUpdateFrame(0, initial - remain)
+        localWindow.fetchAdd(inc)
+        let frame = WindowUpdateFrame(0, inc)
         if (!responseQueue.send(frame, CONTROL_PRIORITY) && logger.enabled(LogLevel.DEBUG)) {
             httpLogDebug(logger, "[HttpServer2#sendWindowUpdate] connection closed, send WINDOW_UPDATE frame failed")
         }
