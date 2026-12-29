@@ -22,6 +22,8 @@ import stdx.log.*
  * A encoder encode HTTP header list to HPACK-encoded data frame.
  */
 class Encoder {
+    private static const FLUSH_THRESHOLD: Int64 = 4096
+
     private let headerTable: HeaderTable
     /**
      * The value of Server.headerTableSize.
@@ -47,6 +49,10 @@ class Encoder {
      */
     private var headerTableSizeChanged = false
 
+    // Reusable scratch buffer for direct integer/string/Huffman encoding.
+    private var buf = Array<Byte>(256, repeat: 0)
+    private var bufPos: Int64 = 0
+
     let name: String
     var _logger: Logger
 
@@ -54,7 +60,7 @@ class Encoder {
      * Constructor
      */
     init(name!: String = "unknown", _logger!: Logger = mutexLogger()) {
-        headerTable = HeaderTable("${name}.encoder", _logger)
+        headerTable = HeaderTable("${name}.encoder", _logger, trackIndex: true)
         this._logger = _logger
         this.name = name
     }
@@ -76,12 +82,15 @@ class Encoder {
      * Encode HTTP header list to HPACK-encoded data frame.
      *
      * @param headerList HTTP header list.
-     * @param maxBlockSize max block size for encoded data.
-     * @return LinkedList<HeaderBlock> HPACK-encoded data frame split into list based on `maxBlockSize`.
+     * @param writer FieldsWriter destination.
      *
      * @throws HpackException, if encoded size greater than SettingsMaxHeaderListSize .
      */
     func encodeTo(headerList: Iterable<(String, String)>, writer: FieldsWriter): Unit {
+        bufPos = 0
+        let trace = logger.enabled(LogLevel.TRACE)
+        let hasSensitive = !sensitiveFields.isEmpty()
+
         // cjlint-ignore -start !G.OTH.03
         /*
          * Dynamic Table Size Update
@@ -96,7 +105,7 @@ class Encoder {
          */
         // cjlint-ignore -end
         if (headerTableSizeChanged) {
-            encodeIntTo(headerTable.headerTableSize, "001", writer) // set headerTableSize
+            writeInt(headerTable.headerTableSize, 0x20u8, 5)
             headerTableSizeChanged = false
         }
 
@@ -105,110 +114,52 @@ class Encoder {
         for (field in headerList) {
             // check total header list size
             if (maxHeaderListSize != -1) {
-                totalHeaderListSize += fieldSize(field) //k.size + v.size + 32
+                totalHeaderListSize += fieldSize(field) // k.size + v.size + 32
                 if (totalHeaderListSize > maxHeaderListSize) {
+                    bufPos = 0
                     throw HpackException(
                         "Total header list size '${totalHeaderListSize}' exceeds maximum '${maxHeaderListSize}'.")
                 }
             }
 
-            if (isSensitiveKey(field[0])) {
-                // Literal Header Field Never Indexed
+            if (hasSensitive && isSensitiveKey(field[0])) {
+                // Literal Header Field Never Indexed (prefix 0001, 4-bit)
                 let index = headerTable.indexOf((field[0], ""))
                 match (index) {
-                    // May match the index entry with out value
                     case EntryIndex(idx) =>
-                        encodeIntTo(idx, "0001", writer) // process as name index
-                        if (logger.enabled(LogLevel.TRACE)) {
+                        writeInt(idx, 0x10u8, 4)
+                        if (trace) {
                             httpLogTrace(logger,
                                 "[${this.name}.Encoder#encode] sensitive header:(${field[0]}: ${field[1]}), EntryIndex(${idx})"
                             )
                         }
-                    // cjlint-ignore -start !G.OTH.03
-                    /*
-                     * Literal Header Field Never Indexed
-                     * https://www.rfc-editor.org/rfc/rfc7541#section-6.2.3
-                     *
-                     *    0   1   2   3   4   5   6   7
-                     *  +---+---+---+---+---+---+---+---+
-                     *  | 0 | 0 | 0 | 1 |  Index (4+)   |
-                     *  +---+---+-----------------------+
-                     *  | H |     Value Length (7+)     |
-                     *  +---+---------------------------+
-                     *  | Value String (Length octets)  |
-                     *  +-------------------------------+
-                     */
-                    // cjlint-ignore -end
                     case NameIndex(idx) =>
-                        encodeIntTo(idx, "0001", writer) // encode name index
-                        if (logger.enabled(LogLevel.TRACE)) {
+                        writeInt(idx, 0x10u8, 4)
+                        if (trace) {
                             httpLogTrace(logger,
                                 "[${this.name}.Encoder#encode] sensitive header:(${field[0]}: ${field[1]}), NameIndex(${idx})"
                             )
                         }
-                    // cjlint-ignore -start !G.OTH.03
-                    /*
-                     * Literal Header Field Never Indexed
-                     * https://www.rfc-editor.org/rfc/rfc7541#section-6.2.3
-                     *
-                     *    0   1   2   3   4   5   6   7
-                     *  +---+---+---+---+---+---+---+---+
-                     *  | 0 | 0 | 0 | 1 |       0       |
-                     *  +---+---+-----------------------+
-                     *  | H |     Name Length (7+)      |
-                     *  +---+---------------------------+
-                     *  |  Name String (Length octets)  |
-                     *  +---+---------------------------+
-                     *  | H |     Value Length (7+)     |
-                     *  +---+---------------------------+
-                     *  | Value String (Length octets)  |
-                     *  +-------------------------------+
-                     */
-                    // cjlint-ignore -end
                     case NoneIndex =>
-                        0x10 |> writer.write
-                        encodeStringTo(field[0], writer)
-                        if (logger.enabled(LogLevel.TRACE)) {
+                        writeByte(0x10u8)
+                        writeString(field[0], trace)
+                        if (trace) {
                             httpLogTrace(logger,
                                 "[${this.name}.Encoder#encode] sensitive header:(${field[0]}: ${field[1]}), NoneIndex")
                         }
                 }
-                encodeStringTo(field[1], writer)
+                writeString(field[1], trace)
             } else {
                 let index = headerTable.indexOf(field)
                 match (index) {
-                    // cjlint-ignore -start !G.OTH.03
-                    /*
-                     * Indexed Header Field Representation
-                     * https://www.rfc-editor.org/rfc/rfc7541#section-6.1
-                     *
-                     *    0   1   2   3   4   5   6   7
-                     *  +---+---+---+---+---+---+---+---+
-                     *  | 1 |        Index (7+)         |
-                     *  +---+---------------------------+
-                     */
-                    // cjlint-ignore -end
+                    // Indexed Header Field Representation (prefix 1, 7-bit)
                     case EntryIndex(idx) =>
-                        encodeIntTo(idx, "1", writer)
-                        if (logger.enabled(LogLevel.TRACE)) {
+                        writeInt(idx, 0x80u8, 7)
+                        if (trace) {
                             httpLogTrace(logger,
                                 "[${this.name}.Encoder#encode] header:(${field[0]}: ${field[1]}), EntryIndex(${idx})")
                         }
-                    // cjlint-ignore -start !G.OTH.03
-                    /*
-                     * Literal Header Field with Incremental Indexing
-                     * https://www.rfc-editor.org/rfc/rfc7541#section-6.2.1
-                     *
-                     *    0   1   2   3   4   5   6   7
-                     *  +---+---+---+---+---+---+---+---+
-                     *  | 0 | 1 |      Index (6+)       |
-                     *  +---+---+-----------------------+
-                     *  | H |     Value Length (7+)     |
-                     *  +---+---------------------------+
-                     *  | Value String (Length octets)  |
-                     *  +-------------------------------+
-                     */
-                    // cjlint-ignore -end
+                    // Literal Header Field with / without Indexing
                     case NameIndex(idx) =>
                         if (fieldSize(field) > headerTable.headerTableSize) {
                             // The entry can never fit into the dynamic table. Emit it
@@ -216,42 +167,22 @@ class Encoder {
                             // (RFC 7541 section 6.2.2) and keep the dynamic table
                             // untouched; inserting it would force the peer decoder to
                             // empty its table (RFC 7541 section 4.4).
-                            encodeIntTo(idx, "0000", writer)
-                            encodeStringTo(field[1], writer)
-                            if (logger.enabled(LogLevel.TRACE)) {
+                            writeInt(idx, 0x00u8, 4)
+                            writeString(field[1], trace)
+                            if (trace) {
                                 httpLogTrace(logger,
                                     "[${this.name}.Encoder#encode] oversized header:(${field[0]}: ${field[1]}), without indexing, NameIndex(${idx})")
                             }
                         } else {
-                            encodeIntTo(idx, "01", writer)
-                            encodeStringTo(field[1], writer)
+                            writeInt(idx, 0x40u8, 6)
+                            writeString(field[1], trace)
 
                             headerTable.insert(field) // add entry to table
-                            if (logger.enabled(LogLevel.TRACE)) {
+                            if (trace) {
                                 httpLogTrace(logger,
                                     "[${this.name}.Encoder#encode] header:(${field[0]}: ${field[1]}), NameIndex(${idx})")
                             }
                         }
-
-                    // cjlint-ignore -start !G.OTH.03
-                    /*
-                     * Literal Header Field with Incremental Indexing
-                     * https://www.rfc-editor.org/rfc/rfc7541#section-6.2.1
-                     *
-                     *    0   1   2   3   4   5   6   7
-                     *  +---+---+---+---+---+---+---+---+
-                     *  | 0 | 1 |           0           |
-                     *  +---+---+-----------------------+
-                     *  | H |     Name Length (7+)      |
-                     *  +---+---------------------------+
-                     *  |  Name String (Length octets)  |
-                     *  +---+---------------------------+
-                     *  | H |     Value Length (7+)     |
-                     *  +---+---------------------------+
-                     *  | Value String (Length octets)  |
-                     *  +-------------------------------+
-                     */
-                    // cjlint-ignore -end
                     case NoneIndex =>
                         if (fieldSize(field) > headerTable.headerTableSize) {
                             // The entry can never fit into the dynamic table. Emit it
@@ -259,26 +190,35 @@ class Encoder {
                             // (RFC 7541 section 6.2.2) and keep the dynamic table
                             // untouched; inserting it would force the peer decoder to
                             // empty its table (RFC 7541 section 4.4).
-                            0x00 |> writer.write
-                            encodeStringTo(field[0], writer)
-                            encodeStringTo(field[1], writer)
-                            if (logger.enabled(LogLevel.TRACE)) {
+                            writeByte(0x00u8)
+                            writeString(field[0], trace)
+                            writeString(field[1], trace)
+                            if (trace) {
                                 httpLogTrace(logger,
                                     "[${this.name}.Encoder#encode] oversized header:(${field[0]}: ${field[1]}), without indexing, NoneIndex")
                             }
                         } else {
-                            0x40 |> writer.write
-                            encodeStringTo(field[0], writer)
-                            encodeStringTo(field[1], writer)
+                            writeByte(0x40u8)
+                            writeString(field[0], trace)
+                            writeString(field[1], trace)
 
                             headerTable.insert(field) // add entry to table
-                            if (logger.enabled(LogLevel.TRACE)) {
+                            if (trace) {
                                 httpLogTrace(logger,
                                     "[${this.name}.Encoder#encode] header:(${field[0]}: ${field[1]}), NoneIndex")
                             }
                         }
                 }
             }
+
+            if (bufPos >= FLUSH_THRESHOLD) {
+                writer.write(buf[..bufPos])
+                bufPos = 0
+            }
+        }
+        if (bufPos > 0) {
+            writer.write(buf[..bufPos])
+            bufPos = 0
         }
         writer.finish()
     }
@@ -304,132 +244,109 @@ class Encoder {
     }
 
     func isSensitiveKey(key: String): Bool {
+        if (sensitiveFields.isEmpty()) {
+            return false
+        }
         return sensitiveFields.contains(key.toAsciiLower())
     }
 
-    // cjlint-ignore -start !G.OTH.03
-    /**
-     * String Literal Representation
-     * https://www.rfc-editor.org/rfc/rfc7541#section-5.2
-     *
-     *      0   1   2   3   4   5   6   7
-     *  +---+---+---+---+---+---+---+---+
-     *  | H |    String Length (7+)     |
-     *  +---+---------------------------+
-     *  |  String Data (Length octets)  |
-     *  +-------------------------------+
-     */
-    // cjlint-ignore -end
-    func encodeStringTo(string: String, writer: FieldsWriter): Unit {
+    private func ensureCap(needed: Int64): Unit {
+        let required = bufPos + needed
+        if (required <= buf.size) {
+            return
+        }
+        var newCap = buf.size << 1
+        while (newCap < required) {
+            newCap <<= 1
+        }
+        let next = Array<Byte>(newCap, repeat: 0)
+        buf.copyTo(next, 0, 0, bufPos)
+        buf = next
+    }
+
+    private func writeByte(b: Byte): Unit {
+        ensureCap(1)
+        buf[bufPos] = b
+        bufPos += 1
+    }
+
+    // RFC 7541 §5.1 integer encoding with direct prefix byte and bit width.
+    private func writeInt(value: Int64, prefixBits: Byte, prefixN: Int64): Unit {
+        let maskN = (1 << prefixN) - 1
+        if (value < maskN) {
+            ensureCap(1)
+            buf[bufPos] = prefixBits | UInt8(value)
+            bufPos += 1
+            return
+        }
+        ensureCap(11)
+        buf[bufPos] = prefixBits | UInt8(maskN)
+        bufPos += 1
+        var v = value - maskN
+        while (v >= 128) {
+            buf[bufPos] = 0x80u8 | UInt8(v & 0x7F)
+            bufPos += 1
+            v >>= 7
+        }
+        buf[bufPos] = UInt8(v)
+        bufPos += 1
+    }
+
+    // RFC 7541 §5.2 string encoding directly into the reusable scratch buffer.
+    private func writeString(string: String, trace: Bool): Unit {
         let rawBytes = unsafe { string.rawData() }
-        let huffmanLength = QuickHuffmanEncoder.lengthOf(rawBytes)
-        let isHuff = rawBytes.size >= huffmanLength // Should use >=, see rfc7541: `C.6.2.  Second Response`
-
-        let prefix = if (isHuff) {
-            "1"
-        } else {
-            "0"
+        let rawLen = rawBytes.size
+        let codes = QuickHuffman.CODES
+        var totalBits: Int64 = 0
+        for (i in 0..rawLen) {
+            totalBits += Int64(codes[Int64(rawBytes[i])] & 0xFFFF_FFFFu64)
         }
-        let encodedLength = if (isHuff) {
-            huffmanLength
-        } else {
-            rawBytes.size
-        }
+        let huffLen = (totalBits + 7) >> 3
+        let isHuff = rawLen >= huffLen // Should use >=, see rfc7541: `C.6.2.  Second Response`
 
-        encodeIntTo(encodedLength, prefix, writer)
-
-        if (logger.enabled(LogLevel.TRACE)) {
+        if (trace) {
             httpLogTrace(logger, "[${this.name}#encodeString] `${string}` -->")
         }
 
         if (isHuff) {
-            QuickHuffmanEncoder.encodeTo(rawBytes, writer)
-            if (logger.enabled(LogLevel.TRACE)) {
+            writeInt(huffLen, 0x80u8, 7)
+            ensureCap(huffLen)
+            var acc: UInt64 = 0
+            var accBits: Int64 = 0
+            for (i in 0..rawLen) {
+                let entry = codes[Int64(rawBytes[i])]
+                let bitsLen = Int64(entry & 0xFFFF_FFFFu64)
+                let codeLsb = entry >> UInt64(64 - bitsLen)
+                acc = (acc << UInt64(bitsLen)) | codeLsb
+                accBits += bitsLen
+                while (accBits >= 8) {
+                    accBits -= 8
+                    buf[bufPos] = UInt8((acc >> UInt64(accBits)) & 0xFFu64)
+                    bufPos += 1
+                }
+            }
+            if (accBits > 0) {
+                let pad = 8 - accBits
+                buf[bufPos] = UInt8(((acc << UInt64(pad)) | ((1u64 << UInt64(pad)) - 1u64)) & 0xFFu64)
+                bufPos += 1
+            }
+            if (trace) {
                 httpLogTrace(logger, "\t+---+---------------------------+")
-                httpLogTrace(logger, "\t| H | Value Length: ${encodedLength} |")
+                httpLogTrace(logger, "\t| H | Value Length: ${huffLen} |")
                 httpLogTrace(logger, "\t+---+---------------------------+")
             }
         } else {
-            writer.write(rawBytes)
-            if (logger.enabled(LogLevel.TRACE)) {
+            writeInt(rawLen, 0x00u8, 7)
+            ensureCap(rawLen)
+            rawBytes.copyTo(buf, 0, bufPos, rawLen)
+            bufPos += rawLen
+            if (trace) {
                 httpLogTrace(logger, "\t+---+---------------------------+")
-                httpLogTrace(logger, "\t| 0 | Value Length: ${encodedLength} |")
+                httpLogTrace(logger, "\t| 0 | Value Length: ${rawLen} |")
                 httpLogTrace(logger, "\t+---+---------------------------+")
                 httpLogTrace(logger, "\t| ${rawBytes} |")
                 httpLogTrace(logger, "\t+-------------------------------+")
             }
         }
-    }
-
-    // cjlint-ignore -start !G.OTH.03
-    /**
-     * Integer Representation
-     * https://www.rfc-editor.org/rfc/rfc7541#section-5.1
-     *
-     *    0   1   2   3   4   5   6   7
-     *  +---+---+---+---+---+---+---+---+
-     *  | ? | ? | ? |       Value       |
-     *  +---+---+---+-------------------+
-     *
-     * or
-     *
-     *    0   1   2   3   4   5   6   7
-     *  +---+---+---+---+---+---+---+---+
-     *  | ? | ? | ? | 1   1   1   1   1 |
-     *  +---+---+---+-------------------+
-     *  | 1 |    Value-(2^N-1) LSB      |
-     *  +---+---------------------------+
-     *                 ...
-     *  +---+---------------------------+
-     *  | 0 |    Value-(2^N-1) MSB      |
-     *  +---+---------------------------+
-     */
-    // cjlint-ignore -end
-    func encodeIntTo(value: Int64, prefix: String, writer: FieldsWriter): Unit {
-        let n = 8 - prefix.size
-        if (n <= 0) {
-            throw HpackException("Invalid prefix: '${prefix}'.")
-        }
-
-        let maskN = (1 << n) - 1
-        if (value < maskN) {
-            let b = convert2Byte(prefix) | UInt8(value) // `Byte(value)` not support now
-            writer.write(b)
-            return
-        }
-
-        var b = convert2Byte(prefix) | UInt8(maskN)
-        writer.write(b)
-        var v = value - maskN
-
-        let mask7 = (1 << 7) - 1
-        while (v > mask7) {
-            b = 0x80 | UInt8(v & mask7)
-            writer.write(b)
-            v >>= 7
-        }
-        writer.write(UInt8(v))
-        return
-    }
-
-    func convert2Byte(strValue: String): Byte {
-        var value: Byte = 0
-        let n = strValue.size
-        var mask: Byte = 0x80
-        for (i in 0..n) {
-            if (mask == 0) {
-                throw HpackException("Invalid strValue: '${strValue}'.")
-            }
-
-            match (strValue.get(i)) {
-                case Some(48) => // r'0'
-                    () // continue
-                case Some(49) => // r'1'
-                    value |= mask
-                case _ => throw HpackException("Invalid strValue: '${strValue}'.")
-            }
-            mask >>= 1
-        }
-        return value
     }
 }

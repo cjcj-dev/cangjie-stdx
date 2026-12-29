@@ -17,6 +17,14 @@ package stdx.net.http
 import stdx.log.*
 import std.collection.*
 
+private struct StaticNameBucket {
+    StaticNameBucket(
+        let firstIndex: Int64,
+        let firstValue: String,
+        let extra: ?Array<(String, Int64)>
+    ) {}
+}
+
 // cjlint-ignore -start !G.OTH.03
 /**
  * HPACK HeaderTable
@@ -71,7 +79,7 @@ class HeaderTable {
         ("if-match", ""),                       // 39
         ("if-modified-since", ""),              // 40
         ("if-none-match", ""),                  // 41
-        ("if-range", ""),                  		// 42
+        ("if-range", ""),                       // 42
         ("if-unmodified-since", ""),            // 43
         ("last-modified", ""),                  // 44
         ("link", ""),                           // 45
@@ -93,7 +101,17 @@ class HeaderTable {
         ("www-authenticate", "")                // 61
     ]
 
-    let dynamicTable = DefaultQueue<HeaderField>()
+    private static let STATIC_NAME_MAP: HashMap<String, StaticNameBucket> = buildStaticMap()
+
+    // Flat power-of-2 ring buffer indexed by absolute insertion order.
+    private var ring = Array<HeaderField>(16, repeat: ("", ""))
+    private var ringMask: Int64 = 15
+    private var insertedCnt: Int64 = 0
+
+    // Encoder-only intrusive index: name -> latest order, plus parallel prev-order links.
+    private let trackIndex: Bool
+    private var prevSameName: Array<Int64>
+    private let dynamicNameHead: HashMap<String, Int64>
 
     // cjlint-ignore -start !G.OTH.03
     /**
@@ -108,25 +126,50 @@ class HeaderTable {
     var evictedSize: Int64 = 0
     var evictedCnt: Int64 = 0
 
-    // <name, <value, idx>>
-    static let STATIC_TABLE_MAP = buildStaticMap()
-    let dynamicTableMap = HashMap<String, Map<String, Int64>>()
-
-    private static func buildStaticMap(): HashMap<String, Map<String, Int64>> {
-        let map = HashMap<String, Map<String, Int64>>()
+    private static func buildStaticMap(): HashMap<String, StaticNameBucket> {
+        let grouped = HashMap<String, ArrayList<(String, Int64)>>(64)
         for (i in 1..STATIC_TABLE.size) {
             let key = STATIC_TABLE[i][0]
             let val = STATIC_TABLE[i][1]
-
-            map.computeIfAbsent(key, {_ => HashMap<String, Int64>()}).add(val, i)
+            match (grouped.get(key)) {
+                case Some(list) => list.add((val, i))
+                case None =>
+                    let list = ArrayList<(String, Int64)>(2)
+                    list.add((val, i))
+                    grouped.add(key, list)
+            }
+        }
+        let map = HashMap<String, StaticNameBucket>(128)
+        for ((key, list) in grouped) {
+            let first = list[0]
+            if (list.size == 1) {
+                map.add(key, StaticNameBucket(first[1], first[0], None))
+            } else {
+                let extra = Array<(String, Int64)>(list.size - 1, {idx => list[idx + 1]})
+                map.add(key, StaticNameBucket(first[1], first[0], Some(extra)))
+            }
         }
         return map
     }
 
+    let name: String
+    var _logger: Logger
+
     /**
      * Constructor
      */
-    HeaderTable(let name: String, var _logger: Logger) {}
+    init(name: String, _logger: Logger, trackIndex!: Bool = true) {
+        this.name = name
+        this._logger = _logger
+        this.trackIndex = trackIndex
+        if (trackIndex) {
+            this.prevSameName = Array<Int64>(16, repeat: -1)
+            this.dynamicNameHead = HashMap<String, Int64>(32)
+        } else {
+            this.prevSameName = Array<Int64>()
+            this.dynamicNameHead = HashMap<String, Int64>(0)
+        }
+    }
 
     /**
      * Logger
@@ -150,14 +193,16 @@ class HeaderTable {
      */
     func get(index: Int64): HeaderField {
         if (index > 0 && index < STATIC_TABLE.size) {
-            return STATIC_TABLE.get(index).getOrThrow()
+            return STATIC_TABLE[index]
         }
+        let dynamicCount = insertedCnt - evictedCnt
         let dynamicIndex = index - STATIC_TABLE.size
-        if (0 <= dynamicIndex && dynamicIndex < dynamicTable.size) {
-            return dynamicTable.latest(dynamicIndex).getOrThrow()
+        if (0 <= dynamicIndex && dynamicIndex < dynamicCount) {
+            let order = insertedCnt - 1 - dynamicIndex
+            return ring[order & ringMask]
         }
         throw HpackException(
-            "Invalid index '${index}': static table size is '${STATIC_TABLE.size}', dynamic table size is '${dynamicTable.size}'."
+            "Invalid index '${index}': static table size is '${STATIC_TABLE.size}', dynamic table size is '${dynamicCount}'."
         )
     }
 
@@ -185,15 +230,26 @@ class HeaderTable {
         }
         reduceSizeTo(maxSize - incrSize) // make sure `size + incrSize <= maxSize`
 
-        dynamicTable.enqueue(field)
-        dynamicTableMap
-            .computeIfAbsent(field[0], {_ => HashMap<String, Int64>()})
-            .add(field[1], dynamicTable.size + evictedCnt)
+        let dynamicCount = insertedCnt - evictedCnt
+        if (dynamicCount == ring.size) {
+            growRing()
+        }
+
+        let order = insertedCnt
+        let slot = order & ringMask
+        ring[slot] = field
+        if (trackIndex) {
+            let prev = dynamicNameHead.get(field[0]) ?? -1
+            prevSameName[slot] = prev
+            dynamicNameHead.add(field[0], order)
+        }
+        insertedCnt = order + 1
         size += incrSize
 
         if (logger.enabled(LogLevel.TRACE)) {
+            let loggedIndex = if (trackIndex) { indexOf(field) } else { EntryIndex(STATIC_TABLE.size) }
             httpLogTrace(logger,
-                "[${name}.HeaderTable#insert] index: ${indexOf(field)}, dynamic table size:${dynamicTable.size}, evicted count:${evictedCnt}, header:(${field[0]}: ${field[1]})"
+                "[${name}.HeaderTable#insert] index: ${loggedIndex}, dynamic table size:${insertedCnt - evictedCnt}, evicted count:${evictedCnt}, header:(${field[0]}: ${field[1]})"
             )
         }
     }
@@ -205,40 +261,48 @@ class HeaderTable {
      * @return Index enum: EntryIndex(v) | NameIndex(v) | NoneIndex
      */
     func indexOf(field: HeaderField): Index {
-        let name = field[0]
+        let fieldName = field[0]
         let val = field[1]
 
-        var staticNameIndex: Index = NoneIndex
-        match (STATIC_TABLE_MAP.get(name)) {
-            case Some(values) => match (values.get(val)) {
-                case Some(idx) => return EntryIndex(idx)
-                case None => staticNameIndex = NameIndex(values.values().iterator().next().getOrThrow())
+        var staticNameIdx: Int64 = 0
+        if (let Some(bucket) <- STATIC_NAME_MAP.get(fieldName)) {
+            if (bucket.firstValue == val) {
+                return EntryIndex(bucket.firstIndex)
             }
-            case None => () // no matching
+            if (let Some(extra) <- bucket.extra) {
+                for (i in 0..extra.size) {
+                    if (extra[i][0] == val) {
+                        return EntryIndex(extra[i][1])
+                    }
+                }
+            }
+            staticNameIdx = bucket.firstIndex
         }
 
-        match (dynamicTableMap.get(name)) {
-            case Some(values) => match (values.get(val)) {
-                case Some(insertOrder) =>
-                    /**
-                     * index from circular queue rear to front
-                     */
-                    return EntryIndex(
-                    STATIC_TABLE.size + (dynamicTable.size + evictedCnt - insertOrder))
-                case None =>
-                    // return the key index
-                    if (!staticNameIndex.isNone()) {
-                        return staticNameIndex
+        if (trackIndex) {
+            if (let Some(headOrder) <- dynamicNameHead.get(fieldName)) {
+                var cur = headOrder
+                while (cur >= evictedCnt) {
+                    let slot = cur & ringMask
+                    if (ring[slot][1] == val) {
+                        return EntryIndex(STATIC_TABLE.size + (insertedCnt - 1 - cur))
                     }
-                    let insertOrder = values.values().iterator().next().getOrThrow()
-                    return NameIndex(STATIC_TABLE.size + (dynamicTable.size + evictedCnt - insertOrder))
-            }
-            case None =>
-                if (!staticNameIndex.isNone()) {
-                    return staticNameIndex
+                    cur = prevSameName[slot]
                 }
-                return NoneIndex // no matching
+                if (staticNameIdx != 0) {
+                    return NameIndex(staticNameIdx)
+                }
+                if (headOrder >= evictedCnt) {
+                    return NameIndex(STATIC_TABLE.size + (insertedCnt - 1 - headOrder))
+                }
+                return NoneIndex
+            }
         }
+
+        if (staticNameIdx != 0) {
+            return NameIndex(staticNameIdx)
+        }
+        return NoneIndex
     }
 
     /**
@@ -263,49 +327,62 @@ class HeaderTable {
         }
     }
 
+    private func growRing(): Unit {
+        let oldMask = ringMask
+        let newCap = ring.size << 1
+        let newMask = newCap - 1
+        let newRing = Array<HeaderField>(newCap, repeat: ("", ""))
+        if (trackIndex) {
+            let newPrev = Array<Int64>(newCap, repeat: -1)
+            for (ord in evictedCnt..insertedCnt) {
+                let oldSlot = ord & oldMask
+                let newSlot = ord & newMask
+                newRing[newSlot] = ring[oldSlot]
+                newPrev[newSlot] = prevSameName[oldSlot]
+            }
+            prevSameName = newPrev
+        } else {
+            for (ord in evictedCnt..insertedCnt) {
+                newRing[ord & newMask] = ring[ord & oldMask]
+            }
+        }
+        ring = newRing
+        ringMask = newMask
+    }
+
     // cjlint-ignore -start !G.OTH.03
     /**
-     * Table size change or insert may cause entry evection.
-     * Reduce util size <= limit.
+     * Table size change or insert may cause entry eviction.
+     * Reduce until size <= limit.
      *
      * https://www.rfc-editor.org/rfc/rfc7541#section-4.3
      * https://www.rfc-editor.org/rfc/rfc7541#section-4.4
      */
     // cjlint-ignore -end
     private func reduceSizeTo(limit: Int64) {
-        while (size > limit && !dynamicTable.isEmpty()) { // evict fields until the max size is met, or dynamic table is empty
-            let evictedField = dynamicTable.dequeue() ?? throw HpackException(  // cjlint-ignore !G.EXP.03
-                "Internal error: failed to dequeue from non-empty dynamic table.")
-            removeFromMap(evictedField)
+        let trace = logger.enabled(LogLevel.TRACE)
+        while (size > limit && evictedCnt < insertedCnt) {
+            let evictedOrder = evictedCnt
+            let slot = evictedOrder & ringMask
+            let evictedField = ring[slot]
+            ring[slot] = ("", "")
+            if (trackIndex) {
+                prevSameName[slot] = -1
+                if (let Some(headOrder) <- dynamicNameHead.get(evictedField[0]) && headOrder == evictedOrder) {
+                    dynamicNameHead.remove(evictedField[0])
+                }
+            }
 
             let decSize = fieldSize(evictedField)
             size -= decSize
             evictedSize += decSize
-            evictedCnt++
+            evictedCnt = evictedOrder + 1
 
-            if (logger.enabled(LogLevel.TRACE)) {
+            if (trace) {
                 httpLogTrace(logger,
-                    "[${name}.HeaderTable#reduceSizeTo] new limit: ${limit}, dynamicTableSize:${dynamicTable.size}, evicted header:(${evictedField[0]}: ${evictedField[1]})"
+                    "[${name}.HeaderTable#reduceSizeTo] new limit: ${limit}, dynamicTableSize:${insertedCnt - evictedCnt}, evicted header:(${evictedField[0]}: ${evictedField[1]})"
                 )
             }
-        }
-    }
-
-    private func removeFromMap(field: HeaderField) {
-        removeFromMap(field[0], field[1])
-    }
-
-    private func removeFromMap(name: String, val: String): Unit {
-        match (dynamicTableMap.get(name)) {
-            case Some(values) => match (values.get(val)) {
-                case Some(_) =>
-                    values.remove(val)
-                    if (values.isEmpty()) {
-                        dynamicTableMap.remove(name)
-                    }
-                case None => return
-            }
-            case None => return
         }
     }
 }

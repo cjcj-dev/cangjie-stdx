@@ -39,11 +39,14 @@ class Decoder {
      */
     var maxHeaderListSize = -1
 
+    // Reusable buffer for Huffman-decoded header strings.
+    private var huffBuf = Array<Byte>(256, repeat: 0)
+
     /**
      * Constructor
      */
     Decoder(let encoder: Encoder, let name!: String = "unknown", var _logger!: Logger = mutexLogger()) {
-        headerTable = HeaderTable("${name}.decoder", _logger)
+        headerTable = HeaderTable("${name}.decoder", _logger, trackIndex: false)
     }
 
     /**
@@ -75,155 +78,59 @@ class Decoder {
         let headerList = FieldsList()
         var totalHeaderListSize: Int64 = 0 // headerSize = name.size + value.size + 32
         var isFirstByte = true
-        let iterator = ByteIterator(headerBlock.iterator(), remaining: Int64(headerBlock.size))
+        let trace = logger.enabled(LogLevel.TRACE)
+        var pos: Int64 = 0
+        let end = headerBlock.size
 
-        while (let Some(b) <- iterator.next()) {
+        while (pos < end) {
+            let b = headerBlock[pos]
+            pos += 1
             let field: HeaderField = match {
-                // cjlint-ignore -start !G.OTH.03
-                /*
-                 * Indexed Header Field Representation
-                 * https://www.rfc-editor.org/rfc/rfc7541#section-6.1
-                 *
-                 *    0   1   2   3   4   5   6   7
-                 *  +---+---+---+---+---+---+---+---+
-                 *  | 1 |        Index (7+)         |
-                 *  +---+---------------------------+
-                 */
-                // cjlint-ignore -end
+                // Indexed Header Field Representation (RFC 7541 §6.1)
                 case (b & 0x80) == 0x80 =>
-                    let index = decodeInt(b, 7, iterator)
+                    let (index, nextPos) = decodeIntAt(b, 7, headerBlock, pos, end)
+                    pos = nextPos
                     let field = headerTable.get(index) // Will throw exception while index not exists
-                    if (logger.enabled(LogLevel.TRACE)) {
+                    if (trace) {
                         httpLogTrace(logger,
                             "[${this.name}.Decoder#decode] index7: ${index}, header:(${field[0]}, ${field[1]})")
                     }
                     field
 
-                // cjlint-ignore -start !G.OTH.03
-                /*
-                 * Literal Header Field with Incremental Indexing
-                 * https://www.rfc-editor.org/rfc/rfc7541#section-6.2.1
-                 *
-                 *    0   1   2   3   4   5   6   7
-                 *  +---+---+---+---+---+---+---+---+
-                 *  | 0 | 1 |      Index (6+)       |
-                 *  +---+---+-----------------------+
-                 *  | H |     Value Length (7+)     |
-                 *  +---+---------------------------+
-                 *  | Value String (Length octets)  |
-                 *  +-------------------------------+
-                 *
-                 * or
-                 *
-                 *    0   1   2   3   4   5   6   7
-                 *  +---+---+---+---+---+---+---+---+
-                 *  | 0 | 1 |           0           |
-                 *  +---+---+-----------------------+
-                 *  | H |     Name Length (7+)      |
-                 *  +---+---------------------------+
-                 *  |  Name String (Length octets)  |
-                 *  +---+---------------------------+
-                 *  | H |     Value Length (7+)     |
-                 *  +---+---------------------------+
-                 *  | Value String (Length octets)  |
-                 *  +-------------------------------+
-                 */
-                // cjlint-ignore -end
+                // Literal Header Field with Incremental Indexing (RFC 7541 §6.2.1)
                 case (b & 0x40) == 0x40 =>
-                    let field = parseLiteral(b, 6, iterator)
+                    let (field, nextPos) = parseLiteralAt(b, 6, headerBlock, pos, end, trace)
+                    pos = nextPos
                     headerTable.insert(field)
                     field
 
-                // cjlint-ignore -start !G.OTH.03
-                /*
-                 * Dynamic Table Size Update
-                 * https://www.rfc-editor.org/rfc/rfc7541#section-6.3
-                 *
-                 *    0   1   2   3   4   5   6   7
-                 *  +---+---+---+---+---+---+---+---+
-                 *  | 0 | 0 | 1 |   Max size (5+)   |
-                 *  +---+---------------------------+
-                 */
-                // cjlint-ignore -end
+                // Dynamic Table Size Update (RFC 7541 §6.3)
                 case (b & 0x20) == 0x20 =>
                     if (!isFirstByte) {
                         throw HpackException(
                             "Dynamic table size update must occur at the beginning of the first header block.")
                     }
-                    let size = decodeInt(b, 5, iterator)
+                    let (size, nextPos) = decodeIntAt(b, 5, headerBlock, pos, end)
+                    pos = nextPos
                     updateDynamicTableSize(size)
-                    if (logger.enabled(LogLevel.TRACE)) {
+                    if (trace) {
                         httpLogTrace(logger, "[${this.name}.Decoder#decode] Max size: ${size}")
                     }
                     continue
 
-                // cjlint-ignore -start !G.OTH.03
-                /*
-                 * Literal Header Field Never Indexed
-                 * https://www.rfc-editor.org/rfc/rfc7541#section-6.2.3
-                 *
-                 *    0   1   2   3   4   5   6   7
-                 *  +---+---+---+---+---+---+---+---+
-                 *  | 0 | 0 | 0 | 1 |  Index (4+)   |
-                 *  +---+---+-----------------------+
-                 *  | H |     Value Length (7+)     |
-                 *  +---+---------------------------+
-                 *  | Value String (Length octets)  |
-                 *  +-------------------------------+
-                 *
-                 * or
-                 *
-                 *    0   1   2   3   4   5   6   7
-                 *  +---+---+---+---+---+---+---+---+
-                 *  | 0 | 0 | 0 | 1 |       0       |
-                 *  +---+---+-----------------------+
-                 *  | H |     Name Length (7+)      |
-                 *  +---+---------------------------+
-                 *  |  Name String (Length octets)  |
-                 *  +---+---------------------------+
-                 *  | H |     Value Length (7+)     |
-                 *  +---+---------------------------+
-                 *  | Value String (Length octets)  |
-                 *  +-------------------------------+
-                 */
-                // cjlint-ignore -end
+                // Literal Header Field Never Indexed (RFC 7541 §6.2.3)
                 case (b & 0x10) == 0x10 =>
-                    let field = parseLiteral(b, 4, iterator)
+                    let (field, nextPos) = parseLiteralAt(b, 4, headerBlock, pos, end, trace)
+                    pos = nextPos
                     // Intermediaries MUST use the same representation for encoding this header field.
                     encoder.setSensitive(field)
                     field
 
-                // cjlint-ignore -start !G.OTH.03
-                /*
-                 * Literal Header Field without Indexing
-                 * https://www.rfc-editor.org/rfc/rfc7541#section-6.2.2
-                 *
-                 *    0   1   2   3   4   5   6   7
-                 *  +---+---+---+---+---+---+---+---+
-                 *  | 0 | 0 | 0 | 0 |  Index (4+)   |
-                 *  +---+---+-----------------------+
-                 *  | H |     Value Length (7+)     |
-                 *  +---+---------------------------+
-                 *  | Value String (Length octets)  |
-                 *  +-------------------------------+
-                 *
-                 * or
-                 *
-                 *     0   1   2   3   4   5   6   7
-                 *  +---+---+---+---+---+---+---+---+
-                 *  | 0 | 0 | 0 | 0 |       0       |
-                 *  +---+---+-----------------------+
-                 *  | H |     Name Length (7+)      |
-                 *  +---+---------------------------+
-                 *  |  Name String (Length octets)  |
-                 *  +---+---------------------------+
-                 *  | H |     Value Length (7+)     |
-                 *  +---+---------------------------+
-                 *  | Value String (Length octets)  |
-                 *  +-------------------------------+
-                 */
-                // cjlint-ignore -end
-                case _ => parseLiteral(b, 4, iterator)
+                // Literal Header Field without Indexing (RFC 7541 §6.2.2)
+                case _ =>
+                    let (field, nextPos) = parseLiteralAt(b, 4, headerBlock, pos, end, trace)
+                    pos = nextPos
+                    field
             }
             isFirstByte = false // used by check 0x20
 
@@ -242,22 +149,43 @@ class Decoder {
         return headerList
     }
 
-    private func parseLiteral(b: Byte, n: Int64, nextBytes: ByteIterator): HeaderField {
-        let index = decodeInt(b, n, nextBytes)
+    private func parseLiteralAt(
+        b: Byte,
+        n: Int64,
+        block: Array<UInt8>,
+        startPos: Int64,
+        end: Int64,
+        trace: Bool
+    ): (HeaderField, Int64) {
+        let (index, posAfterIdx) = decodeIntAt(b, n, block, startPos, end)
+        var pos = posAfterIdx
         let name: String
         if (index == 0) {
-            name = decodeString(nextBytes.nextByte(), nextBytes)
+            if (pos >= end) {
+                throw HpackException("Failed to decode header block: unexpected end of data.")
+            }
+            let nb = block[pos]
+            pos += 1
+            let (decodedName, nextPos) = decodeStringAt(nb, block, pos, end)
+            name = decodedName
+            pos = nextPos
         } else {
             let field = headerTable.get(index) // Will throw exception while index not exists
             name = field[0]
         }
 
-        let value = decodeString(nextBytes.nextByte(), nextBytes)
+        if (pos >= end) {
+            throw HpackException("Failed to decode header block: unexpected end of data.")
+        }
+        let vb = block[pos]
+        pos += 1
+        let (value, nextPos) = decodeStringAt(vb, block, pos, end)
+        pos = nextPos
 
-        if (logger.enabled(LogLevel.TRACE)) {
+        if (trace) {
             httpLogTrace(logger, "[${this.name}.Decoder#parseLiteral] index${n}: ${index}, header:(${name}, ${value})")
         }
-        return (name, value)
+        return ((name, value), pos)
     }
 
     func setHeaderTableSizeLimit(limit: Int64): Unit {
@@ -273,130 +201,111 @@ class Decoder {
         headerTable.headerTableSize = newMaxSize
     }
 
-    // cjlint-ignore -start !G.OTH.03
-    /**
-     * String Literal Representation
-     * https://www.rfc-editor.org/rfc/rfc7541#section-5.2
-     *
-     *      0   1   2   3   4   5   6   7
-     *  +---+---+---+---+---+---+---+---+
-     *  | H |    String Length (7+)     |
-     *  +---+---------------------------+
-     *  |  String Data (Length octets)  |
-     *  +-------------------------------+
-     */
-    // cjlint-ignore -end
-    func decodeString(b: Byte, nextBytes: ByteIterator): String {
-        let len = decodeInt(b, 7, nextBytes)
-        // check header size
+    private func decodeStringAt(b: Byte, block: Array<UInt8>, startPos: Int64, end: Int64): (String, Int64) {
+        let (len, pos) = decodeIntAt(b, 7, block, startPos, end)
         if (maxHeaderListSize != -1 && maxHeaderListSize < len) {
             throw HpackException(
                 "Header string length '${len}' exceeds maximum header list size '${maxHeaderListSize}'.")
         }
-        // check the declared length against the bytes actually remaining in the
-        // header block, before allocating. Otherwise an adversary can declare a
-        // huge string length (e.g. 256MiB) in a tiny block and force a huge
-        // allocation before any data is consumed.
-        let remaining = nextBytes.remainingBytes()
-        if (remaining >= 0 && len > remaining) {
+        let remaining = end - pos
+        if (len > remaining) {
             throw HpackException(
                 "Header string length '${len}' exceeds remaining header block size '${remaining}'.")
         }
-        var bytes = Array<Byte>(len, {_ => nextBytes.nextByte()})
-
-        let isHuff = (Int64(b) & 0x80) == 0x80
-        if (isHuff) {
-            bytes = QuickHuffmanDecoder.decode(bytes)
+        let nextPos = pos + len
+        if ((b & 0x80u8) == 0x80u8) {
+            let outLen = decodeHuffmanRange(block, pos, nextPos)
+            try {
+                return (String.fromUtf8(huffBuf[..outLen]), nextPos)
+            } catch (e: Exception) {
+                throw HpackException("Failed to decode header string: ${e.message}")
+            }
         }
-
         try {
-            return String.fromUtf8(bytes)
+            return (String.fromUtf8(block[pos..nextPos]), nextPos)
         } catch (e: Exception) {
             throw HpackException("Failed to decode header string: ${e.message}")
         }
     }
+
+    private func decodeHuffmanRange(block: Array<UInt8>, startPos: Int64, endPos: Int64): Int64 {
+        let len = endPos - startPos
+        // Shortest HPACK Huffman code is 5 bits, so max decoded size is floor(len * 8 / 5).
+        let maxOut = ((len << 3) / 5) + 1
+        if (huffBuf.size < maxOut) {
+            var newCap = huffBuf.size << 1
+            while (newCap < maxOut) {
+                newCap <<= 1
+            }
+            huffBuf = Array<Byte>(newCap, repeat: 0)
+        }
+        let out = huffBuf
+        var outLen: Int64 = 0
+        var buffer: UInt64 = 0
+        var bufferLen: Int64 = 0
+
+        for (i in startPos..endPos) {
+            while (bufferLen + 8 > 64) {
+                let (rawByte, bitsLen) = QuickHuffman.decode(buffer)
+                out[outLen] = rawByte
+                outLen += 1
+                buffer <<= UInt64(bitsLen)
+                bufferLen -= bitsLen
+            }
+            buffer |= (UInt64(block[i]) << UInt64(56 - bufferLen))
+            bufferLen += 8
+        }
+
+        while (bufferLen > 0) {
+            if (buffer == 0 && (bufferLen % 5) != 0) {
+                throw HpackException("Unexpected padding value 0.")
+            }
+            if (isHuffmanPadding(buffer, bufferLen)) {
+                if (bufferLen > 7) {
+                    throw HpackException("Invalid padding size '${bufferLen}'.")
+                }
+                break
+            }
+            let (rawByte, bitsLen) = QuickHuffman.decode(buffer)
+            if (bitsLen > bufferLen) {
+                throw HpackException("Huffman padding error: '${bufferLen}' bits left, code needs '${bitsLen}' bits.")
+            }
+            out[outLen] = rawByte
+            outLen += 1
+            buffer <<= UInt64(bitsLen)
+            bufferLen -= bitsLen
+        }
+        return outLen
+    }
 }
 
-// cjlint-ignore -start !G.OTH.03
-/**
- * Integer Representation
- * https://www.rfc-editor.org/rfc/rfc7541#section-5.1
- *
- *    0   1   2   3   4   5   6   7
- *  +---+---+---+---+---+---+---+---+
- *  | ? | ? | ? |       Value       |
- *  +---+---+---+-------------------+
- *
- * or
- *
- *    0   1   2   3   4   5   6   7
- *  +---+---+---+---+---+---+---+---+
- *  | ? | ? | ? | 1   1   1   1   1 |
- *  +---+---+---+-------------------+
- *  | 1 |    Value-(2^N-1) LSB      |
- *  +---+---------------------------+
- *                 ...
- *  +---+---------------------------+
- *  | 0 |    Value-(2^N-1) MSB      |
- *  +---+---------------------------+
- */
-// cjlint-ignore -end
-func decodeInt(b: Byte, n: Int64, nextBytes: ByteIterator): Int64 {
+private func isHuffmanPadding(buffer: UInt64, bitsLen: Int64): Bool {
+    if (bitsLen == 64) {
+        return buffer == 0xff_ff_ff_ff_ff_ff_ff_ffu64
+    }
+    return (buffer | (0xff_ff_ff_ff_ff_ff_ff_ffu64 >> UInt64(bitsLen))) == 0xff_ff_ff_ff_ff_ff_ff_ffu64
+}
+
+private func decodeIntAt(b: Byte, n: Int64, block: Array<UInt8>, startPos: Int64, end: Int64): (Int64, Int64) {
     let maskN = (1 << n) - 1
     var value = Int64(b) & maskN
     if (value < maskN) {
-        return value
+        return (value, startPos)
     }
-    let mask7 = (1 << 7) - 1
-    var m = 1
+    var pos = startPos
+    var m: Int64 = 1
     var t: Int64
     do {
-        t = Int64(nextBytes.nextByte())
-        value += (t & mask7) * m
+        if (pos >= end) {
+            throw HpackException("Failed to decode header block: unexpected end of data.")
+        }
+        t = Int64(block[pos])
+        pos += 1
+        value += (t & 0x7F) * m
         m <<= 7
         if (m < 0) {
             throw HpackException("Failed to decode integer: value exceeds maximum representable size.")
         }
     } while ((t & 0x80) == 0x80)
-    return value
-}
-
-class ByteIterator {
-    let it: Iterator<Byte>
-    // number of bytes that can still be read from `it`; -1 means unknown
-    private var remaining: Int64
-
-    init(it: Iterator<Byte>, remaining!: Int64) {
-        this.it = it
-        this.remaining = remaining
-    }
-
-    func remainingBytes(): Int64 {
-        return remaining
-    }
-
-    /**
-     * Read the next byte from the header block.
-     *
-     * @return the next byte.
-     *
-     * @throws HpackException, if the header block is exhausted.
-     */
-    func nextByte(): Byte {
-        let b = it.next() ?? throw HpackException("Failed to decode header block: unexpected end of data.") // cjlint-ignore !G.EXP.03
-        if (remaining > 0) {
-            remaining -= 1
-        }
-        return b
-    }
-
-    func next(): Option<Byte> {
-        let b = it.next()
-        if (let Some(v) <- b) {
-            if (remaining > 0) {
-                remaining -= 1
-            }
-        }
-        return b
-    }
+    return (value, pos)
 }
