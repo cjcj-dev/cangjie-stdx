@@ -11,6 +11,7 @@ package stdx.net.http
 
 import std.unittest.*
 import std.unittest.testmacro.*
+import stdx.log.*
 
 @Test
 func resetMixedHeaders() {
@@ -66,4 +67,42 @@ func trailerFilterAndExclude() {
     headers.writeTo(b, "DaTe")
     @Assert(b.toString(), "x-b: two\r\n\r\n")
     @Assert(headers.getFirst("date").isSome())
+}
+
+private class CapturingLogger <: Logger {
+    var last: ?LogRecord = None
+    var calls = 0
+    var threshold = LogLevel.ALL
+
+    public mut prop level: LogLevel {
+        get() { threshold }
+        set(v) { threshold = v }
+    }
+    public func withAttrs(attrs: Array<Attr>): Logger { this }
+    public func isClosed(): Bool { false }
+    public func close(): Unit {}
+    public func log(record: LogRecord): Unit {
+        last = record
+        calls++
+    }
+}
+
+@Test
+func connectionLogRecords() {
+    let logger = CapturingLogger()
+    let id = UInt64.Max
+    httpLogConn(logger, LogLevel.DEBUG, id, "first\r\n")
+    let first = logger.last.getOrThrow()
+    @Assert(first.message, "[thread#${Thread.currentThread.id}][conn#${id}] first\r\n")
+    @Assert(first.attrs.isEmpty())
+    first.attrs = [("key", "value")]
+    httpLogConn(logger, LogLevel.TRACE, None, "second")
+    let second = logger.last.getOrThrow()
+    @Assert(second.attrs.isEmpty())
+    @Assert(second.level, LogLevel.TRACE)
+    @Assert(second.message, "[thread#${Thread.currentThread.id}] second")
+    @Assert(first.attrs.size, 1)
+    logger.level = LogLevel.OFF
+    httpLogConn(logger, LogLevel.DEBUG, id, "disabled")
+    @Assert(logger.calls, 2)
 }

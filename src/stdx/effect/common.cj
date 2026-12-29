@@ -8,6 +8,8 @@
 
 package stdx.effect
 
+import std.collection.ArrayList
+
 class FrameBox {
     var ref: Option<HandlerFrame>
 
@@ -47,7 +49,11 @@ abstract class HandlerFrame {
         getActiveFrameBox().ref = f
     }
 
-    var handlers = Array<HandlerCase>()
+    // The old array occupied three words. Keep parent, finalizer and the
+    // derived frame's function at their existing offsets for compiled callers.
+    private var first: ?HandlerCase = None
+    private var second: ?HandlerCase = None
+    private var extra: ?ArrayList<HandlerCase> = None
     var parent: Option<HandlerFrame> = None
     var finalizer: () -> Unit = {=>}
     public func setFinally(finalizer: () -> Unit): Unit {
@@ -55,12 +61,14 @@ abstract class HandlerFrame {
     }
 
     func addHandlerCase(h: HandlerCase) {
-        this.handlers = Array<HandlerCase>(this.handlers.size + 1) {
-            i => if (i == 0) {
-                h
-            } else {
-                this.handlers[i - 1]
-            }
+        if (first.isNone()) {
+            first = h
+        } else if (second.isNone()) {
+            second = h
+        } else {
+            let rest = extra ?? ArrayList<HandlerCase>(2)
+            rest.add(h)
+            extra = rest
         }
     }
 
@@ -70,10 +78,24 @@ abstract class HandlerFrame {
 
     public static func perf<Cmd, Res>(cmd: Cmd): Res where Cmd <: Command<Res> {
         let mainBox = getActiveFrameBox()
-        var maybeFrame = getActiveFrame()
+        var maybeFrame = mainBox.ref
         while (let Some(frame) <- maybeFrame) {
-            for (i in 0..frame.handlers.size) {
-                if (let Some(result) <- frame.handlers[i].tryHandle(cmd, box: mainBox)) {
+            if (let Some(rest) <- frame.extra) {
+                var i = rest.size
+                while (i > 0) {
+                    i--
+                    if (let Some(result) <- rest[i].tryHandle(cmd, box: mainBox)) {
+                        return result
+                    }
+                }
+            }
+            if (let Some(h) <- frame.second) {
+                if (let Some(result) <- h.tryHandle(cmd, box: mainBox)) {
+                    return result
+                }
+            }
+            if (let Some(h) <- frame.first) {
+                if (let Some(result) <- h.tryHandle(cmd, box: mainBox)) {
                     return result
                 }
             }

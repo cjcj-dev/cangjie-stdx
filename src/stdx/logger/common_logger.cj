@@ -58,12 +58,9 @@ class CommonLogger <: Logger {
     }
 
     public func withAttrs(attrs: Array<Attr>): CommonLogger {
-        if (attrs.size > 0) {
-            let nl = this.clone()
-            nl._attrs.add(all: attrs)
-            return nl
-        }
-        return this
+        let nl = this.clone()
+        nl._attrs.add(all: attrs)
+        return nl
     }
 
     public func log(record: LogRecord): Unit {

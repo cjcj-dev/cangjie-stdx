@@ -227,7 +227,7 @@ func checkCl(hv: HeaderValue, headers: HttpHeaders): Int64 {
         checkOtherClStr(hv.extra[i], clStr)
     }
     if (!hv.isSingle() || text.size != hv.single.size) {
-        headers.set(Str("content-length"), text)
+        headers.setKnown(HDR_CONTENT_LENGTH, text)
     }
     return cl
 }

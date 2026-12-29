@@ -226,6 +226,20 @@ public class HttpHeaders <: Iterable<(String, Collection<String>)> {
         }
     }
 
+    // Only for generated fields with a known slot and an already valid value.
+    func addKnown(id: Int64, value: String): Unit {
+        if (let Some(hv) <- slot(id)) {
+            hv.add(value)
+        } else {
+            setKnown(id, value)
+        }
+    }
+
+    func setKnown(id: Int64, value: String): Unit {
+        store(id, HeaderValue(value))
+        present |= 1 << id
+    }
+
     func set(name: Str, value: String): Unit {
         put(name, name.headerId(), HeaderValue(value))
     }
@@ -325,7 +339,7 @@ public class HttpHeaders <: Iterable<(String, Collection<String>)> {
         let hasExclude = !exclude.isEmpty()
         let excludeStr = if (hasExclude) { Str(exclude) } else { Str.empty }
         var bits = present
-        let excludedId = excludeStr.headerId()
+        let excludedId = if (hasExclude) { excludeStr.headerId() } else { HDR_CUSTOM }
         if (excludedId >= 0) {
             bits &= !(1 << excludedId)
         }

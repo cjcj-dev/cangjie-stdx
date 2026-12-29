@@ -88,6 +88,15 @@ func urls() {
             check(false, "invalid UTF-8")
         } catch (_: IllegalArgumentException) { checks++ }
     }
+    let empty = Form("&&")
+    empty.remove("absent")
+    empty.getAll("absent").add("ignored")
+    let copy = empty.clone()
+    copy.set("a", "one")
+    check(empty.isEmpty() && empty.get("a").isNone() && empty.getAll("absent").isEmpty(), "empty form")
+    check(empty.toEncodeString() == "" && copy.get("a") == "one", "empty form clone")
+    empty.add("a", "two")
+    check(copy.get("a") == "one" && empty.get("a") == "two" && Form().isEmpty(), "form isolation")
     let f = Form("&&=x&+%2B=%26%3D&a=b=c&a=two+words&flag&&中文=😀")
     let g = Form(f.toEncodeString())
     check(g.get("") == Some("x") && g.get(" +") == Some("&="), "key escapes")
@@ -159,6 +168,10 @@ func logs() {
         check(!called[0] && out.bytes().isEmpty(), "disabled level")
         l.level = LogLevel.WARN
         check(l.enabled(LogLevel.WARN) && !l.enabled(LogLevel.INFO), "inclusive level")
+        let copy = l.withAttrs([])
+        copy.level = LogLevel.ERROR
+        copy.close()
+        check(l.level == LogLevel.WARN && !l.isClosed() && copy.isClosed(), "empty attrs copy")
         let child = l.withAttrs([("app", "a")])
         for (iso in ["1969-12-31T23:59:59.1Z", "1970-01-01T00:00:00Z", "2025-01-02T03:04:05.123456789+08:00",
             "2025-01-02T03:04:05.000000001+08:00", "2025-01-02T03:04:05+08:00",

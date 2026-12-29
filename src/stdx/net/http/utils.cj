@@ -584,7 +584,7 @@ func checkConnection(headers: HttpHeaders): Unit {
     const HOP = (1 << HDR_CONNECTION) | (1 << HDR_PROXY_CONNECTION) | (1 << HDR_KEEP_ALIVE) |
         (1 << HDR_TE) | (1 << HDR_TRANSFER_ENCODING) | (1 << HDR_UPGRADE)
     if (!headers.hasAny(HOP)) {
-        headers.set(Str("connection"), "keep-alive")
+        headers.setKnown(HDR_CONNECTION, "keep-alive")
         return
     }
     // if some value in header names and hopByHop list, but not in connection values, add it to connection values
@@ -594,7 +594,7 @@ func checkConnection(headers: HttpHeaders): Unit {
                 return
             }
         }
-        headers.add(Str("connection"), HopByHopHeaders[i])
+        headers.addKnown(HDR_CONNECTION, HopByHopHeaders[i])
     }
 
     // if there is not "close", "keep-alive", "upgrade" in connection values, add "keep-alive" to connection values
@@ -606,7 +606,7 @@ func checkConnection(headers: HttpHeaders): Unit {
             }
         case _ => ()
     }
-    headers.add(Str("connection"), "keep-alive")
+    headers.addKnown(HDR_CONNECTION, "keep-alive")
 }
 
 func checkTrailerInHeader(headers: HttpHeaders, isReq: Bool): Unit {

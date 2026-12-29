@@ -275,6 +275,13 @@ public class CompressOutputStream <: OutputStream {
      * @throws ZlibException if the CompressOutputStream is closed or failed to encode stream.
      */
     public func flush(): Unit {
+        if (closed) {
+            throw ZlibException("CompressOutputStream is closed.")
+        }
+        drain()
+    }
+
+    private func drain(): Unit {
         flushOutBuf()
         outputStream.flush()
     }
@@ -287,7 +294,7 @@ public class CompressOutputStream <: OutputStream {
             var singleOutLen = min(outBuf.size - outBufCursor, MAX_BUFFER_LENGTH_OUT)
             outBufCursor += deflater.deflate(outBuf, outBufCursor, singleOutLen, Finish)
         }
-        flush()
+        drain()
     }
 
     /**
@@ -539,6 +546,13 @@ public class DecompressOutputStream <: OutputStream {
      * @throws ZlibException if the DecompressOutputStream is closed or failed to decode stream.
      */
     public func flush(): Unit {
+        if (closed) {
+            throw ZlibException("DecompressOutputStream is closed.")
+        }
+        drain()
+    }
+
+    private func drain(): Unit {
         flushOutBuf()
         outputStream.flush()
     }
@@ -591,7 +605,7 @@ public class DecompressOutputStream <: OutputStream {
             }
             outBufCursor += produced
         }
-        flush()
+        drain()
     }
 
     /**

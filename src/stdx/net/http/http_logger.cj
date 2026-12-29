@@ -18,12 +18,30 @@ func mutexLogger(): Logger {
     return l
 }
 
-func httpLog(logger: Logger, level: LogLevel, message: String, attrs: Array<Attr>) {
-    let msg = match (ThreadContext.connId) {
-        case Some(connId) => "[thread#${Thread.currentThread.id}][conn#${connId}] ${message}"
-        case None => "[thread#${Thread.currentThread.id}] ${message}"
+// A LogRecord can replace its attrs, but a zero-length Array has no writable
+// elements. Never share caller-supplied attributes between records.
+private let noHttpAttrs = Array<Attr>()
+
+private func prefixedMessage(connId: ?UInt64, message: String): String {
+    // Two decimal UInt64s and the delimiters fit in 64 bytes.
+    let buf = StringBuilder(64 + message.size)
+    buf.append("[thread#")
+    buf.append(Thread.currentThread.id)
+    if (let Some(id) <- connId) {
+        buf.append("][conn#")
+        buf.append(id)
     }
-    logger.log(level, msg, attrs)
+    buf.append("] ")
+    buf.append(message)
+    return buf.toString()
+}
+
+func httpLogConn(logger: Logger, level: LogLevel, connId: ?UInt64, message: String) {
+    logger.log(level, prefixedMessage(connId, message), noHttpAttrs)
+}
+
+func httpLog(logger: Logger, level: LogLevel, message: String, attrs: Array<Attr>) {
+    logger.log(level, prefixedMessage(ThreadContext.connId, message), attrs)
 }
 
 func httpLogFatal(logger: Logger, message: String, attrs: Array<Attr>) {

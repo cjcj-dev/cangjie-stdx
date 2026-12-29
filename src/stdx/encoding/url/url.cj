@@ -167,6 +167,13 @@ public class URL <: ToString {
 
     private init() {}
 
+    // HTTP has already checked the origin-form path and established that
+    // encoding and decoding leave every byte unchanged.
+    protected init(simpleOriginPath!: String) {
+        _path = simpleOriginPath
+        _rawPath = simpleOriginPath
+    }
+
     // cjlint-ignore -start !G.OTH.03
     /**
      * The scheme and host should be lowercase.

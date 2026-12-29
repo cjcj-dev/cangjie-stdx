@@ -146,6 +146,36 @@ func testJsonScalarsAndNames(): Unit {
     }
 }
 
+func testTypedJsonReads(): Unit {
+    for (step in STEPS) {
+        let r = JsonReader(SteppedInput("[[ \t\r\n],7,true,false,null,\"中🌍\"]", step))
+        r.startArray()
+        r.startArray()
+        r.endArray()
+        expect(r.readValue<Int64>() == 7, "empty_array_${step}")
+        expect(r.readValue<Bool>(), "true_${step}")
+        expect(!r.readValue<Bool>(), "false_${step}")
+        expect(r.readValue<Option<Bool>>().isNone(), "null_${step}")
+        expect(r.readValue<String>() == "中🌍", "utf8_${step}")
+        r.endArray()
+
+        for (s in ["5e-324", "1e-308", "2.2250738585072014e-308", "1.7976931348623157e+308",
+            "-1.25e+200", "-0.0", "1.2345678901234567", "1E-05"]) {
+            let nums = JsonReader(SteppedInput("[${s},\"next\"]", step))
+            nums.startArray()
+            expect(nums.readValue<Float64>().toBits() == Float64.parse(s).toBits(), "bits_${s}_${step}")
+            expect(nums.readValue<String>() == "next", "after_float_${step}")
+            nums.endArray()
+        }
+        for (s in ["+1", "-", "01", ".5", "5.", "1.2.3", "1e", "1e +5", "1e+", "1e309"]) {
+            try {
+                JsonReader(SteppedInput(s, step)).readValue<Float64>()
+                expect(false, "invalid_float_${s}_${step}")
+            } catch (_: IllegalStateException) {}
+        }
+    }
+}
+
 func testJsonErrors(): Unit {
     checkError("control_in_string", "\"a\u{1}b\"", CONTROL_ERROR, CONTROL_ERROR)
     checkError("control_after_backslash", "\"a\\\u{1f}b\"", CONTROL_ERROR, CONTROL_ERROR)
@@ -451,8 +481,8 @@ func testFixedResponses(): Unit {
 func testKeepAliveOwnership(): Unit {
     // The first handler leaves a body to drain. The next request is already
     // in the same read window, and a later request forces a larger refill.
-    let first = "POST / HTTP/1.1\r\nHost: first\r\nContent-Length: 3\r\nCookie: a\r\nCookie: b\r\n\r\nabc"
-    let second = "GET / HTTP/1.1\r\nHost: second\r\n\r\n"
+    let first = "POST / HTTP/1.1\r\nHost: first\r\nContent-Type: text/plain; x=A\r\nContent-Length: 3\r\nCookie: a\r\nCookie: b\r\n\r\nabc"
+    let second = "GET / HTTP/1.1\r\nHost: second\r\ncontent-type: text/plain; x=a\r\n\r\n"
     let last = "GET / HTTP/1.1\r\nHost: last\r\nX-Pad: ${repeated("p", 6000)}\r\nConnection: close\r\n\r\n"
     let held = ArrayList<HttpContext>()
     let supplied = HttpHeaders()
@@ -470,6 +500,9 @@ func testKeepAliveOwnership(): Unit {
         return
     }
     expect(held[0].request.headers.getFirst("HOST") == "first", "retained_host")
+    expect(held[0].request.headers.getFirst("content-type") == "text/plain; x=A", "retained_content_type")
+    expect(held[1].request.headers.getFirst("Content-Type") == "text/plain; x=a", "exact_content_type")
+    expect(held[2].request.headers.getFirst("Content-Type").isNone(), "absent_content_type")
     expect(held[0].request.headers.get("cookie").size == 2, "retained_cookie")
     expect(held[1].request.headers.getFirst("host") == "second", "retained_second")
     expect(held[2].request.headers.getFirst("X-Pad")?.size == 6000, "large_refill")
@@ -582,6 +615,7 @@ func testHttpWrite(): Unit {
 main(): Int64 {
     testJsonValues()
     testJsonScalarsAndNames()
+    testTypedJsonReads()
     testJsonErrors()
     testHttpRead()
     testHttpWrite()

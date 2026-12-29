@@ -77,12 +77,12 @@ class HttpServer1 <: ProtocolService {
 
         try {
             if (logger.enabled(LogLevel.DEBUG)) {
-                httpLogDebug(logger, "[HttpServer1#process] start handle req: ${request.toString()}")
+                httpLogConn(logger, LogLevel.DEBUG, httpConn.logConnId, "[HttpServer1#process] start handle req: ${request.toString()}")
                 let handlerStartTime = MonoTime.now()
                 handler.handle(context)
                 let duration = MonoTime.now() - handlerStartTime
-                httpLogDebug(
-                    logger,
+                httpLogConn(
+                    logger, LogLevel.DEBUG, httpConn.logConnId,
                     "[HttpServer1#process] Handler for request ${context.request.method} ${context.request.url} took ${duration.toMilliseconds()} ms."
                 )
             } else {
@@ -106,8 +106,8 @@ class HttpServer1 <: ProtocolService {
 
             if (!context.upgraded && !context.responseFlushedByUser) { // websocket && chunked
                 let headers = HttpHeaders()
-                headers.add("content-type", "text/plain; charset=utf-8")
-                headers.add(Str("connection"), "close")
+                headers.addKnown(HDR_CONTENT_TYPE, "text/plain; charset=utf-8")
+                headers.addKnown(HDR_CONNECTION, "close")
                 context
                     .responseBuilder
                     .status(HttpStatusCode.STATUS_INTERNAL_SERVER_ERROR)
@@ -146,8 +146,8 @@ class HttpServer1 <: ProtocolService {
             httpLogWarn(logger, "[HttpServer1#consumeRequestAndWriteResponse] failed: ${e}")
 
             let headers = HttpHeaders()
-            headers.add("content-type", "text/plain; charset=utf-8")
-            headers.add(Str("connection"), "close")
+            headers.addKnown(HDR_CONTENT_TYPE, "text/plain; charset=utf-8")
+            headers.addKnown(HDR_CONNECTION, "close")
             context
                 .responseBuilder
                 .status(HttpStatusCode.STATUS_INTERNAL_SERVER_ERROR)
@@ -259,6 +259,15 @@ private class ResponseBuffer <: HeaderBuffer {
 
 class HttpEngineConn1 <: HttpEngineConn & BodyProviderConn {
     let conn: BufferedConn
+    // The serving thread keeps its connection context for the entire loop.
+    // A user can also write from another thread with its own logging context.
+    private let servingThread = Thread.currentThread.id
+    private let servingConnId = ThreadContext.connId
+    prop logConnId: ?UInt64 {
+        get() {
+            if (Thread.currentThread.id == servingThread) { servingConnId } else { ThreadContext.connId }
+        }
+    }
     private let responseBuffer: ResponseBuffer
     private let remoteAddress: SocketAddress
     let writerMtx = Mutex()
@@ -272,6 +281,7 @@ class HttpEngineConn1 <: HttpEngineConn & BodyProviderConn {
     // Avoid retaining credentials, cookies or arbitrary extension values.
     private var lastHost = ""
     private var lastAccept = ""
+    private var lastContentType = ""
     private var lastAgent = ""
 
     private func fieldText(id: Int64, value: Str): String {
@@ -287,6 +297,11 @@ class HttpEngineConn1 <: HttpEngineConn & BodyProviderConn {
                         lastAccept = value.toString()
                     }
                     return lastAccept
+                case id == HDR_CONTENT_TYPE =>
+                    if (!value.equals(Str(lastContentType), sensitive: true)) {
+                        lastContentType = value.toString()
+                    }
+                    return lastContentType
                 case id == HDR_USER_AGENT =>
                     if (!value.equals(Str(lastAgent), sensitive: true)) {
                         lastAgent = value.toString()
@@ -481,7 +496,7 @@ class HttpEngineConn1 <: HttpEngineConn & BodyProviderConn {
                 break
             }
             if (debug) {
-                httpLogDebug(logger, "[HttpEngineConn1#readHeaderFields] header line: ${headerline}.")
+                httpLogConn(logger, LogLevel.DEBUG, logConnId, "[HttpEngineConn1#readHeaderFields] header line: ${headerline}.")
             }
 
             let (name, id, bytes) = parseHeaderField(headerline, true)
@@ -572,7 +587,7 @@ class HttpEngineConn1 <: HttpEngineConn & BodyProviderConn {
         let (method, _requestTarget, version) = parseAndCheckRequestLine(text)
 
         if (logger.enabled(LogLevel.DEBUG)) {
-            httpLogDebug(logger,
+            httpLogConn(logger, LogLevel.DEBUG, logConnId,
                 "[HttpEngineConn1#readRequestLine] request line: ${method} ${_requestTarget} ${version}")
         }
 
@@ -606,10 +621,10 @@ class HttpEngineConn1 <: HttpEngineConn & BodyProviderConn {
 
     func parseUrl(_requestTarget: String, method: String): URL {
         if (logger.enabled(LogLevel.TRACE)) {
-            httpLogTrace(logger, "[HttpEngineConn1#parseUrl] parsing request target.")
+            httpLogConn(logger, LogLevel.TRACE, logConnId, "[HttpEngineConn1#parseUrl] parsing request target.")
         }
         if (method != "CONNECT" && simpleOriginPath(_requestTarget)) {
-            return URL(scheme: "", hostName: "", path: _requestTarget)
+            return URL(simpleOriginPath: _requestTarget)
         }
         // url must be one of these forms: origin-form, absolute-form, authority-form, asterisk-form
         match (method) {
@@ -795,7 +810,7 @@ class HttpEngineConn1 <: HttpEngineConn & BodyProviderConn {
         }
 
         if (logger.enabled(LogLevel.DEBUG)) {
-            httpLogDebug(logger, "[HttpEngineConn1#writeResponse] response:\r\n${response}")
+            httpLogConn(logger, LogLevel.DEBUG, logConnId, "[HttpEngineConn1#writeResponse] response:\r\n${response}")
         }
 
         if (isHeadRequest || (!chunked && contentLength == 0)) {
@@ -816,7 +831,7 @@ class HttpEngineConn1 <: HttpEngineConn & BodyProviderConn {
         }
         writeResponseHead(response)
         if (logger.enabled(LogLevel.DEBUG)) {
-            httpLogDebug(logger, "[HttpEngineConn1#writeResponse] chunked = ${chunked}.")
+            httpLogConn(logger, LogLevel.DEBUG, logConnId, "[HttpEngineConn1#writeResponse] chunked = ${chunked}.")
         }
         checkTrailer(response)
         this.writeBodyByChunk(response.body)
@@ -827,7 +842,7 @@ class HttpEngineConn1 <: HttpEngineConn & BodyProviderConn {
      * If the response contains the "transfer-encoding" header, this method is invoked when the body is written.
      */
     func writeBodyByChunk(body: InputStream): Unit {
-        httpLogTrace(logger, "[HttpEngineConn1#writeBodyByChunk] write body by chunked encoding.")
+        httpLogConn(logger, LogLevel.TRACE, logConnId, "[HttpEngineConn1#writeBodyByChunk] write body by chunked encoding.")
         match (body) {
             case b: HttpRawBody =>
                 let chunkSize = CHUNK_SIZE
@@ -895,11 +910,11 @@ class HttpEngineConn1 <: HttpEngineConn & BodyProviderConn {
 
     func checkResponseHeader(response: HttpResponse, bodySize: ?Int64): (?Int64, Bool) {
         if (logger.enabled(LogLevel.DEBUG)) {
-            httpLogDebug(
-                logger,
+            httpLogConn(
+                logger, LogLevel.DEBUG, logConnId,
                 "[HttpEngineConn1#checkResponse] raw status line: ${response.version} ${response.status} ${response.phrase}"
             )
-            httpLogDebug(logger, "[HttpEngineConn1#checkResponse] raw response headers: ${response.headers.toString()}")
+            httpLogConn(logger, LogLevel.DEBUG, logConnId, "[HttpEngineConn1#checkResponse] raw response headers: ${response.headers.toString()}")
         }
 
         // A server that sends a 100 (Continue) response MUST ultimately send a final status code, once it receives and processes the request content,
@@ -915,11 +930,11 @@ class HttpEngineConn1 <: HttpEngineConn & BodyProviderConn {
 
         let headers = response.headers
         if (!(response.request?.isPersistent ?? true) && response.isPersistent) {
-            headers.add(Str("connection"), "close")
+            headers.addKnown(HDR_CONNECTION, "close")
         }
         checkConnection(headers)
 
-        headers.set(Str("date"), currentHttpDate().headerStr)
+        headers.setKnown(HDR_DATE, currentHttpDate().headerStr)
 
         // check the logic of "content-length" and "transfer-encoding" in response header
         var (contentLength, chunked) = checkClAndTe(headers)
@@ -958,11 +973,11 @@ class HttpEngineConn1 <: HttpEngineConn & BodyProviderConn {
         }
 
         if (logger.enabled(LogLevel.DEBUG)) {
-            httpLogDebug(
-                logger,
+            httpLogConn(
+                logger, LogLevel.DEBUG, logConnId,
                 "[HttpEngineConn1#checkResponse] status line: ${response.version} ${response.status} ${response.phrase}"
             )
-            httpLogDebug(logger, "[HttpEngineConn1#checkResponse] response headers: ${headers.toString()}")
+            httpLogConn(logger, LogLevel.DEBUG, logConnId, "[HttpEngineConn1#checkResponse] response headers: ${headers.toString()}")
         }
         return (contentLength, chunked)
     }
@@ -982,7 +997,7 @@ class HttpEngineConn1 <: HttpEngineConn & BodyProviderConn {
             ctx.responded = true
             if (ctx.responseFlushedByUser) {
                 let response = ctx.responseBuilder.build()
-                httpLogDebug(logger, "[HttpEngineConn1#writeResponse] response: ${response}")
+                httpLogConn(logger, LogLevel.DEBUG, logConnId, "[HttpEngineConn1#writeResponse] response: ${response}")
                 if (!ctx.responseFlushedWithChunked || ctx.request.method == "HEAD") {
                     writeTimer.cancel()
                     return
@@ -1169,7 +1184,7 @@ class HttpEngineConn1 <: HttpEngineConn & BodyProviderConn {
                 return cl
             case (None, Some(cl)) => return cl
             case (Some(bodySize), None) =>
-                response.headers.set(Str("content-length"), lengthText(bodySize))
+                response.headers.setKnown(HDR_CONTENT_LENGTH, lengthText(bodySize))
                 return bodySize
             case (None, None) => throw HttpException("Unknown body size for Content-Length header.")
         }
@@ -1186,10 +1201,10 @@ class HttpEngineConn1 <: HttpEngineConn & BodyProviderConn {
         }
         try {
             // clear request body
-            httpLogDebug(logger, "[HttpEngineConn1#consumeRequest]: start read unfinished body")
+            httpLogConn(logger, LogLevel.DEBUG, logConnId, "[HttpEngineConn1#consumeRequest]: start read unfinished body")
             let trash = Array<Byte>(READ_CHUNK_SIZE, repeat: 0)
             while (body.read(trash) > 0) {}
-            httpLogDebug(logger, "[HttpEngineConn1#consumeRequest]: finish read body")
+            httpLogConn(logger, LogLevel.DEBUG, logConnId, "[HttpEngineConn1#consumeRequest]: finish read body")
         } catch (e: HttpStatusException) {
             if (!ctx.responseFlushedByUser) {
                 let response = HttpResponseBuilder()

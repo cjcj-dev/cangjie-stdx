@@ -15,6 +15,10 @@ import std.collection.*
 
 const MAX_URL_FORM_ITEMS: Int64 = 4096
 
+// Keep the concrete map field for callers with inlined @Frozen reads.
+// This sentinel is read-only. Each form gets its own map on the first write.
+private let emptyFormData = HashMap<String, ArrayList<String>>()
+
 /**
  * Form stores the key-value pair of the query part of the URL.
  *
@@ -31,8 +35,13 @@ public class Form {
     }
 
     public init() {
-        this.data = HashMap<String, ArrayList<String>>()
-        this.count = 0
+        this.data = emptyFormData
+    }
+
+    private func ensureData(): Unit {
+        if (refEq(data, emptyFormData)) {
+            data = HashMap<String, ArrayList<String>>()
+        }
     }
 
     /**
@@ -85,6 +94,7 @@ public class Form {
                     }
                 }
                 ensureCanAddItem(1)
+                ensureData()
                 match (data.get(key)) {
                     case Some(values) => values.add(value)
                     case None =>
@@ -117,7 +127,7 @@ public class Form {
      */
     @Frozen
     public func isEmpty(): Bool {
-        return this.data.isEmpty()
+        return count == 0
     }
 
     /**
@@ -163,6 +173,7 @@ public class Form {
      * @since 0.18.6
      */
     public func set(key: String, value: String): Unit {
+        ensureData()
         match (data.get(key)) {
             case Some(old) =>
                 data.add(key, ArrayList([value]))
@@ -185,6 +196,7 @@ public class Form {
      */
     public func add(key: String, value: String): Unit {
         ensureCanAddItem(1)
+        ensureData()
         match (data.get(key)) {
             case Some(values) => values.add(value)
             case None => data.add(key, ArrayList([value]))
@@ -200,6 +212,9 @@ public class Form {
      * @since 0.18.6
      */
     public func remove(key: String): Unit {
+        if (count == 0) {
+            return
+        }
         if (let Some(old) <- data.remove(key)) {
             count -= old.size
         }
@@ -212,6 +227,9 @@ public class Form {
      * @since 0.18.6
      */
     public func clone(): Form {
+        if (count == 0) {
+            return Form()
+        }
         let cloneData = HashMap<String, ArrayList<String>>(data.size)
         for ((k, buffer) in data) {
             cloneData.add(k, ArrayList(buffer))
@@ -225,7 +243,7 @@ public class Form {
      * @since 0.18.6
      */
     public func toEncodeString(): String {
-        if (this.data.isEmpty()) {
+        if (count == 0) {
             return ""
         }
         // Each byte takes at most three bytes after percent encoding.

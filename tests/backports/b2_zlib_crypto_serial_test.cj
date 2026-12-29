@@ -235,6 +235,20 @@ func testZlib(): Unit {
         }
         expect(closedWriteThrew, "write after close throws")
 
+        let sink = ByteBuffer()
+        let encoder = CompressOutputStream(sink, wrap: GzipFormat, bufLen: 1)
+        encoder.write("hello".toArray())
+        encoder.close()
+        let output = ByteBuffer()
+        let decoder = DecompressOutputStream(output, wrap: GzipFormat, bufLen: 1)
+        decoder.write(sink.bytes())
+        decoder.close()
+        expect(String.fromUtf8(output.bytes()) == "hello", "close drains both streams")
+        var rejected = 0
+        try { encoder.flush() } catch (_: ZlibException) { rejected++ }
+        try { decoder.flush() } catch (_: ZlibException) { rejected++ }
+        expect(rejected == 2, "flush after close throws")
+
         // Truncated compressed data
         let full = compressViaOut(makePayload(4096), GzipFormat, DefaultCompression, 16384, 4096)
         let truncated = full[0..(full.size / 2)]

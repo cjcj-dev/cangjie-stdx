@@ -8,6 +8,7 @@
 
 package stdx.encoding.json.stream
 
+import std.convert.Parsable
 import std.io.InputStream
 import std.time.*
 
@@ -214,9 +215,13 @@ public class JsonReader {
     public func endArray(): Unit {
         match {
             case peeked == PEEK_STATE_ARRAY_END => ()
-            case peeked == PEEK_STATE_NONE => if (stacks.top != JsonStateStack.JSON_ARRAY) {
-                throw IllegalStateException("Failed to end array.")
-            }
+            case peeked == PEEK_STATE_NONE =>
+                if (stacks.top != JsonStateStack.JSON_ARRAY) {
+                    throw IllegalStateException("Failed to end array.")
+                }
+                if (nextNonJsonWhitespace() != b']') {
+                    throw IllegalStateException("The next Token is not EndArray.")
+                }
             case _ => throw IllegalStateException("The next Token is not EndArray.")
         }
         availLen--
@@ -366,9 +371,12 @@ public class JsonReader {
             buffer[i] = buffer[index + i]
         }
         index = 0
-        availLen += inputStream.read(buffer[index + availLen..])
-        if (availLen < min) {
-            throw IllegalStateException("The JSON stream ends at an incorrect location.")
+        while (availLen < min) {
+            let n = inputStream.read(buffer[availLen..])
+            if (n == 0) {
+                throw IllegalStateException("The JSON stream ends at an incorrect location.")
+            }
+            availLen += n
         }
     }
 
@@ -1090,161 +1098,91 @@ public class JsonReader {
         return (result, false)
     }
 
-    private func readFloatEx(): Float64 {
-        let sign = match (nextNonJsonWhitespace()) {
-            case b'-' =>
-                index++
-                availLen--
-                -1.0
-            case _ => 1.0 // a leading '+' is invalid, matching the String parser
+    func readFloat(): Float64 {
+        if (peeked != PEEK_STATE_NONE && peeked != PEEK_STATE_VALUE && peeked != PEEK_STATE_NUMBER) {
+            throw IllegalStateException("Failed to read JSON number.")
         }
+        nextNonJsonWhitespace()
+        try {
+            return readFloatToken()
+        } finally {
+            stringBuffer.clear()
+        }
+    }
 
-        fillInBuf()
-        var result = 0.0
-        var pointNum = 0
-        var leftMove = 1.0
-        var hasIntDigit = false
-        var hasFracDigit = false
+    // Validate JSON syntax while scanning. Keep the token in the input window
+    // unless a refill would overwrite it, then use the reader's scratch space.
+    private func readFloatToken(): Float64 {
+        var start = index
+        var canSign = true
+        var hasDigit = false
         var leadingZero = false
+        var fraction = false
+        var exponent = false
+        var expLimit = MAXVAL_I64
+        var expMag = 0u64
         while (availLen > 0) {
-            if (pointNum > 1) {
-                throw IllegalStateException("Invalid number format.")
-            }
             let c = buffer[index]
-            if (c >= b'0' && c <= b'9') {
-                if (pointNum == 0) {
-                    if (!hasIntDigit) {
-                        leadingZero = (c == b'0')
-                        hasIntDigit = true
-                    } else if (leadingZero) {
-                        // Strict JSON forbids leading zeros in the integer part.
+            if (isDecimalDigit(c)) {
+                if (exponent) {
+                    // Retain the signed Int64 range of the old exponent reader.
+                    let digit = UInt64(c - b'0')
+                    if (expMag > (expLimit - digit) / 10) {
+                        throw OverflowException("Overflow while reading JSON number.")
+                    }
+                    expMag = expMag * 10 + digit
+                } else if (!fraction) {
+                    if (leadingZero) {
                         throw IllegalStateException("Invalid number format.")
                     }
-                } else {
-                    hasFracDigit = true
+                    leadingZero = !hasDigit && c == b'0'
                 }
-                result = result * 10.0 + Float64(c - b'0')
-                if (pointNum == 1) {
-                    leftMove = leftMove * 10.0
+                hasDigit = true
+                canSign = false
+            } else if (canSign && (c == b'-' || (exponent && c == b'+'))) {
+                canSign = false
+                if (exponent && c == b'-') {
+                    expLimit = MAXABSVAL_I64
                 }
-            } else if (c == b'.') {
-                pointNum++
+            } else if (c == b'.' && hasDigit && !fraction && !exponent) {
+                fraction = true
+                hasDigit = false
+            } else if ((c == b'e' || c == b'E') && hasDigit && !exponent) {
+                exponent = true
+                canSign = true
+                hasDigit = false
+            } else if (c == b'.' || c == b'e' || c == b'E') {
+                throw IllegalStateException("Invalid number format.")
             } else {
                 break
             }
             index++
             availLen--
-            fillInBuf()
+            if (availLen == 0) {
+                stringBuffer.appendAll(buffer[start..index])
+                fillInBuf()
+                start = index
+            }
         }
-        if (!hasIntDigit || (pointNum == 1 && !hasFracDigit)) {
-            // Rejects bare signs, `.5`, `5.` and similar fragments the
-            // String-based parser rejects as well.
+        if (!hasDigit) {
             throw IllegalStateException("Invalid number format.")
         }
-        let value = sign * result / leftMove
+        let token = if (stringBuffer.size == 0) {
+            buffer[start..index]
+        } else {
+            stringBuffer.appendAll(buffer[start..index])
+            stringBuffer.data[..stringBuffer.size]
+        }
+        // Only ASCII number bytes reach here. The view never escapes parse.
+        let value = try {
+            Float64.parse(unsafe { String.withRawData(token) })
+        } catch (_: IllegalArgumentException) {
+            throw IllegalStateException("Invalid number format.")
+        }
         if (isJsonFloatInfinite(value)) {
             throw IllegalStateException("Invalid float detected.")
         }
         return value
-    }
-
-    @OverflowWrapping
-    func readFloat(): Float64 {
-        if (peeked != PEEK_STATE_NONE && peeked != PEEK_STATE_VALUE && peeked != PEEK_STATE_NUMBER) {
-            throw IllegalStateException("Failed to read JSON number.")
-        }
-
-        let result = readFloatEx()
-        // Exponent is parsed from the direct byte (no whitespace skipping):
-        // JSON numbers contain no internal whitespace, so `1e +5` is invalid,
-        // exactly like in the String-based parser.
-        if (availLen <= 0) {
-            fillInBuf()
-        }
-        if (availLen > 0 && (buffer[index] == b'e' || buffer[index] == b'E')) {
-            index++
-            availLen--
-            let exponent = readFloatExponent()
-            let value = result * (10.0 ** exponent)
-            if (isJsonFloatInfinite(value)) {
-                throw IllegalStateException("Invalid float detected.")
-            }
-            return value
-        }
-        return result
-    }
-
-    // Parses `exp = [ sign ] 1*DIGIT` after the exponent marker has been
-    // consumed and returns the signed exponent. Leading zeros stay valid
-    // (`1e05`); a missing digit (`1e` / `1e+`) is rejected; a magnitude at
-    // or beyond Int64's range reports OverflowException.
-    @OverflowWrapping
-    private func readFloatExponent(): Int64 {
-        if (availLen <= 0) {
-            fillInBuf()
-        }
-        var negative = false
-        if (availLen > 0 && buffer[index] == b'+') {
-            index++
-            availLen--
-        } else if (availLen > 0 && buffer[index] == b'-') {
-            negative = true
-            index++
-            availLen--
-        }
-        var expMag: UInt64 = 0
-        var hasExpDigit = false
-        var expOverflow = false
-        while (true) {
-            if (availLen <= 0) {
-                fillInBuf()
-                if (availLen <= 0) {
-                    break
-                }
-            }
-            let c = buffer[index]
-            if (!isDecimalDigit(c)) {
-                break
-            }
-            hasExpDigit = true
-            if (!expOverflow) {
-                if (expMag > DECIMAL_OVERFLOW_LIMIT_UI64) {
-                    expOverflow = true
-                } else {
-                    expMag = expMag * 10
-                    if (MAXVAL_UI64 - expMag < UInt64(c - b'0')) {
-                        expOverflow = true
-                    } else {
-                        expMag += UInt64(c - b'0')
-                    }
-                }
-            }
-            index++
-            availLen--
-        }
-        if (!hasExpDigit) {
-            throw IllegalStateException("Invalid number format.")
-        }
-        // Per-sign magnitude limits, mirroring the pre-RFC8259 readInt path
-        // exactly: a positive exponent must fit Int64 (anything above
-        // Int64.Max overflows), while a negative exponent may use the full
-        // magnitude up to 2^63 — at exactly MAXABSVAL_I64 the Int64
-        // conversion wraps to Int64.Min and the negation wraps back, netting
-        // Int64.Min (all under @OverflowWrapping). Anything larger overflows
-        // for both signs.
-        if (expOverflow) {
-            throw OverflowException("Overflow while reading JSON number.")
-        }
-        if (negative) {
-            if (expMag > MAXABSVAL_I64) {
-                throw OverflowException("Overflow while reading JSON number.")
-            }
-            return -Int64(expMag)
-        }
-        if (expMag > MAXVAL_I64) {
-            throw OverflowException("Overflow while reading JSON number.")
-        }
-        return Int64(expMag)
     }
 
     func readBool(): Bool {
