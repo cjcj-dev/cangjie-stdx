@@ -85,15 +85,60 @@ func getHashName(digest: Digest): String {
     }
 }
 
-func getHash(algorithm: HashType): () -> Digest {
+class HashMeta <: Digest {
+    private let _size: Int64
+    private let _blockSize: Int64
+    private let _algorithm: String
+
+    init(size: Int64, blockSize: Int64, algorithm: String) {
+        this._size = size
+        this._blockSize = blockSize
+        this._algorithm = algorithm
+    }
+
+    public prop size: Int64 {
+        get() { _size }
+    }
+
+    public prop blockSize: Int64 {
+        get() { _blockSize }
+    }
+
+    public prop algorithm: String {
+        get() { _algorithm }
+    }
+
+    public func write(_: Array<Byte>): Unit {
+        throw CryptoException("Unsupported operation.")
+    }
+
+    public func finish(to!: Array<Byte>): Unit {
+        let _ = to
+        throw CryptoException("Unsupported operation.")
+    }
+
+    public func reset(): Unit {
+        throw CryptoException("Unsupported operation.")
+    }
+}
+
+let HASH_META_MD5 = HashMeta(MD5_DIGEST_LENGTH, MD5_BLOCK_SIZE, MD5_DIGEST_ALGORITHM_NAME)
+let HASH_META_SHA1 = HashMeta(SHA1_DIGEST_LENGTH, SHA1_BLOCK_SIZE, SHA1_DIGEST_ALGORITHM_NAME)
+let HASH_META_SHA224 = HashMeta(SHA224_DIGEST_LENGTH, SHA224_BLOCK_SIZE, SHA224_DIGEST_ALGORITHM_NAME)
+let HASH_META_SHA256 = HashMeta(SHA256_DIGEST_LENGTH, SHA256_BLOCK_SIZE, SHA256_DIGEST_ALGORITHM_NAME)
+let HASH_META_SHA384 = HashMeta(SHA384_DIGEST_LENGTH, SHA384_BLOCK_SIZE, SHA384_DIGEST_ALGORITHM_NAME)
+let HASH_META_SHA512 = HashMeta(SHA512_DIGEST_LENGTH, SHA512_BLOCK_SIZE, SHA512_DIGEST_ALGORITHM_NAME)
+let HASH_META_SM3 = HashMeta(SM3_DIGEST_LENGTH, SM3_BLOCK_SIZE, SM3_DIGEST_ALGORITHM_NAME)
+
+func getHashMeta(algorithm: HashType): Digest {
     match (algorithm.toString()) {
-        case "SHA1" => {=> SHA1()}
-        case "SHA224" => {=> SHA224()}
-        case "SHA256" => {=> SHA256()}
-        case "SHA384" => {=> SHA384()}
-        case "SHA512" => {=> SHA512()}
-        case "MD5" => {=> MD5()}
-        case "SM3" => {=> SM3()}
+        case "SHA1" => HASH_META_SHA1
+        case "SHA224" => HASH_META_SHA224
+        case "SHA256" => HASH_META_SHA256
+        case "SHA384" => HASH_META_SHA384
+        case "SHA512" => HASH_META_SHA512
+        case "MD5" => HASH_META_MD5
+        case "SM3" => HASH_META_SM3
         case _ => throw CryptoException("Unsupported hash type.")
     }
 }
@@ -146,7 +191,13 @@ public class HMAC <: Digest {
             throw CryptoException("Failed to allocate HMAC context.")
         }
         this.ctxPtr = ctxPtr
-        hmacInitC(this.ctxPtr, this.key, Int32(this.key.size), this.hashName)
+        try {
+            hmacInitC(this.ctxPtr, this.key, Int32(this.key.size), this.hashName)
+        } catch (e: Exception) {
+            hmacCtxFree(this.ctxPtr)
+            this.ctxPtr = CPointer<Unit>()
+            throw e
+        }
         this.hasFinished = false
     }
 
@@ -159,26 +210,33 @@ public class HMAC <: Digest {
      * @throw CryptoException
      */
     public init(key: Array<Byte>, algorithm: HashType) {
-        let digest = getHash(algorithm)
+        let meta = getHashMeta(algorithm)
 
         if (key.size <= 0) {
             throw CryptoException("Key is empty.")
         }
         this.hashName = algorithm.toString()
         this.key = key.clone()
-        this.hash = digest()
+        this.hash = meta
         var ctxPtr = hmacCtxNew()
         if (ctxPtr.isNull()) {
             throw CryptoException("Failed to allocate HMAC context.")
         }
         this.ctxPtr = ctxPtr
-        hmacInitC(this.ctxPtr, this.key, Int32(this.key.size), this.hashName)
+        try {
+            hmacInitC(this.ctxPtr, this.key, Int32(this.key.size), this.hashName)
+        } catch (e: Exception) {
+            hmacCtxFree(this.ctxPtr)
+            this.ctxPtr = CPointer<Unit>()
+            throw e
+        }
         this.hasFinished = false
     }
 
     ~init() {
-        if (!this.hasFinished) {
+        if (!this.ctxPtr.isNull()) {
             hmacCtxFree(this.ctxPtr)
+            this.ctxPtr = CPointer<Unit>()
         }
         key.fill(0)
     }
@@ -193,6 +251,9 @@ public class HMAC <: Digest {
     public func write(buffer: Array<Byte>): Unit {
         if (this.hasFinished) {
             throw CryptoException("Digest calculation already completed.")
+        }
+        if (buffer.isEmpty()) {
+            return
         }
         hmacUpdateC(this.ctxPtr, buffer, UIntNative(buffer.size))
     }
@@ -218,7 +279,6 @@ public class HMAC <: Digest {
         }
         hmacFinalC(this.ctxPtr, to)
         this.hasFinished = true
-        this.ctxPtr = CPointer<Unit>()
     }
 
     /*
@@ -227,21 +287,21 @@ public class HMAC <: Digest {
      * @throw CryptoException
      */
     public func reset(): Unit {
-        if (!this.hasFinished) {
-            hmacCtxFree(this.ctxPtr)
-            this.ctxPtr = CPointer<Unit>()
-        }
-        var ctxPtr = hmacCtxNew()
-        if (ctxPtr.isNull()) {
-            throw CryptoException("Failed to allocate HMAC context.")
-        }
-        this.ctxPtr = ctxPtr
-        try {
-            hmacInitC(this.ctxPtr, this.key, Int32(this.key.size), this.hashName)
-        } catch (e: Exception) {
-            hmacCtxFree(this.ctxPtr)
-            this.ctxPtr = CPointer<Unit>()
-            throw e
+        if (this.ctxPtr.isNull()) {
+            let newCtx = hmacCtxNew()
+            if (newCtx.isNull()) {
+                throw CryptoException("Failed to allocate HMAC context.")
+            }
+            this.ctxPtr = newCtx
+            try {
+                hmacInitC(this.ctxPtr, this.key, Int32(this.key.size), this.hashName)
+            } catch (e: Exception) {
+                hmacCtxFree(this.ctxPtr)
+                this.ctxPtr = CPointer<Unit>()
+                throw e
+            }
+        } else {
+            hmacResetC(this.ctxPtr)
         }
         this.hasFinished = false
     }
@@ -259,6 +319,9 @@ public class HMAC <: Digest {
         if (mac1.size != mac2.size) {
             return false
         }
+        if (mac1.isEmpty()) {
+            return true
+        }
         let ptr1 = unsafe { acquireArrayRawData(mac1) }
         let ptr2 = unsafe { acquireArrayRawData(mac2) }
         let res = try {
@@ -275,21 +338,29 @@ public class HMAC <: Digest {
 
 func hmacInitC(ctx: CPointer<Unit>, key: Array<Byte>, len: Int32, algorithm: String): Unit {
     unsafe {
-        let algorithmCstr: CString = LibC.mallocCString(algorithm.toString())
+        let algorithmCstr: CString = LibC.mallocCString(algorithm)
         var md: CPointer<Unit> = CPointer<Unit>()
         try {
             md = getDigestbyname(algorithmCstr)
         } finally {
             LibC.free(algorithmCstr)
         }
-        let dynMsgPtr = generateDynMsg()
+        var dynMsg = DynMsg()
         let keyptr: CPointerHandle<UInt8> = acquireArrayRawData(key)
-        let res = try {
-            DYN_HMAC_Init_ex(ctx, keyptr.pointer, len, md, CPointer<Unit>(), dynMsgPtr)
-        } finally {
-            releaseArrayRawData(keyptr)
+        let res = DYN_HMAC_Init_ex(ctx, keyptr.pointer, len, md, CPointer<Unit>(), inout dynMsg)
+        releaseArrayRawData(keyptr)
+        checkDynMsg(dynMsg)
+        if (res != 1) {
+            throw CryptoException("Failed to initialize HMAC.")
         }
-        checkError(dynMsgPtr)
+    }
+}
+
+func hmacResetC(ctx: CPointer<Unit>): Unit {
+    unsafe {
+        var dynMsg = DynMsg()
+        let res = DYN_HMAC_Init_ex(ctx, CPointer<UInt8>(), 0, CPointer<Unit>(), CPointer<Unit>(), inout dynMsg)
+        checkDynMsg(dynMsg)
         if (res != 1) {
             throw CryptoException("Failed to initialize HMAC.")
         }
@@ -298,14 +369,11 @@ func hmacInitC(ctx: CPointer<Unit>, key: Array<Byte>, len: Int32, algorithm: Str
 
 func hmacUpdateC(ctx: CPointer<Unit>, data: Array<Byte>, len: UIntNative): Unit {
     unsafe {
-        let dynMsgPtr = generateDynMsg()
+        var dynMsg = DynMsg()
         let dataptr: CPointerHandle<UInt8> = acquireArrayRawData(data)
-        let res = try {
-            DYN_HMAC_Update(ctx, dataptr.pointer, len, dynMsgPtr)
-        } finally {
-            releaseArrayRawData(dataptr)
-        }
-        checkError(dynMsgPtr)
+        let res = DYN_HMAC_Update(ctx, dataptr.pointer, len, inout dynMsg)
+        releaseArrayRawData(dataptr)
+        checkDynMsg(dynMsg)
         if (res != 1) {
             throw CryptoException("HMAC write operation failed.")
         }
@@ -315,15 +383,11 @@ func hmacUpdateC(ctx: CPointer<Unit>, data: Array<Byte>, len: UIntNative): Unit 
 func hmacFinalC(ctx: CPointer<Unit>, md: Array<Byte>): Unit {
     unsafe {
         var len: UInt32 = 0
-        let dynMsgPtr = generateDynMsg()
+        var dynMsg = DynMsg()
         let mdptr: CPointerHandle<UInt8> = acquireArrayRawData(md)
-        let res = try {
-            DYN_HMAC_Final(ctx, mdptr.pointer, inout len, dynMsgPtr)
-        } finally {
-            releaseArrayRawData(mdptr)
-        }
-        hmacCtxFree(ctx)
-        checkError(dynMsgPtr)
+        let res = DYN_HMAC_Final(ctx, mdptr.pointer, inout len, inout dynMsg)
+        releaseArrayRawData(mdptr)
+        checkDynMsg(dynMsg)
         if (res != 1) {
             throw CryptoException("HMAC finish operation failed.")
         }

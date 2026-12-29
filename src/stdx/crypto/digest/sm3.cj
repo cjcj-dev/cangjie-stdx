@@ -82,23 +82,15 @@ public class SM3 <: Digest {
 
     public func reset(): Unit {
         unsafe {
-            if (!sm3Ctx.isNull()) {
-                mdCtxFree(sm3Ctx)
-                sm3Ctx = CPointer<Unit>()
-            }
-            sm3Ctx = mdCtxNew()
             if (sm3Ctx.isNull()) {
-                throw CryptoException("Failed to create SM3 context.")
-            }
-            try {
-                var res = digestInitEx(sm3Ctx, sm3())
-                if (res != 1) {
-                    throw CryptoException("Failed to initialize SM3 context.")
+                sm3Ctx = mdCtxNew()
+                if (sm3Ctx.isNull()) {
+                    throw CryptoException("Failed to create SM3 context.")
                 }
-            } catch (e: Exception) {
-                mdCtxFree(sm3Ctx)
-                sm3Ctx = CPointer<Unit>()
-                throw e
+            }
+            let res = digestInitEx(sm3Ctx, sm3())
+            if (res != 1) {
+                throw CryptoException("Failed to initialize SM3 context.")
             }
         }
         hasFinished = false
@@ -106,15 +98,15 @@ public class SM3 <: Digest {
 }
 
 func sm3Update(c: CPointer<Unit>, data: Array<Byte>): Unit {
-    let dynMsgPtr = generateDynMsg()
+    if (data.isEmpty()) {
+        return
+    }
     unsafe {
+        var dynMsg = DynMsg()
         let p: CPointerHandle<Byte> = acquireArrayRawData(data)
-        let res = try {
-            DYN_EVP_DigestUpdate(c, p.pointer, data.size, dynMsgPtr)
-        } finally {
-            releaseArrayRawData(p)
-        }
-        checkError(dynMsgPtr)
+        let res = DYN_EVP_DigestUpdate(c, p.pointer, data.size, inout dynMsg)
+        releaseArrayRawData(p)
+        checkDynMsg(dynMsg)
         if (res != 1) {
             throw CryptoException("SM3 write operation failed.")
         }
@@ -123,15 +115,12 @@ func sm3Update(c: CPointer<Unit>, data: Array<Byte>): Unit {
 
 func sm3Final(c: CPointer<Unit>, md: Array<Byte>): Unit {
     var md_len: UInt32 = 0
-    let dynMsgPtr = generateDynMsg()
     unsafe {
+        var dynMsg = DynMsg()
         let p: CPointerHandle<Byte> = acquireArrayRawData(md)
-        let res = try {
-            DYN_EVP_DigestFinal_ex(c, p.pointer, inout md_len, dynMsgPtr)
-        } finally {
-            releaseArrayRawData(p)
-        }
-        checkError(dynMsgPtr)
+        let res = DYN_EVP_DigestFinal_ex(c, p.pointer, inout md_len, inout dynMsg)
+        releaseArrayRawData(p)
+        checkDynMsg(dynMsg)
         if (res != 1) {
             throw CryptoException("SM3 finish operation failed.")
         }

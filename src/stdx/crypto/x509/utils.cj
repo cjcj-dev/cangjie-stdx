@@ -280,9 +280,9 @@ foreign func DYN_CJ_SystemRootCerts(msg: CPointer<DynMsg>): CString
 
 @When[os == "Windows"]
 func CJ_SystemRootCerts(): CString {
-    let dynMsgPtr = generateDynMsg()
-    let res = unsafe { DYN_CJ_SystemRootCerts(dynMsgPtr) }
-    checkError(dynMsgPtr)
+    var dynMsg = DynMsg()
+    let res = unsafe { DYN_CJ_SystemRootCerts(inout dynMsg) }
+    checkDynMsg(dynMsg)
     return res
 }
 
@@ -422,107 +422,103 @@ foreign {
 
     // name type CPointer<Unit> map to C type (X509_NAME *)
     func DYN_CJGetNameDer(name: CPointer<Unit>, c: CPointer<CPointer<Byte>>, msg: CPointer<DynMsg>): Int32
-
-    func MallocDynMsg(): CPointer<DynMsg>
-
-    func FreeDynMsg(dynMsgPtr: CPointer<DynMsg>): Unit
 }
 
 func md5(): CPointer<Unit> {
-    let dynMsgPtr = generateDynMsg()
-    let res = unsafe { DYN_EVP_md5(dynMsgPtr) }
-    checkError(dynMsgPtr)
+    var dynMsg = DynMsg()
+    let res = unsafe { DYN_EVP_md5(inout dynMsg) }
+    checkDynMsg(dynMsg)
     return res
 }
 
 func sha1(): CPointer<Unit> {
-    let dynMsgPtr = generateDynMsg()
-    let res = unsafe { DYN_EVP_sha1(dynMsgPtr) }
-    checkError(dynMsgPtr)
+    var dynMsg = DynMsg()
+    let res = unsafe { DYN_EVP_sha1(inout dynMsg) }
+    checkDynMsg(dynMsg)
     return res
 }
 
 func sha256(): CPointer<Unit> {
-    let dynMsgPtr = generateDynMsg()
-    let res = unsafe { DYN_EVP_sha256(dynMsgPtr) }
-    checkError(dynMsgPtr)
+    var dynMsg = DynMsg()
+    let res = unsafe { DYN_EVP_sha256(inout dynMsg) }
+    checkDynMsg(dynMsg)
     return res
 }
 
 func sha384(): CPointer<Unit> {
-    let dynMsgPtr = generateDynMsg()
-    let res = unsafe { DYN_EVP_sha384(dynMsgPtr) }
-    checkError(dynMsgPtr)
+    var dynMsg = DynMsg()
+    let res = unsafe { DYN_EVP_sha384(inout dynMsg) }
+    checkDynMsg(dynMsg)
     return res
 }
 
 func sha512(): CPointer<Unit> {
-    let dynMsgPtr = generateDynMsg()
-    let res = unsafe { DYN_EVP_sha512(dynMsgPtr) }
-    checkError(dynMsgPtr)
+    var dynMsg = DynMsg()
+    let res = unsafe { DYN_EVP_sha512(inout dynMsg) }
+    checkDynMsg(dynMsg)
     return res
 }
 
 func checkKeyType(key: CPointer<Unit>, keyType: Int32): Bool {
-    let dynMsgPtr = generateDynMsg()
-    let res = unsafe { DYN_CJCheckKeyType(key, keyType, dynMsgPtr) }
-    checkError(dynMsgPtr)
+    var dynMsg = DynMsg()
+    let res = unsafe { DYN_CJCheckKeyType(key, keyType, inout dynMsg) }
+    checkDynMsg(dynMsg)
     return res
 }
 
 func getNameDer(name: CPointer<Unit>, c: CPointer<CPointer<Byte>>): Int32 {
-    let dynMsgPtr = generateDynMsg()
-    let res = unsafe { DYN_CJGetNameDer(name, c, dynMsgPtr) }
-    checkError(dynMsgPtr)
+    var dynMsg = DynMsg()
+    let res = unsafe { DYN_CJGetNameDer(name, c, inout dynMsg) }
+    checkDynMsg(dynMsg)
     return res
 }
 
 func getNamePtr(nameKey: CPointer<CPointer<Byte>>, lenght: Int64): CPointer<Unit> {
-    let dynMsgPtr = generateDynMsg()
-    let res = unsafe { DYN_CJGetNamePtr(nameKey, lenght, dynMsgPtr) }
-    checkError(dynMsgPtr)
+    var dynMsg = DynMsg()
+    let res = unsafe { DYN_CJGetNamePtr(nameKey, lenght, inout dynMsg) }
+    checkDynMsg(dynMsg)
     return res
 }
 
 func x509ReqSign(req: CPointer<Unit>, pkey: CPointer<Unit>, md: CPointer<Unit>): Int32 {
-    let dynMsgPtr = generateDynMsg()
-    let res = unsafe { DYN_CJX509ReqSign(req, pkey, md, dynMsgPtr) }
-    checkError(dynMsgPtr)
+    var dynMsg = DynMsg()
+    let res = unsafe { DYN_CJX509ReqSign(req, pkey, md, inout dynMsg) }
+    checkDynMsg(dynMsg)
     return res
 }
 
 func x509ReqSetPubkey(req: CPointer<Unit>, pkey: CPointer<Unit>): Int32 {
-    let dynMsgPtr = generateDynMsg()
-    let res = unsafe { DYN_CJX509ReqSetPubkey(req, pkey, dynMsgPtr) }
-    checkError(dynMsgPtr)
+    var dynMsg = DynMsg()
+    let res = unsafe { DYN_CJX509ReqSetPubkey(req, pkey, inout dynMsg) }
+    checkDynMsg(dynMsg)
     return res
 }
 
 func x509ReqSetSubject(req: CPointer<Unit>, name: CPointer<Unit>): Int32 {
-    let dynMsgPtr = generateDynMsg()
-    let res = unsafe { DYN_CJX509ReqSetSubject(req, name, dynMsgPtr) }
-    checkError(dynMsgPtr)
+    var dynMsg = DynMsg()
+    let res = unsafe { DYN_CJX509ReqSetSubject(req, name, inout dynMsg) }
+    checkDynMsg(dynMsg)
     return res
 }
 
 func getX509ReqDer(req: CPointer<Unit>, c: CPointer<CPointer<Byte>>): Int32 {
-    let dynMsgPtr = generateDynMsg()
-    let res = unsafe { DYN_CJGetX509ReqDer(req, c, dynMsgPtr) }
-    checkError(dynMsgPtr)
+    var dynMsg = DynMsg()
+    let res = unsafe { DYN_CJGetX509ReqDer(req, c, inout dynMsg) }
+    checkDynMsg(dynMsg)
     return res
 }
 
 func x509ReqFree(req: CPointer<Unit>): Unit {
-    let dynMsgPtr = generateDynMsg()
-    let res = unsafe { DYN_CJX509ReqFree(req, dynMsgPtr) }
-    checkError(dynMsgPtr)
+    var dynMsg = DynMsg()
+    let res = unsafe { DYN_CJX509ReqFree(req, inout dynMsg) }
+    checkDynMsg(dynMsg)
     return res
 }
 
 func x509ReqNew(): CPointer<Unit> {
-    let dynMsgPtr = generateDynMsg()
-    let res = unsafe { DYN_CJX509ReqNew(dynMsgPtr) }
-    checkError(dynMsgPtr)
+    var dynMsg = DynMsg()
+    let res = unsafe { DYN_CJX509ReqNew(inout dynMsg) }
+    checkDynMsg(dynMsg)
     return res
 }
 
@@ -532,68 +528,68 @@ func x509NameAddEntry(
     nameType: Int32,
     bytes: CString
 ): Int32 {
-    let dynMsgPtr = generateDynMsg()
-    let res = unsafe { DYN_CJX509NameAddEntry(name, field, nameType, bytes, dynMsgPtr) }
-    checkError(dynMsgPtr)
+    var dynMsg = DynMsg()
+    let res = unsafe { DYN_CJX509NameAddEntry(name, field, nameType, bytes, inout dynMsg) }
+    checkDynMsg(dynMsg)
     return res
 }
 
 func nameFree(name: CPointer<Unit>): Unit {
-    let dynMsgPtr = generateDynMsg()
-    unsafe { DYN_CJNameFree(name, dynMsgPtr) }
-    checkError(dynMsgPtr)
+    var dynMsg = DynMsg()
+    unsafe { DYN_CJNameFree(name, inout dynMsg) }
+    checkDynMsg(dynMsg)
 }
 
 func nameNew(): CPointer<Unit> {
-    let dynMsgPtr = generateDynMsg()
-    let res = unsafe { DYN_CJNameNew(dynMsgPtr) }
-    checkError(dynMsgPtr)
+    var dynMsg = DynMsg()
+    let res = unsafe { DYN_CJNameNew(inout dynMsg) }
+    checkDynMsg(dynMsg)
     return res
 }
 
 func reqAddExtension(req: CPointer<Unit>, nameStack: CPointer<Unit>): Int32 {
-    let dynMsgPtr = generateDynMsg()
-    let res = unsafe { DYN_CJReqAddExtension(req, nameStack, dynMsgPtr) }
-    checkError(dynMsgPtr)
+    var dynMsg = DynMsg()
+    let res = unsafe { DYN_CJReqAddExtension(req, nameStack, inout dynMsg) }
+    checkDynMsg(dynMsg)
     return res
 }
 
 func addName(nameStack: CPointer<Unit>, nid: Int32, value: CString): Int32 {
-    let dynMsgPtr = generateDynMsg()
-    let res = unsafe { DYN_CJAddName(nameStack, nid, value, dynMsgPtr) }
-    checkError(dynMsgPtr)
+    var dynMsg = DynMsg()
+    let res = unsafe { DYN_CJAddName(nameStack, nid, value, inout dynMsg) }
+    checkDynMsg(dynMsg)
     return res
 }
 
 func nameStackNew(): CPointer<Unit> {
-    let dynMsgPtr = generateDynMsg()
-    let res = unsafe { DYN_CJNameStackNew(dynMsgPtr) }
-    checkError(dynMsgPtr)
+    var dynMsg = DynMsg()
+    let res = unsafe { DYN_CJNameStackNew(inout dynMsg) }
+    checkDynMsg(dynMsg)
     return res
 }
 
 func nameStackFree(nameStack: CPointer<Unit>): Unit {
-    let dynMsgPtr = generateDynMsg()
-    unsafe { DYN_CJNameStackFree(nameStack, dynMsgPtr) }
-    checkError(dynMsgPtr)
+    var dynMsg = DynMsg()
+    unsafe { DYN_CJNameStackFree(nameStack, inout dynMsg) }
+    checkDynMsg(dynMsg)
 }
 
 func getX509CsrDnsNames(derBlob: CPointer<Byte>, length: UIntNative, result: CPointer<ByteArrayResult>): Unit {
-    let dynMsgPtr = generateDynMsg()
-    unsafe { DYN_CJGetX509CsrDnsNames(derBlob, length, result, dynMsgPtr) }
-    checkError(dynMsgPtr)
+    var dynMsg = DynMsg()
+    unsafe { DYN_CJGetX509CsrDnsNames(derBlob, length, result, inout dynMsg) }
+    checkDynMsg(dynMsg)
 }
 
 func getX509CsrEmailAddresses(derBlob: CPointer<Byte>, length: UIntNative, result: CPointer<ByteArrayResult>): Unit {
-    let dynMsgPtr = generateDynMsg()
-    unsafe { DYN_CJGetX509CsrEmailAddresses(derBlob, length, result, dynMsgPtr) }
-    checkError(dynMsgPtr)
+    var dynMsg = DynMsg()
+    unsafe { DYN_CJGetX509CsrEmailAddresses(derBlob, length, result, inout dynMsg) }
+    checkDynMsg(dynMsg)
 }
 
 func getX509CsrIpAddresses(derBlob: CPointer<Byte>, length: UIntNative, result: CPointer<ByteArrayResult>): Unit {
-    let dynMsgPtr = generateDynMsg()
-    unsafe { DYN_CJGetX509CsrIpAddresses(derBlob, length, result, dynMsgPtr) }
-    checkError(dynMsgPtr)
+    var dynMsg = DynMsg()
+    unsafe { DYN_CJGetX509CsrIpAddresses(derBlob, length, result, inout dynMsg) }
+    checkDynMsg(dynMsg)
 }
 
 func verifyX509Cert(
@@ -601,29 +597,29 @@ func verifyX509Cert(
     roots: CPointer<RawX509CertArray>,
     intermediates: CPointer<RawX509CertArray>
 ): Int32 {
-    let dynMsgPtr = generateDynMsg()
-    let res = unsafe { DYN_CJVerifyX509Cert(cert, roots, intermediates, dynMsgPtr) }
-    checkError(dynMsgPtr)
+    var dynMsg = DynMsg()
+    let res = unsafe { DYN_CJVerifyX509Cert(cert, roots, intermediates, inout dynMsg) }
+    checkDynMsg(dynMsg)
     return res
 }
 
 func getX509ExtKeyUsage(derBlob: CPointer<Byte>, length: UIntNative, result: CPointer<UInt16Result>): Unit {
-    let dynMsgPtr = generateDynMsg()
-    unsafe { DYN_CJGetX509ExtKeyUsage(derBlob, length, result, dynMsgPtr) }
-    checkError(dynMsgPtr)
+    var dynMsg = DynMsg()
+    unsafe { DYN_CJGetX509ExtKeyUsage(derBlob, length, result, inout dynMsg) }
+    checkDynMsg(dynMsg)
 }
 
 func stackNameNum(nameStack: CPointer<Unit>): Int32 {
-    let dynMsgPtr = generateDynMsg()
-    let res = unsafe { DYN_OPENSSL_sk_num(nameStack, dynMsgPtr) }
-    checkError(dynMsgPtr)
+    var dynMsg = DynMsg()
+    let res = unsafe { DYN_OPENSSL_sk_num(nameStack, inout dynMsg) }
+    checkDynMsg(dynMsg)
     return res
 }
 
 func getX509KeyUsage(derBlob: CPointer<Byte>, length: UIntNative): UInt16 {
-    let dynMsgPtr = generateDynMsg()
-    let res = unsafe { DYN_CJGetX509KeyUsage(derBlob, length, dynMsgPtr) }
-    checkError(dynMsgPtr)
+    var dynMsg = DynMsg()
+    let res = unsafe { DYN_CJGetX509KeyUsage(derBlob, length, inout dynMsg) }
+    checkDynMsg(dynMsg)
     return res
 }
 
@@ -635,86 +631,67 @@ func createCert(
     digest: CPointer<Unit>,
     certInfo: CPointer<X509CertInfo>
 ): CPointer<Unit> {
-    let dynMsgPtr = generateDynMsg()
-    let res = unsafe { DYN_CJCreateCert(pubKey, priKey, issuer, subject, digest, certInfo, dynMsgPtr) }
-    checkError(dynMsgPtr)
+    var dynMsg = DynMsg()
+    let res = unsafe { DYN_CJCreateCert(pubKey, priKey, issuer, subject, digest, certInfo, inout dynMsg) }
+    checkDynMsg(dynMsg)
     return res
 }
 
 func getX509IpAddresses(derBlob: CPointer<Byte>, length: UIntNative, result: CPointer<ByteArrayResult>): Unit {
-    let dynMsgPtr = generateDynMsg()
-    unsafe { DYN_CJGetX509IpAddresses(derBlob, length, result, dynMsgPtr) }
-    checkError(dynMsgPtr)
+    var dynMsg = DynMsg()
+    unsafe { DYN_CJGetX509IpAddresses(derBlob, length, result, inout dynMsg) }
+    checkDynMsg(dynMsg)
 }
 
 func getX509EmailAddresses(derBlob: CPointer<Byte>, length: UIntNative, result: CPointer<ByteArrayResult>): Unit {
-    let dynMsgPtr = generateDynMsg()
-    unsafe { DYN_CJGetX509EmailAddresses(derBlob, length, result, dynMsgPtr) }
-    checkError(dynMsgPtr)
+    var dynMsg = DynMsg()
+    unsafe { DYN_CJGetX509EmailAddresses(derBlob, length, result, inout dynMsg) }
+    checkDynMsg(dynMsg)
 }
 
 func getX509DnsNames(derBlob: CPointer<Byte>, length: UIntNative, result: CPointer<ByteArrayResult>): Unit {
-    let dynMsgPtr = generateDynMsg()
-    unsafe { DYN_CJGetX509DnsNames(derBlob, length, result, dynMsgPtr) }
-    checkError(dynMsgPtr)
+    var dynMsg = DynMsg()
+    unsafe { DYN_CJGetX509DnsNames(derBlob, length, result, inout dynMsg) }
+    checkDynMsg(dynMsg)
 }
 
 func getPriKeyPtr(priKey: CPointer<CPointer<Byte>>, length: Int64) {
-    let dynMsgPtr = generateDynMsg()
-    let res = unsafe { DYN_CJGetPriKeyPtr(priKey, length, dynMsgPtr) }
-    checkError(dynMsgPtr)
+    var dynMsg = DynMsg()
+    let res = unsafe { DYN_CJGetPriKeyPtr(priKey, length, inout dynMsg) }
+    checkDynMsg(dynMsg)
     return res
 }
 
 func getCertLen(cert: CPointer<Unit>, out: CPointer<CPointer<Byte>>): Int32 {
-    let dynMsgPtr = generateDynMsg()
-    let res = unsafe { DYN_CJGetCertLen(cert, out, dynMsgPtr) }
-    checkError(dynMsgPtr)
+    var dynMsg = DynMsg()
+    let res = unsafe { DYN_CJGetCertLen(cert, out, inout dynMsg) }
+    checkDynMsg(dynMsg)
     return res
 }
 
 func certFree(cert: CPointer<Unit>): Unit {
-    let dynMsgPtr = generateDynMsg()
-    unsafe { DYN_CJCertFree(cert, dynMsgPtr) }
-    checkError(dynMsgPtr)
+    var dynMsg = DynMsg()
+    unsafe { DYN_CJCertFree(cert, inout dynMsg) }
+    checkDynMsg(dynMsg)
 }
 
 func keyFree(cert: CPointer<Unit>): Unit {
-    let dynMsgPtr = generateDynMsg()
-    unsafe { DYN_CJKeyFree(cert, dynMsgPtr) }
-    checkError(dynMsgPtr)
+    var dynMsg = DynMsg()
+    unsafe { DYN_CJKeyFree(cert, inout dynMsg) }
+    checkDynMsg(dynMsg)
 }
 
 func getPubKeyPtr(pubKey: CPointer<CPointer<Byte>>, length: Int64): CPointer<Unit> {
-    let dynMsgPtr = generateDynMsg()
-    let res = unsafe { DYN_CJGetPubKeyPtr(pubKey, length, dynMsgPtr) }
-    checkError(dynMsgPtr)
+    var dynMsg = DynMsg()
+    let res = unsafe { DYN_CJGetPubKeyPtr(pubKey, length, inout dynMsg) }
+    checkDynMsg(dynMsg)
     return res
 }
 
-func generateDynMsg(): CPointer<DynMsg> {
-    unsafe {
-        let dynMsgPtr = MallocDynMsg()
-        if (dynMsgPtr.isNull()) {
-            throw X509Exception("Failed to allocate memory.")
-        }
-        return dynMsgPtr
-    }
-}
-
-func checkError(dynMsgPtr: CPointer<DynMsg>): Unit {
-    unsafe {
-        if (dynMsgPtr.isNull()) {
-            throw X509Exception("Null pointer encountered.")
-        }
-        try {
-            if (!dynMsgPtr.read().found) {
-                let funcName = CString(dynMsgPtr.read().funcName).toString()
-                throw X509Exception("Cannot load OpenSSL library or function '${funcName}'.")
-            }
-        } finally {
-            FreeDynMsg(dynMsgPtr)
-        }
+func checkDynMsg(dynMsg: DynMsg): Unit {
+    if (!dynMsg.found) {
+        let funcName = unsafe { CString(dynMsg.funcName).toString() }
+        throw X509Exception("Cannot load OpenSSL library or function '${funcName}'.")
     }
 }
 

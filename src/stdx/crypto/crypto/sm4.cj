@@ -17,8 +17,10 @@ import stdx.crypto.common.CryptoException
 const SM4_BLOCK_SIZE: Int64 = 16
 const SM4_KEY_SIZE: Int64 = 16
 const SM4_IV_SIZE: Int64 = SM4_BLOCK_SIZE
-const SM4_BUFFER_SIZE: Int64 = 1024
+const SM4_BUFFER_SIZE: Int64 = 4096
+const SM4_DIRECT_MAX_INPUT: Int64 = 0x3FFF_0000
 const SM4_GCM_TAG_SIZE: Int64 = SM4_BLOCK_SIZE
+const SM4_GCM_DEFAULT_IV_SIZE: Int64 = 12
 const SM4_GCM_TAG_MIN_SIZE: Int64 = 12
 const SM4_DIGEST_ALGORITHM_NAME = "SM4"
 // EVP_CTRL_AEAD_SET_IVLEN = 0x9 (OpenSSL evp.h)
@@ -201,82 +203,370 @@ public class SM4 <: BlockCipher {
     }
 
     public func encrypt(input: Array<Byte>): Array<Byte> {
-        var outPut: Array<Byte> = Array<Byte>(input.size + blockSize * 8, repeat: 0)
+        let outCap = encryptOutputCapacity(input.size)
+        var outPut: Array<Byte> = Array<Byte>(outCap, repeat: 0)
         var size = encrypt(input, to: outPut)
+        if (size == outPut.size) {
+            return outPut
+        }
         return outPut[0..size]
     }
 
     public func decrypt(input: Array<Byte>): Array<Byte> {
-        var outPut: Array<Byte> = Array<Byte>(input.size + blockSize * 8, repeat: 0)
+        let outCap = if (optMode == OperationMode.GCM && input.size >= tagSize) {
+            input.size - tagSize
+        } else {
+            input.size + SM4_BLOCK_SIZE
+        }
+        var outPut: Array<Byte> = Array<Byte>(outCap, repeat: 0)
         var size = decrypt(input, to: outPut)
+        if (size == outPut.size) {
+            return outPut
+        }
         return outPut[0..size]
     }
 
+    private func encryptOutputCapacity(inSize: Int64): Int64 {
+        if (optMode == OperationMode.GCM) {
+            return inSize + tagSize
+        }
+        if (optMode == OperationMode.CTR || optMode == OperationMode.OFB || optMode == OperationMode.CFB) {
+            return inSize
+        }
+        if (paddingMode == PaddingMode.PKCS7Padding) {
+            return (inSize / SM4_BLOCK_SIZE + 1) * SM4_BLOCK_SIZE
+        }
+        if (inSize % SM4_BLOCK_SIZE == 0) {
+            return inSize
+        }
+        return inSize + SM4_BLOCK_SIZE
+    }
+
     public func encrypt(input: Array<Byte>, to!: Array<Byte>): Int64 {
-        var inputStream: ByteBuffer = ByteBuffer()
-        var outPutStream: ByteBuffer = ByteBuffer()
-        inputStream.write(input)
-        encrypt(inputStream, outPutStream)
-        return outPutStream.read(to)
+        if (input.size > SM4_DIRECT_MAX_INPUT) {
+            var inputStream: ByteBuffer = ByteBuffer()
+            var outPutStream: ByteBuffer = ByteBuffer()
+            inputStream.write(input)
+            encrypt(inputStream, outPutStream)
+            return outPutStream.read(to)
+        }
+        let requiredOut = encryptOutputCapacity(input.size)
+        if (requiredOut == 0) {
+            // Still validate/run OpenSSL for empty NoPadding/stream input
+            return encryptArrayDirect(input, to, true)
+        }
+        if (to.size >= requiredOut) {
+            return encryptArrayDirect(input, to, false)
+        }
+        let tempOut = Array<Byte>(requiredOut, repeat: 0)
+        let produced = encryptArrayDirect(input, tempOut, true)
+        let copyLen = if (produced < to.size) { produced } else { to.size }
+        if (copyLen > 0) {
+            tempOut.copyTo(to, 0, 0, copyLen)
+        }
+        return copyLen
     }
 
-    public func decrypt(input: Array<Byte>, to!: Array<Byte>): Int64 {
-        var inputStream: ByteBuffer = ByteBuffer()
-        var outPutStream: ByteBuffer = ByteBuffer()
-        inputStream.write(input)
-        decrypt(inputStream, outPutStream)
-        return outPutStream.read(to)
-    }
-
-    public func encrypt(input: InputStream, output: OutputStream): Unit {
+    private func encryptArrayDirect(input: Array<Byte>, dst: Array<Byte>, knownDisjoint: Bool): Int64 {
+        let requiredOut = encryptOutputCapacity(input.size)
         unsafe {
-            var tag: Array<Byte> = Array<Byte>(tagSize, repeat: 0)
-            var readbuff = Array<Byte>(SM4_BUFFER_SIZE, repeat: 0)
-            var writebuff = Array<Byte>(SM4_BUFFER_SIZE + SM4_BLOCK_SIZE, repeat: 0)
-            var inBlock: CPointerHandle<Byte> = acquireArrayRawData(readbuff)
-            var outBlock: CPointerHandle<Byte> = acquireArrayRawData(writebuff)
-            var aadM: CPointerHandle<Byte> = acquireArrayRawData(aad.clone())
-            var tagM: CPointerHandle<Byte> = acquireArrayRawData(tag)
-            var keyM: CPointerHandle<Byte> = acquireArrayRawData(key.clone())
-            var ivM: CPointerHandle<Byte> = acquireArrayRawData(iv.clone())
-            var ctx = CPointer<UInt64>()
-            try (outlenPtr = LibC.malloc<Int32>().asResource(), outlen2Ptr = LibC.malloc<Int32>().asResource()) {
-                if (outlenPtr.value.isNull() || outlen2Ptr.value.isNull()) {
-                    throw CryptoException("Failed to allocate memory for encryption.")
+            let inH: CPointerHandle<Byte> = acquireArrayRawData(input)
+            let outH: CPointerHandle<Byte> = acquireArrayRawData(dst)
+            if (!knownDisjoint && input.size > 0 && dst.size > 0) {
+                let inAddr = inH.pointer.toUIntNative()
+                let outAddr = outH.pointer.toUIntNative()
+                let disjoint = (outAddr + UIntNative(requiredOut) <= inAddr) ||
+                    (inAddr + UIntNative(input.size) <= outAddr)
+                if (!disjoint) {
+                    releaseArrayRawData(outH)
+                    releaseArrayRawData(inH)
+                    let tempOut = Array<Byte>(requiredOut, repeat: 0)
+                    let produced = encryptArrayDirect(input, tempOut, true)
+                    let copyLen = if (produced < dst.size) { produced } else { dst.size }
+                    if (copyLen > 0) {
+                        tempOut.copyTo(dst, 0, 0, copyLen)
+                    }
+                    return copyLen
                 }
+            }
+            let keyH: CPointerHandle<Byte> = acquireArrayRawData(_key)
+            var ivH: ?CPointerHandle<Byte> = None
+            let ivPtr = if (!_iv.isEmpty()) {
+                let h = acquireArrayRawData(_iv)
+                ivH = Some(h)
+                h.pointer
+            } else {
+                CPointer<Byte>()
+            }
+            let hasAad = optMode == OperationMode.GCM && !_aad.isEmpty()
+            var aadH: ?CPointerHandle<Byte> = None
+            let aadPtr = if (hasAad) {
+                let h = acquireArrayRawData(_aad)
+                aadH = Some(h)
+                h.pointer
+            } else {
+                CPointer<Byte>()
+            }
+            var ctx = CPointer<UInt64>()
+            try {
                 ctx = cipherCtxNew()
                 if (ctx.isNull()) {
                     throw CryptoException("Failed to create cipher context for encryption.")
                 }
-                encryptInit(ctx, this.cipherPtr, keyM.pointer, ivM.pointer)
+                encryptInit(ctx, this.cipherPtr, keyH.pointer, ivPtr)
                 if (cipherCtxSetPadding(ctx, paddingMode.paddingType) != 1) {
                     throw CryptoException("Failed to set padding mode for encryption.")
                 }
-                if (optMode == OperationMode.GCM && aad.size > 0 && (encryptUpdate(ctx, CPointer<Byte>(), // cjlint-ignore !G.EXP.03
-                    outlenPtr.value, aadM.pointer, aad.size) != 1)) {
-                    throw CryptoException("Failed to update AAD for GCM encryption.")
+                if (hasAad) {
+                    let (aadRet, _) = encryptUpdate(ctx, CPointer<Byte>(), aadPtr, _aad.size)
+                    if (aadRet != 1) {
+                        throw CryptoException("Failed to update AAD for GCM encryption.")
+                    }
                 }
-                outlenPtr.value.write(0)
-                outlen2Ptr.value.write(0)
-                var inLen = input.read(readbuff)
-                do {
-                    if (encryptUpdate(ctx, outBlock.pointer, outlenPtr.value, inBlock.pointer, inLen) != 1) {
+                var totalOut: Int64 = 0
+                if (input.size > 0) {
+                    let (updRet, outLen) = encryptUpdate(ctx, outH.pointer, inH.pointer, input.size)
+                    if (updRet != 1) {
                         throw CryptoException("Encryption update failed.")
                     }
-                    let ptrValue = Int64(outlenPtr.value.read())
+                    totalOut = Int64(outLen)
+                }
+                let (finRet, outLen2) = encryptFinalEx(ctx, outH.pointer + totalOut)
+                if (finRet != 1) {
+                    throw CryptoException("Encryption finalization failed.")
+                }
+                totalOut += Int64(outLen2)
+                if (optMode == OperationMode.GCM) {
+                    // 16 = EVP_CTRL_AEAD_GET_TAG (OpenSSL evp.h)
+                    if (cipherCtx(ctx, 16, Int32(tagSize), outH.pointer + totalOut) != 1) {
+                        throw CryptoException("Failed to get GCM authentication tag.")
+                    }
+                    totalOut += tagSize
+                }
+                return totalOut
+            } finally {
+                releaseArrayRawData(inH)
+                releaseArrayRawData(outH)
+                releaseArrayRawData(keyH)
+                if (let Some(h) <- ivH) {
+                    releaseArrayRawData(h)
+                }
+                if (let Some(h) <- aadH) {
+                    releaseArrayRawData(h)
+                }
+                if (!ctx.isNull()) {
+                    cipherCtxFree(ctx)
+                }
+            }
+        }
+    }
+
+    public func decrypt(input: Array<Byte>, to!: Array<Byte>): Int64 {
+        if (input.size > SM4_DIRECT_MAX_INPUT || (optMode == OperationMode.GCM && input.size < tagSize)) {
+            var inputStream: ByteBuffer = ByteBuffer()
+            var outPutStream: ByteBuffer = ByteBuffer()
+            inputStream.write(input)
+            decrypt(inputStream, outPutStream)
+            return outPutStream.read(to)
+        }
+        let requiredOut = if (optMode == OperationMode.GCM) {
+            input.size - tagSize
+        } else if (optMode == OperationMode.CTR || optMode == OperationMode.OFB || optMode == OperationMode.CFB) {
+            input.size
+        } else {
+            input.size + SM4_BLOCK_SIZE
+        }
+        if (to.size >= requiredOut) {
+            return decryptArrayDirect(input, to, false)
+        }
+        let tempOut = Array<Byte>(requiredOut, repeat: 0)
+        let produced = decryptArrayDirect(input, tempOut, true)
+        let copyLen = if (produced < to.size) { produced } else { to.size }
+        if (copyLen > 0) {
+            tempOut.copyTo(to, 0, 0, copyLen)
+        }
+        return copyLen
+    }
+
+    private func decryptArrayDirect(input: Array<Byte>, dst: Array<Byte>, knownDisjoint: Bool): Int64 {
+        let isGcm = optMode == OperationMode.GCM
+        let cipherLen = if (isGcm) { input.size - tagSize } else { input.size }
+        let requiredOut = if (isGcm) {
+            cipherLen
+        } else if (optMode == OperationMode.CTR || optMode == OperationMode.OFB || optMode == OperationMode.CFB) {
+            input.size
+        } else {
+            input.size + SM4_BLOCK_SIZE
+        }
+        unsafe {
+            let inH: CPointerHandle<Byte> = acquireArrayRawData(input)
+            let outH: CPointerHandle<Byte> = acquireArrayRawData(dst)
+            if (!knownDisjoint && input.size > 0 && dst.size > 0) {
+                let inAddr = inH.pointer.toUIntNative()
+                let outAddr = outH.pointer.toUIntNative()
+                let disjoint = (outAddr + UIntNative(requiredOut) <= inAddr) ||
+                    (inAddr + UIntNative(input.size) <= outAddr)
+                if (!disjoint) {
+                    releaseArrayRawData(outH)
+                    releaseArrayRawData(inH)
+                    let tempOut = Array<Byte>(requiredOut, repeat: 0)
+                    let produced = decryptArrayDirect(input, tempOut, true)
+                    let copyLen = if (produced < dst.size) { produced } else { dst.size }
+                    if (copyLen > 0) {
+                        tempOut.copyTo(dst, 0, 0, copyLen)
+                    }
+                    return copyLen
+                }
+            }
+            let keyH: CPointerHandle<Byte> = acquireArrayRawData(_key)
+            var ivH: ?CPointerHandle<Byte> = None
+            let ivPtr = if (!_iv.isEmpty()) {
+                let h = acquireArrayRawData(_iv)
+                ivH = Some(h)
+                h.pointer
+            } else {
+                CPointer<Byte>()
+            }
+            let hasAad = isGcm && !_aad.isEmpty()
+            var aadH: ?CPointerHandle<Byte> = None
+            let aadPtr = if (hasAad) {
+                let h = acquireArrayRawData(_aad)
+                aadH = Some(h)
+                h.pointer
+            } else {
+                CPointer<Byte>()
+            }
+            var ctx = CPointer<UInt64>()
+            try {
+                ctx = cipherCtxNew()
+                if (ctx.isNull()) {
+                    throw CryptoException("Failed to create cipher context for decryption.")
+                }
+                decryptInit(ctx, this.cipherPtr, keyH.pointer, ivPtr)
+                if (cipherCtxSetPadding(ctx, paddingMode.paddingType) != 1) {
+                    throw CryptoException("Failed to set padding mode for decryption.")
+                }
+                if (hasAad) {
+                    let (aadRet, _) = decryptUpdate(ctx, CPointer<Byte>(), aadPtr, _aad.size)
+                    if (aadRet != 1) {
+                        throw CryptoException("Failed to update AAD for GCM decryption.")
+                    }
+                }
+                var totalOut: Int64 = 0
+                if (cipherLen > 0) {
+                    let (updRet, outLen) = decryptUpdate(ctx, outH.pointer, inH.pointer, cipherLen)
+                    if (updRet != 1) {
+                        throw CryptoException("Decryption update failed.")
+                    }
+                    totalOut = Int64(outLen)
+                }
+                if (isGcm) {
+                    // 17 = EVP_CTRL_AEAD_SET_TAG (OpenSSL evp.h)
+                    if (cipherCtx(ctx, 17, Int32(tagSize), inH.pointer + cipherLen) != 1) {
+                        if (totalOut > 0) {
+                            dst[0..totalOut].fill(0)
+                        }
+                        throw CryptoException("Failed to set GCM authentication tag.")
+                    }
+                    let (finRet, outLen2) = decryptFinalEx(ctx, outH.pointer + totalOut)
+                    if (finRet != 1) {
+                        if (totalOut > 0) {
+                            dst[0..totalOut].fill(0)
+                        }
+                        throw CryptoException("GCM authentication failed: tag verification error.")
+                    }
+                    totalOut += Int64(outLen2)
+                } else {
+                    let (finRet, outLen2) = decryptFinalEx(ctx, outH.pointer + totalOut)
+                    if (finRet != 1) {
+                        throw CryptoException("Decryption finalization failed.")
+                    }
+                    totalOut += Int64(outLen2)
+                }
+                return totalOut
+            } finally {
+                releaseArrayRawData(inH)
+                releaseArrayRawData(outH)
+                releaseArrayRawData(keyH)
+                if (let Some(h) <- ivH) {
+                    releaseArrayRawData(h)
+                }
+                if (let Some(h) <- aadH) {
+                    releaseArrayRawData(h)
+                }
+                if (!ctx.isNull()) {
+                    cipherCtxFree(ctx)
+                }
+            }
+        }
+    }
+
+    public func encrypt(input: InputStream, output: OutputStream): Unit {
+        unsafe {
+            let isGcm = optMode == OperationMode.GCM
+            var readbuff = Array<Byte>(SM4_BUFFER_SIZE, repeat: 0)
+            var writebuff = Array<Byte>(SM4_BUFFER_SIZE + SM4_BLOCK_SIZE, repeat: 0)
+            var inBlock: CPointerHandle<Byte> = acquireArrayRawData(readbuff)
+            var outBlock: CPointerHandle<Byte> = acquireArrayRawData(writebuff)
+            var keyM: CPointerHandle<Byte> = acquireArrayRawData(_key)
+            var ivM: ?CPointerHandle<Byte> = None
+            let ivPtr = if (!_iv.isEmpty()) {
+                let h = acquireArrayRawData(_iv)
+                ivM = Some(h)
+                h.pointer
+            } else {
+                CPointer<Byte>()
+            }
+            let hasAad = isGcm && !_aad.isEmpty()
+            var aadM: ?CPointerHandle<Byte> = None
+            let aadPtr = if (hasAad) {
+                let h = acquireArrayRawData(_aad)
+                aadM = Some(h)
+                h.pointer
+            } else {
+                CPointer<Byte>()
+            }
+            var ctx = CPointer<UInt64>()
+            try {
+                ctx = cipherCtxNew()
+                if (ctx.isNull()) {
+                    throw CryptoException("Failed to create cipher context for encryption.")
+                }
+                encryptInit(ctx, this.cipherPtr, keyM.pointer, ivPtr)
+                if (cipherCtxSetPadding(ctx, paddingMode.paddingType) != 1) {
+                    throw CryptoException("Failed to set padding mode for encryption.")
+                }
+                if (hasAad) {
+                    let (aadRet, _) = encryptUpdate(ctx, CPointer<Byte>(), aadPtr, _aad.size)
+                    if (aadRet != 1) {
+                        throw CryptoException("Failed to update AAD for GCM encryption.")
+                    }
+                }
+                var inLen = input.read(readbuff)
+                do {
+                    let (updRet, outlen) = encryptUpdate(ctx, outBlock.pointer, inBlock.pointer, inLen)
+                    if (updRet != 1) {
+                        throw CryptoException("Encryption update failed.")
+                    }
+                    let ptrValue = Int64(outlen)
                     if (ptrValue > 0) {
                         output.write(writebuff[..ptrValue])
                     }
                     inLen = input.read(readbuff)
                 } while (inLen > 0)
-                if (encryptFinalEx(ctx, outBlock.pointer, outlen2Ptr.value) != 1) {
+                let (finRet, outlen2) = encryptFinalEx(ctx, outBlock.pointer)
+                if (finRet != 1) {
                     throw CryptoException("Encryption finalization failed.")
                 }
-                output.write(writebuff[..Int64(outlen2Ptr.value.read())])
+                output.write(writebuff[..Int64(outlen2)])
 
-                if (optMode == OperationMode.GCM) {
+                if (isGcm) {
+                    var tag: Array<Byte> = Array<Byte>(tagSize, repeat: 0)
+                    let tagM: CPointerHandle<Byte> = acquireArrayRawData(tag)
+                    let tagRet = cipherCtx(ctx, 16, Int32(tagSize), tagM.pointer)
+                    releaseArrayRawData(tagM)
                     // 16 = EVP_CTRL_AEAD_GET_TAG (OpenSSL evp.h)
-                    if (cipherCtx(ctx, 16, Int32(tagSize), tagM.pointer) != 1) {
+                    if (tagRet != 1) {
                         throw CryptoException("Failed to get GCM authentication tag.")
                     }
                     output.write(tag)
@@ -285,158 +575,188 @@ public class SM4 <: BlockCipher {
                 releaseArrayRawData(inBlock)
                 releaseArrayRawData(outBlock)
                 releaseArrayRawData(keyM)
-                releaseArrayRawData(ivM)
-                releaseArrayRawData(aadM)
-                releaseArrayRawData(tagM)
-                cipherCtxFree(ctx)
+                if (let Some(h) <- ivM) {
+                    releaseArrayRawData(h)
+                }
+                if (let Some(h) <- aadM) {
+                    releaseArrayRawData(h)
+                }
+                if (!ctx.isNull()) {
+                    cipherCtxFree(ctx)
+                }
             }
         }
     }
 
     public func decrypt(input: InputStream, output: OutputStream): Unit {
         unsafe {
+            let isGcm = optMode == OperationMode.GCM
             var readbuff = Array<Byte>(SM4_BUFFER_SIZE, repeat: 0)
             var writebuff = Array<Byte>(SM4_BUFFER_SIZE + SM4_BLOCK_SIZE, repeat: 0)
             var inBlock: CPointerHandle<Byte> = acquireArrayRawData(readbuff)
             var outBlock: CPointerHandle<Byte> = acquireArrayRawData(writebuff)
-            var keyM: CPointerHandle<Byte> = acquireArrayRawData(key.clone())
-            var ivM: CPointerHandle<Byte> = acquireArrayRawData(iv.clone())
-            var aadM: CPointerHandle<Byte> = acquireArrayRawData(aad.clone())
+            var keyM: CPointerHandle<Byte> = acquireArrayRawData(_key)
+            var ivM: ?CPointerHandle<Byte> = None
+            let ivPtr = if (!_iv.isEmpty()) {
+                let h = acquireArrayRawData(_iv)
+                ivM = Some(h)
+                h.pointer
+            } else {
+                CPointer<Byte>()
+            }
+            let hasAad = isGcm && !_aad.isEmpty()
+            var aadM: ?CPointerHandle<Byte> = None
+            let aadPtr = if (hasAad) {
+                let h = acquireArrayRawData(_aad)
+                aadM = Some(h)
+                h.pointer
+            } else {
+                CPointer<Byte>()
+            }
             var ctx = CPointer<UInt64>()
-            try (outlenPtr = LibC.malloc<Int32>().asResource(), outlen2Ptr = LibC.malloc<Int32>().asResource()) {
-                if (outlenPtr.value.isNull() || outlen2Ptr.value.isNull()) {
-                    throw CryptoException("Failed to allocate memory for decryption.")
-                }
+            try {
                 ctx = cipherCtxNew()
                 if (ctx.isNull()) {
                     throw CryptoException("Failed to create cipher context for decryption.")
                 }
-                decryptInit(ctx, this.cipherPtr, keyM.pointer, ivM.pointer)
+                decryptInit(ctx, this.cipherPtr, keyM.pointer, ivPtr)
                 if (cipherCtxSetPadding(ctx, paddingMode.paddingType) != 1) {
                     throw CryptoException("Failed to set padding mode for decryption.")
                 }
-                if (optMode == OperationMode.GCM && aad.size > 0 && (decryptUpdate(ctx, CPointer<Byte>(), // cjlint-ignore !G.EXP.03
-                    outlenPtr.value, aadM.pointer, aad.size) != 1)) {
-                    throw CryptoException("Failed to update AAD for GCM decryption.")
+                if (hasAad) {
+                    let (aadRet, _) = decryptUpdate(ctx, CPointer<Byte>(), aadPtr, _aad.size)
+                    if (aadRet != 1) {
+                        throw CryptoException("Failed to update AAD for GCM decryption.")
+                    }
                 }
                 var inLen = input.read(readbuff)
-                if (optMode == OperationMode.GCM) {
+                if (isGcm) {
                     var tag = Array<Byte>(tagSize, repeat: 0)
                     var readbuffNext = Array<Byte>(SM4_BUFFER_SIZE, repeat: 0)
                     var inLenNext = input.read(readbuffNext)
                     let decryptedData = ArrayList<Byte>()
                     do {
                         if (inLenNext >= tagSize) {
-                            var inBlockDe: CPointerHandle<Byte> = acquireArrayRawData(readbuff)
-                            outlenPtr.value.write(0)
-                            try {
-                                if (decryptUpdate(ctx, outBlock.pointer, outlenPtr.value, inBlockDe.pointer, inLen) != 1) {
-                                    throw CryptoException("Decryption update failed.")
-                                }
-                            } finally {
-                                releaseArrayRawData(inBlockDe)
+                            let inBlockDe: CPointerHandle<Byte> = acquireArrayRawData(readbuff)
+                            let (ret, outlen) = decryptUpdate(ctx, outBlock.pointer, inBlockDe.pointer, inLen)
+                            releaseArrayRawData(inBlockDe)
+                            if (ret != 1) {
+                                throw CryptoException("Decryption update failed.")
                             }
-                            if (outlenPtr.value.read() > 0) {
-                                decryptedData.add(all: writebuff[..Int64(outlenPtr.value.read())])
+                            if (outlen > 0) {
+                                decryptedData.add(all: writebuff[..Int64(outlen)])
                             }
                         } else {
-                            var readbuffTemp = Array<Byte>()
-                            readbuffNext = readbuff[(inLen - (tagSize - inLenNext))..inLen].concat(
-                                readbuffNext[..inLenNext])
-                            readbuffTemp = readbuff[..(inLen - (tagSize - inLenNext))]
-                            if (readbuffTemp.size != 0) {
-                                outlenPtr.value.write(0)
-                                var inBlockTemp: CPointerHandle<Byte> = acquireArrayRawData(readbuffTemp)
-                                try {
-                                    if (decryptUpdate(ctx, outBlock.pointer, outlenPtr.value, inBlockTemp.pointer,
-                                        readbuffTemp.size) != 1) {
-                                        throw CryptoException("Decryption update failed.")
-                                    }
-                                } finally {
-                                    releaseArrayRawData(inBlockTemp)
+                            let cipherPartLen = inLen - (tagSize - inLenNext)
+                            let tailLen = tagSize - inLenNext
+                            if (tailLen > 0) {
+                                readbuff.copyTo(tag, cipherPartLen, 0, tailLen)
+                            }
+                            if (inLenNext > 0) {
+                                readbuffNext.copyTo(tag, 0, tailLen, inLenNext)
+                            }
+                            if (cipherPartLen > 0) {
+                                let inBlockTemp: CPointerHandle<Byte> = acquireArrayRawData(readbuff)
+                                let (ret, outlen) = decryptUpdate(ctx, outBlock.pointer, inBlockTemp.pointer, cipherPartLen)
+                                releaseArrayRawData(inBlockTemp)
+                                if (ret != 1) {
+                                    throw CryptoException("Decryption update failed.")
                                 }
-                                if (outlenPtr.value.read() > 0) {
-                                    decryptedData.add(all: writebuff[..Int64(outlenPtr.value.read())])
+                                if (outlen > 0) {
+                                    decryptedData.add(all: writebuff[..Int64(outlen)])
                                 }
                             }
-                            tag = readbuffNext.clone()
                             break
                         }
-                        readbuff = readbuffNext.clone()
+                        let tmp = readbuff
+                        readbuff = readbuffNext
+                        readbuffNext = tmp
                         inLen = inLenNext
                         inLenNext = input.read(readbuffNext)
                     } while (inLenNext >= 0)
-                    var tagM: CPointerHandle<Byte> = acquireArrayRawData(tag)
-                    try {
-                        // 17 = EVP_CTRL_AEAD_SET_TAG (OpenSSL evp.h)
-                        if (cipherCtx(ctx, 17, Int32(tagSize), tagM.pointer) != 1) {
-                            throw CryptoException("Failed to set GCM authentication tag.")
-                        }
-                    } finally {
-                        releaseArrayRawData(tagM)
+                    let tagM: CPointerHandle<Byte> = acquireArrayRawData(tag)
+                    let tagRet = cipherCtx(ctx, 17, Int32(tagSize), tagM.pointer)
+                    releaseArrayRawData(tagM)
+                    // 17 = EVP_CTRL_AEAD_SET_TAG (OpenSSL evp.h)
+                    if (tagRet != 1) {
+                        throw CryptoException("Failed to set GCM authentication tag.")
                     }
-                    outlen2Ptr.value.write(0)
-                    if (decryptFinalEx(ctx, outBlock.pointer, outlen2Ptr.value) != 1) {
+                    let (finRet, outlen2) = decryptFinalEx(ctx, outBlock.pointer)
+                    if (finRet != 1) {
                         throw CryptoException("GCM authentication failed: tag verification error.")
                     }
-                    if (outlen2Ptr.value.read() > 0) {
-                        decryptedData.add(all: writebuff[..Int64(outlen2Ptr.value.read())])
+                    if (outlen2 > 0) {
+                        decryptedData.add(all: writebuff[..Int64(outlen2)])
                     }
                     output.write(unsafe { decryptedData.getRawArray()[..decryptedData.size] })
                 } else {
                     do {
-                        outlenPtr.value.write(0)
-                        if (decryptUpdate(ctx, outBlock.pointer, outlenPtr.value, inBlock.pointer, inLen) != 1) {
+                        let (updRet, outlen) = decryptUpdate(ctx, outBlock.pointer, inBlock.pointer, inLen)
+                        if (updRet != 1) {
                             throw CryptoException("Decryption update failed.")
                         }
-                        if (outlenPtr.value.read() > 0) {
-                            output.write(writebuff[..Int64(outlenPtr.value.read())])
+                        if (outlen > 0) {
+                            output.write(writebuff[..Int64(outlen)])
                         }
                         inLen = input.read(readbuff)
                     } while (inLen > 0)
-                    outlen2Ptr.value.write(0)
-                    if (decryptFinalEx(ctx, outBlock.pointer, outlen2Ptr.value) != 1) {
+                    let (finRet, outlen2) = decryptFinalEx(ctx, outBlock.pointer)
+                    if (finRet != 1) {
                         throw CryptoException("Decryption finalization failed.")
                     }
-                    if (outlen2Ptr.value.read() > 0) {
-                        output.write(writebuff[..Int64(outlen2Ptr.value.read())])
+                    if (outlen2 > 0) {
+                        output.write(writebuff[..Int64(outlen2)])
                     }
                 }
             } finally {
                 releaseArrayRawData(inBlock)
                 releaseArrayRawData(outBlock)
                 releaseArrayRawData(keyM)
-                releaseArrayRawData(ivM)
-                releaseArrayRawData(aadM)
-                cipherCtxFree(ctx)
+                if (let Some(h) <- ivM) {
+                    releaseArrayRawData(h)
+                }
+                if (let Some(h) <- aadM) {
+                    releaseArrayRawData(h)
+                }
+                if (!ctx.isNull()) {
+                    cipherCtxFree(ctx)
+                }
             }
         }
     }
 
     func encryptInit(ctx: CPointer<UInt64>, mType: CPointer<UInt64>, key: CPointer<Byte>, iv: CPointer<Byte>) {
-        if (encryptInitEx(ctx, mType, CPointer<UInt64>(), CPointer<Byte>(), CPointer<Byte>()) != 1) {
-            throw CryptoException("Encryption initialization failed.")
-        }
-        if (optMode == OperationMode.GCM) {
+        if (optMode == OperationMode.GCM && ivSize != SM4_GCM_DEFAULT_IV_SIZE) {
+            if (encryptInitEx(ctx, mType, CPointer<UInt64>(), CPointer<Byte>(), CPointer<Byte>()) != 1) {
+                throw CryptoException("Encryption initialization failed.")
+            }
             if (cipherCtx(ctx, AEAD_SET_IVLEN, Int32(ivSize), CPointer<Byte>()) != 1) {
                 throw CryptoException("Failed to set IV length for GCM encryption.")
             }
-        }
-        if (encryptInitEx(ctx, CPointer<UInt64>(), CPointer<UInt64>(), key, iv) != 1) {
-            throw CryptoException("Encryption initialization failed.")
+            if (encryptInitEx(ctx, CPointer<UInt64>(), CPointer<UInt64>(), key, iv) != 1) {
+                throw CryptoException("Encryption initialization failed.")
+            }
+        } else {
+            if (encryptInitEx(ctx, mType, CPointer<UInt64>(), key, iv) != 1) {
+                throw CryptoException("Encryption initialization failed.")
+            }
         }
     }
     func decryptInit(ctx: CPointer<UInt64>, mType: CPointer<UInt64>, key: CPointer<Byte>, iv: CPointer<Byte>) {
-        if (decryptInitEx(ctx, mType, CPointer<UInt64>(), CPointer<Byte>(), CPointer<Byte>()) != 1) {
-            throw CryptoException("Decryption initialization failed.")
-        }
-        if (optMode == OperationMode.GCM) {
+        if (optMode == OperationMode.GCM && ivSize != SM4_GCM_DEFAULT_IV_SIZE) {
+            if (decryptInitEx(ctx, mType, CPointer<UInt64>(), CPointer<Byte>(), CPointer<Byte>()) != 1) {
+                throw CryptoException("Decryption initialization failed.")
+            }
             if (cipherCtx(ctx, AEAD_SET_IVLEN, Int32(ivSize), CPointer<Byte>()) != 1) {
                 throw CryptoException("Failed to set IV length for GCM decryption.")
             }
-        }
-        if (decryptInitEx(ctx, CPointer<UInt64>(), CPointer<UInt64>(), key, iv) != 1) {
-            throw CryptoException("Decryption initialization failed.")
+            if (decryptInitEx(ctx, CPointer<UInt64>(), CPointer<UInt64>(), key, iv) != 1) {
+                throw CryptoException("Decryption initialization failed.")
+            }
+        } else {
+            if (decryptInitEx(ctx, mType, CPointer<UInt64>(), key, iv) != 1) {
+                throw CryptoException("Decryption initialization failed.")
+            }
         }
     }
 }
@@ -484,113 +804,98 @@ foreign func DYN_EVP_CIPHER_CTX_ctrl(ctx: CPointer<UInt64>, paramsType: Int32, a
     msg: CPointer<DynMsg>): Int32
 
 func cipherCtx(ctx: CPointer<UInt64>, paramsType: Int32, arg: Int32, ptr: CPointer<Byte>): Int32 {
-    let dynMsgPtr = generateDynMsg()
-    let res = unsafe { DYN_EVP_CIPHER_CTX_ctrl(ctx, paramsType, arg, ptr, dynMsgPtr) }
-    checkError(dynMsgPtr)
+    var dynMsg = DynMsg()
+    let res = unsafe { DYN_EVP_CIPHER_CTX_ctrl(ctx, paramsType, arg, ptr, inout dynMsg) }
+    checkDynMsg(dynMsg)
     return res
 }
 
 func cipherFetch(ctx: CPointer<UInt64>, algorithm: CString, properties: CPointer<Byte>): CPointer<UInt64> {
-    let dynMsgPtr = generateDynMsg()
-    let res = unsafe { DYN_EVP_CIPHER_fetch(ctx, algorithm, properties, dynMsgPtr) }
-    checkError(dynMsgPtr)
+    var dynMsg = DynMsg()
+    let res = unsafe { DYN_EVP_CIPHER_fetch(ctx, algorithm, properties, inout dynMsg) }
+    checkDynMsg(dynMsg)
     return res
 }
 
 func cipherCtxSetPadding(ctx: CPointer<UInt64>, padding: Int64): Int32 {
-    let dynMsgPtr = generateDynMsg()
-    let res = unsafe { DYN_EVP_CIPHER_CTX_set_padding(ctx, padding, dynMsgPtr) }
-    checkError(dynMsgPtr)
+    var dynMsg = DynMsg()
+    let res = unsafe { DYN_EVP_CIPHER_CTX_set_padding(ctx, padding, inout dynMsg) }
+    checkDynMsg(dynMsg)
     return res
 }
 
 func cipherCtxFree(ctx: CPointer<UInt64>): Unit {
-    let dynMsgPtr = generateDynMsg()
-    unsafe { DYN_EVP_CIPHER_CTX_free(ctx, dynMsgPtr) }
-    checkError(dynMsgPtr)
+    var dynMsg = DynMsg()
+    unsafe { DYN_EVP_CIPHER_CTX_free(ctx, inout dynMsg) }
+    checkDynMsg(dynMsg)
 }
 
 func cipherFree(ctx: CPointer<UInt64>): Unit {
-    let dynMsgPtr = generateDynMsg()
-    unsafe { DYN_EVP_CIPHER_free(ctx, dynMsgPtr) }
-    checkError(dynMsgPtr)
+    var dynMsg = DynMsg()
+    unsafe { DYN_EVP_CIPHER_free(ctx, inout dynMsg) }
+    checkDynMsg(dynMsg)
 }
 
 func cipherCtxNew(): CPointer<UInt64> {
-    let dynMsgPtr = generateDynMsg()
-    let res = unsafe { DYN_EVP_CIPHER_CTX_new(dynMsgPtr) }
-    checkError(dynMsgPtr)
+    var dynMsg = DynMsg()
+    let res = unsafe { DYN_EVP_CIPHER_CTX_new(inout dynMsg) }
+    checkDynMsg(dynMsg)
     return res
 }
 
 func encryptInitEx(ctx: CPointer<UInt64>, mType: CPointer<UInt64>, impl: CPointer<UInt64>, key: CPointer<Byte>,
     iv: CPointer<Byte>): Int32 {
-    let dynMsgPtr = generateDynMsg()
-    let res = unsafe { DYN_EVP_EncryptInit_ex(ctx, mType, impl, key, iv, dynMsgPtr) }
-    checkError(dynMsgPtr)
+    var dynMsg = DynMsg()
+    let res = unsafe { DYN_EVP_EncryptInit_ex(ctx, mType, impl, key, iv, inout dynMsg) }
+    checkDynMsg(dynMsg)
     return res
 }
 
-func encryptUpdate(ctx: CPointer<UInt64>, outPut: CPointer<Byte>, outLen: CPointer<Int32>, intPut: CPointer<Byte>,
-    intLen: Int64): Int32 {
-    let dynMsgPtr = generateDynMsg()
-    let res = unsafe { DYN_EVP_EncryptUpdate(ctx, outPut, outLen, intPut, intLen, dynMsgPtr) }
-    checkError(dynMsgPtr)
-    return res
+func encryptUpdate(ctx: CPointer<UInt64>, outPut: CPointer<Byte>, intPut: CPointer<Byte>,
+    intLen: Int64): (Int32, Int32) {
+    var dynMsg = DynMsg()
+    var outLen: Int32 = 0
+    let res = unsafe { DYN_EVP_EncryptUpdate(ctx, outPut, inout outLen, intPut, intLen, inout dynMsg) }
+    checkDynMsg(dynMsg)
+    return (res, outLen)
 }
 
-func encryptFinalEx(ctx: CPointer<UInt64>, outPut: CPointer<Byte>, outLen: CPointer<Int32>): Int32 {
-    let dynMsgPtr = generateDynMsg()
-    let res = unsafe { DYN_EVP_EncryptFinal_ex(ctx, outPut, outLen, dynMsgPtr) }
-    checkError(dynMsgPtr)
-    return res
+func encryptFinalEx(ctx: CPointer<UInt64>, outPut: CPointer<Byte>): (Int32, Int32) {
+    var dynMsg = DynMsg()
+    var outLen: Int32 = 0
+    let res = unsafe { DYN_EVP_EncryptFinal_ex(ctx, outPut, inout outLen, inout dynMsg) }
+    checkDynMsg(dynMsg)
+    return (res, outLen)
 }
 
 func decryptInitEx(ctx: CPointer<UInt64>, mType: CPointer<UInt64>, impl: CPointer<UInt64>, key: CPointer<Byte>,
     iv: CPointer<Byte>): Int32 {
-    let dynMsgPtr = generateDynMsg()
-    let res = unsafe { DYN_EVP_DecryptInit_ex(ctx, mType, impl, key, iv, dynMsgPtr) }
-    checkError(dynMsgPtr)
+    var dynMsg = DynMsg()
+    let res = unsafe { DYN_EVP_DecryptInit_ex(ctx, mType, impl, key, iv, inout dynMsg) }
+    checkDynMsg(dynMsg)
     return res
 }
 
-func decryptUpdate(ctx: CPointer<UInt64>, outPut: CPointer<Byte>, outLen: CPointer<Int32>, intPut: CPointer<Byte>,
-    intLen: Int64): Int32 {
-    let dynMsgPtr = generateDynMsg()
-    let res = unsafe { DYN_EVP_DecryptUpdate(ctx, outPut, outLen, intPut, intLen, dynMsgPtr) }
-    checkError(dynMsgPtr)
-    return res
+func decryptUpdate(ctx: CPointer<UInt64>, outPut: CPointer<Byte>, intPut: CPointer<Byte>,
+    intLen: Int64): (Int32, Int32) {
+    var dynMsg = DynMsg()
+    var outLen: Int32 = 0
+    let res = unsafe { DYN_EVP_DecryptUpdate(ctx, outPut, inout outLen, intPut, intLen, inout dynMsg) }
+    checkDynMsg(dynMsg)
+    return (res, outLen)
 }
 
-func decryptFinalEx(ctx: CPointer<UInt64>, outPut: CPointer<Byte>, outLen: CPointer<Int32>): Int32 {
-    let dynMsgPtr = generateDynMsg()
-    let res = unsafe { DYN_EVP_DecryptFinal_ex(ctx, outPut, outLen, dynMsgPtr) }
-    checkError(dynMsgPtr)
-    return res
+func decryptFinalEx(ctx: CPointer<UInt64>, outPut: CPointer<Byte>): (Int32, Int32) {
+    var dynMsg = DynMsg()
+    var outLen: Int32 = 0
+    let res = unsafe { DYN_EVP_DecryptFinal_ex(ctx, outPut, inout outLen, inout dynMsg) }
+    checkDynMsg(dynMsg)
+    return (res, outLen)
 }
 
-func generateDynMsg(): CPointer<DynMsg> {
-    unsafe {
-        let dynMsgPtr = MallocDynMsg()
-        if (dynMsgPtr.isNull()) {
-            throw CryptoException("Failed to allocate memory.")
-        }
-        return dynMsgPtr
-    }
-}
-
-func checkError(dynMsgPtr: CPointer<DynMsg>): Unit {
-    unsafe {
-        if (dynMsgPtr.isNull()) {
-            throw CryptoException("Null pointer encountered.")
-        }
-        try {
-            if (!dynMsgPtr.read().found) {
-                let funcName = CString(dynMsgPtr.read().funcName).toString()
-                throw CryptoException("Cannot load OpenSSL library or function '${funcName}'.")
-            }
-        } finally {
-            FreeDynMsg(dynMsgPtr)
-        }
+func checkDynMsg(dynMsg: DynMsg): Unit {
+    if (!dynMsg.found) {
+        let funcName = unsafe { CString(dynMsg.funcName).toString() }
+        throw CryptoException("Cannot load OpenSSL library or function '${funcName}'.")
     }
 }

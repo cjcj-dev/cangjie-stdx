@@ -175,10 +175,6 @@ foreign func DYN_EVP_PKEY_CTX_set_rsa_pss_saltlen(ctx: CPointer<UInt64>, saltlen
 foreign func DYN_CJ_KEYS_OAEPSetting(ctx: CPointer<UInt64>, label: CString, labelLen: Int64, md: CPointer<UInt64>,
     mgf1: CPointer<UInt64>, msg: CPointer<DynMsg>): Int32
 
-foreign func MallocDynMsg(): CPointer<DynMsg>
-
-foreign func FreeDynMsg(dynMsgPtr: CPointer<DynMsg>): Unit
-
 class EVPKEYCTX {
     var ptr: CPointer<UInt64>
     let e = CPointer<UInt64>()
@@ -208,107 +204,107 @@ struct BIGNUM {
 }
 
 func keysOAEPSetting(ctx: CPointer<UInt64>, label: CString, labelLen: Int64, md: CPointer<UInt64>, mgf1: CPointer<UInt64>): Int32 {
-    let dynMsgPtr = generateDynMsg()
-    let res = unsafe { DYN_CJ_KEYS_OAEPSetting(ctx, label, labelLen, md, mgf1, dynMsgPtr) }
-    checkError(dynMsgPtr)
+    var dynMsg = DynMsg()
+    let res = unsafe { DYN_CJ_KEYS_OAEPSetting(ctx, label, labelLen, md, mgf1, inout dynMsg) }
+    checkDynMsg(dynMsg)
     return res
 }
 
 func keyCtxNew(pkey: CPointer<UInt64>, e: CPointer<UInt64>): CPointer<UInt64> {
-    let dynMsgPtr = generateDynMsg()
-    let res = unsafe { DYN_EVP_PKEY_CTX_new(pkey, e, dynMsgPtr) }
-    checkError(dynMsgPtr)
+    var dynMsg = DynMsg()
+    let res = unsafe { DYN_EVP_PKEY_CTX_new(pkey, e, inout dynMsg) }
+    checkDynMsg(dynMsg)
     return res
 }
 
 func keyCtxNewId(id: Int32, e: CPointer<UInt64>): CPointer<UInt64> {
-    let dynMsgPtr = generateDynMsg()
-    let res = unsafe { DYN_EVP_PKEY_CTX_new_id(id, e, dynMsgPtr) }
-    checkError(dynMsgPtr)
+    var dynMsg = DynMsg()
+    let res = unsafe { DYN_EVP_PKEY_CTX_new_id(id, e, inout dynMsg) }
+    checkDynMsg(dynMsg)
     return res
 }
 
 func keyFree(c: CPointer<UInt64>): Unit {
-    let dynMsgPtr = generateDynMsg()
-    unsafe { DYN_EVP_PKEY_free(c, dynMsgPtr) }
-    checkError(dynMsgPtr)
+    var dynMsg = DynMsg()
+    unsafe { DYN_EVP_PKEY_free(c, inout dynMsg) }
+    checkDynMsg(dynMsg)
 }
 
 func keyCtxFree(ctx: CPointer<UInt64>): Unit {
-    let dynMsgPtr = generateDynMsg()
-    unsafe { DYN_EVP_PKEY_CTX_free(ctx, dynMsgPtr) }
-    checkError(dynMsgPtr)
+    var dynMsg = DynMsg()
+    unsafe { DYN_EVP_PKEY_CTX_free(ctx, inout dynMsg) }
+    checkDynMsg(dynMsg)
 }
 
 func keygenInit(ctx: CPointer<UInt64>): Int32 {
-    let dynMsgPtr = generateDynMsg()
-    let res = unsafe { DYN_EVP_PKEY_keygen_init(ctx, dynMsgPtr) }
-    checkError(dynMsgPtr)
+    var dynMsg = DynMsg()
+    let res = unsafe { DYN_EVP_PKEY_keygen_init(ctx, inout dynMsg) }
+    checkDynMsg(dynMsg)
     return res
 }
 
 func keyGenerate(ctx: CPointer<UInt64>, ppkey: CPointer<CPointer<UInt64>>): Int32 {
-    let dynMsgPtr = generateDynMsg()
-    let res = unsafe { DYN_EVP_PKEY_generate(ctx, ppkey, dynMsgPtr) }
-    checkError(dynMsgPtr)
+    var dynMsg = DynMsg()
+    let res = unsafe { DYN_EVP_PKEY_generate(ctx, ppkey, inout dynMsg) }
+    checkDynMsg(dynMsg)
     return res
 }
 
 func bnFree(bn: CPointer<BIGNUM>): Unit {
-    let dynMsgPtr = generateDynMsg()
-    unsafe { DYN_BN_free(bn, dynMsgPtr) }
-    checkError(dynMsgPtr)
+    var dynMsg = DynMsg()
+    unsafe { DYN_BN_free(bn, inout dynMsg) }
+    checkDynMsg(dynMsg)
 }
 
 func bin2bn(bn: CPointer<Byte>, len: Int32, ret: CPointer<BIGNUM>): CPointer<BIGNUM> {
-    let dynMsgPtr = generateDynMsg()
-    let res = unsafe { DYN_BN_bin2bn(bn, len, ret, dynMsgPtr) }
-    checkError(dynMsgPtr)
+    var dynMsg = DynMsg()
+    let res = unsafe { DYN_BN_bin2bn(bn, len, ret, inout dynMsg) }
+    checkDynMsg(dynMsg)
     return res
 }
 
 func setRSAPubExp(ctx: CPointer<UInt64>, exp: CPointer<BIGNUM>): Int32 {
-    let dynMsgPtr = generateDynMsg()
-    let res = unsafe { DYN_EVP_PKEY_CTX_set1_rsa_keygen_pubexp(ctx, exp, dynMsgPtr) }
-    checkError(dynMsgPtr)
+    var dynMsg = DynMsg()
+    let res = unsafe { DYN_EVP_PKEY_CTX_set1_rsa_keygen_pubexp(ctx, exp, inout dynMsg) }
+    checkDynMsg(dynMsg)
     return res
 }
 
 func setRSABits(ctx: CPointer<UInt64>, bit: Int32): Int32 {
-    let dynMsgPtr = generateDynMsg()
-    let res = unsafe { DYN_EVP_PKEY_CTX_set_rsa_keygen_bits(ctx, bit, dynMsgPtr) }
-    checkError(dynMsgPtr)
+    var dynMsg = DynMsg()
+    let res = unsafe { DYN_EVP_PKEY_CTX_set_rsa_keygen_bits(ctx, bit, inout dynMsg) }
+    checkDynMsg(dynMsg)
     return res
 }
 
 func setCurveNid(ctx: CPointer<UInt64>, nid: Int32): Int32 {
-    let dynMsgPtr = generateDynMsg()
-    let res = unsafe { DYN_EVP_PKEY_CTX_set_ec_paramgen_curve_nid(ctx, nid, dynMsgPtr) }
-    checkError(dynMsgPtr)
+    var dynMsg = DynMsg()
+    let res = unsafe { DYN_EVP_PKEY_CTX_set_ec_paramgen_curve_nid(ctx, nid, inout dynMsg) }
+    checkDynMsg(dynMsg)
     return res
 }
 
 func getPkeyId(pkey: CPointer<UInt64>): Int32 {
-    let dynMsgPtr = generateDynMsg()
-    let res = unsafe { DYN_EVP_PKEY_get_id(pkey, dynMsgPtr) }
-    checkError(dynMsgPtr)
+    var dynMsg = DynMsg()
+    let res = unsafe { DYN_EVP_PKEY_get_id(pkey, inout dynMsg) }
+    checkDynMsg(dynMsg)
     return res
 }
 
 func pkeyIs(pkey: CPointer<UInt64>, name: String): Bool {
-    let dynMsgPtr = generateDynMsg()
+    var dynMsg = DynMsg()
     var code: Int32 = 0
     try (cstr = unsafe { LibC.mallocCString(name) }.asResource()) {
-        code = unsafe { DYN_EVP_PKEY_is_a(pkey, cstr.value, dynMsgPtr) }
+        code = unsafe { DYN_EVP_PKEY_is_a(pkey, cstr.value, inout dynMsg) }
     }
-    checkError(dynMsgPtr)
+    checkDynMsg(dynMsg)
     return code == 1
 }
 
 func encryInit(ctx: CPointer<UInt64>): Int32 {
-    let dynMsgPtr = generateDynMsg()
-    let res = unsafe { DYN_EVP_PKEY_encrypt_init(ctx, dynMsgPtr) }
-    checkError(dynMsgPtr)
+    var dynMsg = DynMsg()
+    let res = unsafe { DYN_EVP_PKEY_encrypt_init(ctx, inout dynMsg) }
+    checkDynMsg(dynMsg)
     return res
 }
 
@@ -319,16 +315,16 @@ func encrypt(
     indata: CPointer<Byte>,
     inlen: UIntNative
 ): Int32 {
-    let dynMsgPtr = generateDynMsg()
-    let res = unsafe { DYN_EVP_PKEY_encrypt(ctx, out, outlen, indata, inlen, dynMsgPtr) }
-    checkError(dynMsgPtr)
+    var dynMsg = DynMsg()
+    let res = unsafe { DYN_EVP_PKEY_encrypt(ctx, out, outlen, indata, inlen, inout dynMsg) }
+    checkDynMsg(dynMsg)
     return res
 }
 
 func decryptInit(ctx: CPointer<UInt64>): Int32 {
-    let dynMsgPtr = generateDynMsg()
-    let res = unsafe { DYN_EVP_PKEY_decrypt_init(ctx, dynMsgPtr) }
-    checkError(dynMsgPtr)
+    var dynMsg = DynMsg()
+    let res = unsafe { DYN_EVP_PKEY_decrypt_init(ctx, inout dynMsg) }
+    checkDynMsg(dynMsg)
     return res
 }
 
@@ -339,16 +335,16 @@ func decrypt(
     indata: CPointer<Byte>,
     inlen: UIntNative
 ): Int32 {
-    let dynMsgPtr = generateDynMsg()
-    let res = unsafe { DYN_EVP_PKEY_decrypt(ctx, out, outlen, indata, inlen, dynMsgPtr) }
-    checkError(dynMsgPtr)
+    var dynMsg = DynMsg()
+    let res = unsafe { DYN_EVP_PKEY_decrypt(ctx, out, outlen, indata, inlen, inout dynMsg) }
+    checkDynMsg(dynMsg)
     return res
 }
 
 func signInit(ctx: CPointer<UInt64>): Int32 {
-    let dynMsgPtr = generateDynMsg()
-    let res = unsafe { DYN_EVP_PKEY_sign_init(ctx, dynMsgPtr) }
-    checkError(dynMsgPtr)
+    var dynMsg = DynMsg()
+    let res = unsafe { DYN_EVP_PKEY_sign_init(ctx, inout dynMsg) }
+    checkDynMsg(dynMsg)
     return res
 }
 
@@ -359,16 +355,16 @@ func sign(
     tbs: CPointer<Byte>,
     tbslen: UIntNative
 ): Int32 {
-    let dynMsgPtr = generateDynMsg()
-    let res = unsafe { DYN_EVP_PKEY_sign(ctx, sig, siglen, tbs, tbslen, dynMsgPtr) }
-    checkError(dynMsgPtr)
+    var dynMsg = DynMsg()
+    let res = unsafe { DYN_EVP_PKEY_sign(ctx, sig, siglen, tbs, tbslen, inout dynMsg) }
+    checkDynMsg(dynMsg)
     return res
 }
 
 func verifyInit(ctx: CPointer<UInt64>): Int32 {
-    let dynMsgPtr = generateDynMsg()
-    let res = unsafe { DYN_EVP_PKEY_verify_init(ctx, dynMsgPtr) }
-    checkError(dynMsgPtr)
+    var dynMsg = DynMsg()
+    let res = unsafe { DYN_EVP_PKEY_verify_init(ctx, inout dynMsg) }
+    checkDynMsg(dynMsg)
     return res
 }
 
@@ -379,224 +375,205 @@ func verify(
     tbs: CPointer<Byte>,
     tbslen: UIntNative
 ): Int32 {
-    let dynMsgPtr = generateDynMsg()
-    let res = unsafe { DYN_EVP_PKEY_verify(ctx, sig, siglen, tbs, tbslen, dynMsgPtr) }
-    checkError(dynMsgPtr)
+    var dynMsg = DynMsg()
+    let res = unsafe { DYN_EVP_PKEY_verify(ctx, sig, siglen, tbs, tbslen, inout dynMsg) }
+    checkDynMsg(dynMsg)
     return res
 }
 
 func getSize(pkey: CPointer<UInt64>): Int32 {
-    let dynMsgPtr = generateDynMsg()
-    let res = unsafe { DYN_EVP_PKEY_get_size(pkey, dynMsgPtr) }
-    checkError(dynMsgPtr)
+    var dynMsg = DynMsg()
+    let res = unsafe { DYN_EVP_PKEY_get_size(pkey, inout dynMsg) }
+    checkDynMsg(dynMsg)
     return res
 }
 
 func privateKey2d(pkey: CPointer<UInt64>, c: CPointer<CPointer<Byte>>): Int32 {
-    let dynMsgPtr = generateDynMsg()
-    let res = unsafe { DYN_i2d_PrivateKey(pkey, c, dynMsgPtr) }
-    checkError(dynMsgPtr)
+    var dynMsg = DynMsg()
+    let res = unsafe { DYN_i2d_PrivateKey(pkey, c, inout dynMsg) }
+    checkDynMsg(dynMsg)
     return res
 }
 
 func d2PrivateKey(id: Int32, ppkey: CPointer<CPointer<UInt64>>, c: CPointer<CPointer<Byte>>, length: Int64): CPointer<UInt64> {
-    let dynMsgPtr = generateDynMsg()
-    let res = unsafe { DYN_d2i_PrivateKey(id, ppkey, c, length, dynMsgPtr) }
-    checkError(dynMsgPtr)
+    var dynMsg = DynMsg()
+    let res = unsafe { DYN_d2i_PrivateKey(id, ppkey, c, length, inout dynMsg) }
+    checkDynMsg(dynMsg)
     return res
 }
 
 func d2Pubkey(ppkey: CPointer<CPointer<UInt64>>, c: CPointer<CPointer<Byte>>, length: Int64): CPointer<UInt64> {
-    let dynMsgPtr = generateDynMsg()
-    let res = unsafe { DYN_d2i_PUBKEY(ppkey, c, length, dynMsgPtr) }
-    checkError(dynMsgPtr)
+    var dynMsg = DynMsg()
+    let res = unsafe { DYN_d2i_PUBKEY(ppkey, c, length, inout dynMsg) }
+    checkDynMsg(dynMsg)
     return res
 }
 
 func pubKey2d(pkey: CPointer<UInt64>, c: CPointer<CPointer<Byte>>): Int32 {
-    let dynMsgPtr = generateDynMsg()
-    let res = unsafe { DYN_i2d_PUBKEY(pkey, c, dynMsgPtr) }
-    checkError(dynMsgPtr)
+    var dynMsg = DynMsg()
+    let res = unsafe { DYN_i2d_PUBKEY(pkey, c, inout dynMsg) }
+    checkDynMsg(dynMsg)
     return res
 }
 
 func md5(): CPointer<UInt64> {
-    let dynMsgPtr = generateDynMsg()
-    let res = unsafe { DYN_EVP_md5(dynMsgPtr) }
-    checkError(dynMsgPtr)
+    var dynMsg = DynMsg()
+    let res = unsafe { DYN_EVP_md5(inout dynMsg) }
+    checkDynMsg(dynMsg)
     return res
 }
 
 func sha1(): CPointer<UInt64> {
-    let dynMsgPtr = generateDynMsg()
-    let res = unsafe { DYN_EVP_sha1(dynMsgPtr) }
-    checkError(dynMsgPtr)
+    var dynMsg = DynMsg()
+    let res = unsafe { DYN_EVP_sha1(inout dynMsg) }
+    checkDynMsg(dynMsg)
     return res
 }
 
 func sha224(): CPointer<UInt64> {
-    let dynMsgPtr = generateDynMsg()
-    let res = unsafe { DYN_EVP_sha224(dynMsgPtr) }
-    checkError(dynMsgPtr)
+    var dynMsg = DynMsg()
+    let res = unsafe { DYN_EVP_sha224(inout dynMsg) }
+    checkDynMsg(dynMsg)
     return res
 }
 
 func sha256(): CPointer<UInt64> {
-    let dynMsgPtr = generateDynMsg()
-    let res = unsafe { DYN_EVP_sha256(dynMsgPtr) }
-    checkError(dynMsgPtr)
+    var dynMsg = DynMsg()
+    let res = unsafe { DYN_EVP_sha256(inout dynMsg) }
+    checkDynMsg(dynMsg)
     return res
 }
 
 func sha384(): CPointer<UInt64> {
-    let dynMsgPtr = generateDynMsg()
-    let res = unsafe { DYN_EVP_sha384(dynMsgPtr) }
-    checkError(dynMsgPtr)
+    var dynMsg = DynMsg()
+    let res = unsafe { DYN_EVP_sha384(inout dynMsg) }
+    checkDynMsg(dynMsg)
     return res
 }
 
 func sha512(): CPointer<UInt64> {
-    let dynMsgPtr = generateDynMsg()
-    let res = unsafe { DYN_EVP_sha512(dynMsgPtr) }
-    checkError(dynMsgPtr)
+    var dynMsg = DynMsg()
+    let res = unsafe { DYN_EVP_sha512(inout dynMsg) }
+    checkDynMsg(dynMsg)
     return res
 }
 
 func setRSAPadding(ctx: CPointer<UInt64>, pad: Int32): Int32 {
-    let dynMsgPtr = generateDynMsg()
-    let res = unsafe { DYN_EVP_PKEY_CTX_set_rsa_padding(ctx, pad, dynMsgPtr) }
-    checkError(dynMsgPtr)
+    var dynMsg = DynMsg()
+    let res = unsafe { DYN_EVP_PKEY_CTX_set_rsa_padding(ctx, pad, inout dynMsg) }
+    checkDynMsg(dynMsg)
     return res
 }
 
 func setSignatureMD(ctx: CPointer<UInt64>, md: CPointer<UInt64>): Int32 {
-    let dynMsgPtr = generateDynMsg()
-    let res = unsafe { DYN_EVP_PKEY_CTX_set_signature_md(ctx, md, dynMsgPtr) }
-    checkError(dynMsgPtr)
+    var dynMsg = DynMsg()
+    let res = unsafe { DYN_EVP_PKEY_CTX_set_signature_md(ctx, md, inout dynMsg) }
+    checkDynMsg(dynMsg)
     return res
 }
 
 func setRSAPssSaltLen(ctx: CPointer<UInt64>, saltlen: Int32): Int32 {
-    let dynMsgPtr = generateDynMsg()
-    let res = unsafe { DYN_EVP_PKEY_CTX_set_rsa_pss_saltlen(ctx, saltlen, dynMsgPtr) }
-    checkError(dynMsgPtr)
+    var dynMsg = DynMsg()
+    let res = unsafe { DYN_EVP_PKEY_CTX_set_rsa_pss_saltlen(ctx, saltlen, inout dynMsg) }
+    checkDynMsg(dynMsg)
     return res
 }
 
 func sm3(): CPointer<UInt64> {
-    let dynMsgPtr = generateDynMsg()
-    let res = unsafe { DYN_EVP_sm3(dynMsgPtr) }
-    checkError(dynMsgPtr)
+    var dynMsg = DynMsg()
+    let res = unsafe { DYN_EVP_sm3(inout dynMsg) }
+    checkDynMsg(dynMsg)
     return res
 }
 
 func keyCtxSetId(ctx: CPointer<UInt64>, id: CPointer<Byte>, len: Int64): Int32 {
-    let dynMsgPtr = generateDynMsg()
-    let res = unsafe { DYN_EVP_PKEY_CTX_set1_id(ctx, id, len, dynMsgPtr) }
-    checkError(dynMsgPtr)
+    var dynMsg = DynMsg()
+    let res = unsafe { DYN_EVP_PKEY_CTX_set1_id(ctx, id, len, inout dynMsg) }
+    checkDynMsg(dynMsg)
     return res
 }
 
 func digestVerifyInit(ctx: CPointer<UInt64>, pctx: CPointer<UInt64>, md: CPointer<UInt64>, e: CPointer<UInt64>,
     pkey: CPointer<UInt64>): Int32 {
-    let dynMsgPtr = generateDynMsg()
-    let res = unsafe { DYN_EVP_DigestVerifyInit(ctx, pctx, md, e, pkey, dynMsgPtr) }
-    checkError(dynMsgPtr)
+    var dynMsg = DynMsg()
+    let res = unsafe { DYN_EVP_DigestVerifyInit(ctx, pctx, md, e, pkey, inout dynMsg) }
+    checkDynMsg(dynMsg)
     return res
 }
 
 func digestVerifyUpdate(ctx: CPointer<UInt64>, data: CPointer<Byte>, len: UIntNative): Int32 {
-    let dynMsgPtr = generateDynMsg()
-    let res = unsafe { DYN_EVP_DigestVerifyUpdate(ctx, data, len, dynMsgPtr) }
-    checkError(dynMsgPtr)
+    var dynMsg = DynMsg()
+    let res = unsafe { DYN_EVP_DigestVerifyUpdate(ctx, data, len, inout dynMsg) }
+    checkDynMsg(dynMsg)
     return res
 }
 
 func digestVerifyFinal(ctx: CPointer<UInt64>, sig: CPointer<Byte>, len: UIntNative): Int32 {
-    let dynMsgPtr = generateDynMsg()
-    let res = unsafe { DYN_EVP_DigestVerifyFinal(ctx, sig, len, dynMsgPtr) }
-    checkError(dynMsgPtr)
+    var dynMsg = DynMsg()
+    let res = unsafe { DYN_EVP_DigestVerifyFinal(ctx, sig, len, inout dynMsg) }
+    checkDynMsg(dynMsg)
     return res
 }
 
 func mdCtxNew(): CPointer<UInt64> {
-    let dynMsgPtr = generateDynMsg()
-    let res = unsafe { DYN_EVP_MD_CTX_new(dynMsgPtr) }
-    checkError(dynMsgPtr)
+    var dynMsg = DynMsg()
+    let res = unsafe { DYN_EVP_MD_CTX_new(inout dynMsg) }
+    checkDynMsg(dynMsg)
     return res
 }
 
 func mdCtxFree(ctx: CPointer<UInt64>): Unit {
-    let dynMsgPtr = generateDynMsg()
-    unsafe { DYN_EVP_MD_CTX_free(ctx, dynMsgPtr) }
-    checkError(dynMsgPtr)
+    var dynMsg = DynMsg()
+    unsafe { DYN_EVP_MD_CTX_free(ctx, inout dynMsg) }
+    checkDynMsg(dynMsg)
 }
 
 func setKeyCtx(ctx: CPointer<UInt64>, pctx: CPointer<UInt64>): Unit {
-    let dynMsgPtr = generateDynMsg()
-    unsafe { DYN_EVP_MD_CTX_set_pkey_ctx(ctx, pctx, dynMsgPtr) }
-    checkError(dynMsgPtr)
+    var dynMsg = DynMsg()
+    unsafe { DYN_EVP_MD_CTX_set_pkey_ctx(ctx, pctx, inout dynMsg) }
+    checkDynMsg(dynMsg)
 }
 
 func digestSignInit(ctx: CPointer<UInt64>, pctx: CPointer<UInt64>, md: CPointer<UInt64>, e: CPointer<UInt64>,
     pkey: CPointer<UInt64>): Int32 {
-    let dynMsgPtr = generateDynMsg()
-    let res = unsafe { DYN_EVP_DigestSignInit(ctx, pctx, md, e, pkey, dynMsgPtr) }
-    checkError(dynMsgPtr)
+    var dynMsg = DynMsg()
+    let res = unsafe { DYN_EVP_DigestSignInit(ctx, pctx, md, e, pkey, inout dynMsg) }
+    checkDynMsg(dynMsg)
     return res
 }
 
 func digestSignUpdate(ctx: CPointer<UInt64>, data: CPointer<Byte>, len: UIntNative): Int32 {
-    let dynMsgPtr = generateDynMsg()
-    let res = unsafe { DYN_EVP_DigestSignUpdate(ctx, data, len, dynMsgPtr) }
-    checkError(dynMsgPtr)
+    var dynMsg = DynMsg()
+    let res = unsafe { DYN_EVP_DigestSignUpdate(ctx, data, len, inout dynMsg) }
+    checkDynMsg(dynMsg)
     return res
 }
 
 func digestSignFinal(ctx: CPointer<UInt64>, sig: CPointer<Byte>, len: CPointer<Int64>): Int32 {
-    let dynMsgPtr = generateDynMsg()
-    let res = unsafe { DYN_EVP_DigestSignFinal(ctx, sig, len, dynMsgPtr) }
-    checkError(dynMsgPtr)
+    var dynMsg = DynMsg()
+    let res = unsafe { DYN_EVP_DigestSignFinal(ctx, sig, len, inout dynMsg) }
+    checkDynMsg(dynMsg)
     return res
 }
 
 func keygen(ctx: CPointer<UInt64>, ppkey: CPointer<CPointer<UInt64>>): Int32 {
-    let dynMsgPtr = generateDynMsg()
-    let res = unsafe { DYN_EVP_PKEY_keygen(ctx, ppkey, dynMsgPtr) }
-    checkError(dynMsgPtr)
+    var dynMsg = DynMsg()
+    let res = unsafe { DYN_EVP_PKEY_keygen(ctx, ppkey, inout dynMsg) }
+    checkDynMsg(dynMsg)
     return res
 }
 
 func paramgenInit(ctx: CPointer<UInt64>): Int32 {
-    let dynMsgPtr = generateDynMsg()
-    let res = unsafe { DYN_EVP_PKEY_paramgen_init(ctx, dynMsgPtr) }
-    checkError(dynMsgPtr)
+    var dynMsg = DynMsg()
+    let res = unsafe { DYN_EVP_PKEY_paramgen_init(ctx, inout dynMsg) }
+    checkDynMsg(dynMsg)
     return res
 }
 
-func generateDynMsg(): CPointer<DynMsg> {
-    unsafe {
-        let dynMsgPtr = MallocDynMsg()
-        if (dynMsgPtr.isNull()) {
-            throw CryptoException("Failed to allocate memory.")
-        }
-        return dynMsgPtr
-    }
-}
-
-func checkError(dynMsgPtr: CPointer<DynMsg>): Unit {
-    unsafe {
-        if (dynMsgPtr.isNull()) {
-            throw CryptoException("Null pointer encountered.")
-        }
-        try {
-            if (!dynMsgPtr.read().found) {
-                let funcName = CString(dynMsgPtr.read().funcName).toString()
-                throw CryptoException("Cannot load OpenSSL library or function '${funcName}'.")
-            }
-        } finally {
-            FreeDynMsg(dynMsgPtr)
-        }
+func checkDynMsg(dynMsg: DynMsg): Unit {
+    if (!dynMsg.found) {
+        let funcName = unsafe { CString(dynMsg.funcName).toString() }
+        throw CryptoException("Cannot load OpenSSL library or function '${funcName}'.")
     }
 }
 

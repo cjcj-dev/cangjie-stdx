@@ -57,6 +57,19 @@ extern int CJ_ZlibStreamEncode(z_stream* zlibStream, int flushType)
     return deflate(zlibStream, flushType);
 }
 
+extern int CJ_ZlibStreamEncodeStep(z_stream* zlibStream, z_const Bytef* nextIn, uInt availIn,
+    Bytef* nextOut, uInt availOut, int flushType, uInt* outAvailIn, uInt* outAvailOut)
+{
+    zlibStream->next_in = nextIn;
+    zlibStream->avail_in = availIn;
+    zlibStream->next_out = nextOut;
+    zlibStream->avail_out = availOut;
+    int ret = deflate(zlibStream, flushType);
+    *outAvailIn = zlibStream->avail_in;
+    *outAvailOut = zlibStream->avail_out;
+    return ret;
+}
+
 extern int CJ_ZlibStreamEncodeFini(z_stream* zlibStream)
 {
     return deflateEnd(zlibStream);
@@ -70,6 +83,19 @@ extern int CJ_ZlibStreamDecodeInit(z_stream* zlibStream, int winBits)
 extern int CJ_ZlibStreamDecode(z_stream* zlibStream, int flushType)
 {
     return inflate(zlibStream, flushType);
+}
+
+extern int CJ_ZlibStreamDecodeStep(z_stream* zlibStream, z_const Bytef* nextIn, uInt availIn,
+    Bytef* nextOut, uInt availOut, int flushType, uInt* outAvailIn, uInt* outAvailOut)
+{
+    zlibStream->next_in = nextIn;
+    zlibStream->avail_in = availIn;
+    zlibStream->next_out = nextOut;
+    zlibStream->avail_out = availOut;
+    int ret = inflate(zlibStream, flushType);
+    *outAvailIn = zlibStream->avail_in;
+    *outAvailOut = zlibStream->avail_out;
+    return ret;
 }
 
 extern int CJ_ZlibStreamDecodeFini(z_stream* zlibStream)

@@ -84,6 +84,17 @@ foreign func CJ_ZlibStreamEncodeInit(level: Int32, winBits: Int32, memLevel: Int
 
 foreign func CJ_ZlibStreamEncode(zlibStream: CPointer<ZlibStream>, flushType: Int32): Int32
 
+foreign func CJ_ZlibStreamEncodeStep(
+    zlibStream: CPointer<ZlibStream>,
+    nextIn: CPointer<UInt8>,
+    availIn: UInt32,
+    nextOut: CPointer<UInt8>,
+    availOut: UInt32,
+    flushType: Int32,
+    outAvailIn: CPointer<UInt32>,
+    outAvailOut: CPointer<UInt32>
+): Int32
+
 @FastNative
 foreign func CJ_ZlibStreamEncodeFini(zlibStream: CPointer<ZlibStream>): Int32
 
@@ -91,6 +102,17 @@ foreign func CJ_ZlibStreamEncodeFini(zlibStream: CPointer<ZlibStream>): Int32
 foreign func CJ_ZlibStreamDecodeInit(zlibStream: CPointer<ZlibStream>, winBits: Int32): Int32
 
 foreign func CJ_ZlibStreamDecode(zlibStream: CPointer<ZlibStream>, flushType: Int32): Int32
+
+foreign func CJ_ZlibStreamDecodeStep(
+    zlibStream: CPointer<ZlibStream>,
+    nextIn: CPointer<UInt8>,
+    availIn: UInt32,
+    nextOut: CPointer<UInt8>,
+    availOut: UInt32,
+    flushType: Int32,
+    outAvailIn: CPointer<UInt32>,
+    outAvailOut: CPointer<UInt32>
+): Int32
 
 @FastNative
 foreign func CJ_ZlibStreamDecodeFini(zlibStream: CPointer<ZlibStream>): Int32

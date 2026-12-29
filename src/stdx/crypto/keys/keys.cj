@@ -38,30 +38,17 @@ protected unsafe func describeImpl(
     message: String
 ): Unit {
     let keySize = UIntNative(body.size) // we do it outside of acq-release
-    let dynMsg = MallocDynMsg()
-    if (dynMsg.isNull()) {
-        throw CryptoException("Failed to allocate memory.")
-    }
+    var dynMsg = DynMsg()
 
     let keyBodyBytes = acquireArrayRawData(body)
-    let result = try {
-        f(
-            keyBodyBytes.pointer,
-            keySize,
-            exception,
-            dynMsg
-        )
-    } finally {
-        releaseArrayRawData(keyBodyBytes)
-    }
-    try {
-        if (!dynMsg.read().found) {
-            let funcName = CString(dynMsg.read().funcName).toString()
-            throw CryptoException("Cannot load OpenSSL library or function '${funcName}'.")
-        }
-    } finally {
-        FreeDynMsg(dynMsg)
-    }
+    let result = f(
+        keyBodyBytes.pointer,
+        keySize,
+        exception,
+        inout dynMsg
+    )
+    releaseArrayRawData(keyBodyBytes)
+    checkDynMsg(dynMsg)
 
     if (exception.read().hasException) {
         exception.read().throwException(fallback: message)
@@ -321,33 +308,20 @@ public class GeneralPrivateKey <: PrivateKey {
             params.iv = ivBuffer.pointer
             params.ivLength = UIntNative(iv?.size ?? 0)
             let keySize = UIntNative(body.size) // we do it outside of acq-release
-            let dynMsgPtr = MallocDynMsg()
-            if (dynMsgPtr.isNull()) {
-                throw CryptoException("Failed to allocate memory.")
-            }
+            var dynMsg = DynMsg()
             let keyBytes = acquireArrayRawData(body)
-            let result = try {
-                CJX509DecryptPrivateKey(
-                    keyBytes.pointer,
-                    keySize,
-                    resultBody.pointer,
-                    resultSize.pointer,
-                    inout params,
-                    description.pointer,
-                    exception.pointer,
-                    dynMsgPtr
-                )
-            } finally {
-                releaseArrayRawData(keyBytes)
-            }
-            try {
-                if (!dynMsgPtr.read().found) {
-                    let funcName = CString(dynMsgPtr.read().funcName).toString()
-                    throw CryptoException("Cannot load OpenSSL library or function '${funcName}'.")
-                }
-            } finally {
-                FreeDynMsg(dynMsgPtr)
-            }
+            let result = CJX509DecryptPrivateKey(
+                keyBytes.pointer,
+                keySize,
+                resultBody.pointer,
+                resultSize.pointer,
+                inout params,
+                description.pointer,
+                exception.pointer,
+                inout dynMsg
+            )
+            releaseArrayRawData(keyBytes)
+            checkDynMsg(dynMsg)
             try {
                 if (result == CJ_FAIL) {
                     exception.value.throwException(fallback: "Failed to decrypt private key.")
@@ -458,19 +432,9 @@ func cjX509EncryptPrivateKey(
     exception: CPointer<ExceptionData>
 ): Int32 {
     unsafe {
-        let dynMsgPtr = MallocDynMsg()
-        if (dynMsgPtr.isNull()) {
-            throw CryptoException("Failed to allocate memory.")
-        }
-        let res = DYN_CJX509EncryptPrivateKey(keyBody, keySize, password, resultBody, resultSize, exception, dynMsgPtr)
-        try {
-            if (!dynMsgPtr.read().found) {
-                let funcName = CString(dynMsgPtr.read().funcName).toString()
-                throw CryptoException("Cannot load OpenSSL library or function '${funcName}'.")
-            }
-        } finally {
-            FreeDynMsg(dynMsgPtr)
-        }
+        var dynMsg = DynMsg()
+        let res = DYN_CJX509EncryptPrivateKey(keyBody, keySize, password, resultBody, resultSize, exception, inout dynMsg)
+        checkDynMsg(dynMsg)
         res
     }
 }
@@ -481,38 +445,18 @@ func cjX509DescribePrivateKey(
     exception: CPointer<ExceptionData>
 ): CPointer<Byte> {
     unsafe {
-        let dynMsgPtr = MallocDynMsg()
-        if (dynMsgPtr.isNull()) {
-            throw CryptoException("Failed to allocate memory.")
-        }
-        let res = DYN_CJX509DescribePrivateKey(key, length, exception, dynMsgPtr)
-        try {
-            if (!dynMsgPtr.read().found) {
-                let funcName = CString(dynMsgPtr.read().funcName).toString()
-                throw CryptoException("Cannot load OpenSSL library or function '${funcName}'.")
-            }
-        } finally {
-            FreeDynMsg(dynMsgPtr)
-        }
+        var dynMsg = DynMsg()
+        let res = DYN_CJX509DescribePrivateKey(key, length, exception, inout dynMsg)
+        checkDynMsg(dynMsg)
         return res
     }
 }
 
 func CRYPTO_free(ptr: CPointer<Byte>): Unit {
     unsafe {
-        let dynMsg = MallocDynMsg()
-        if (dynMsg.isNull()) {
-            throw CryptoException("Failed to allocate memory.")
-        }
-        DYN_CRYPTO_free(ptr, dynMsg)
-        try {
-            if (!dynMsg.read().found) {
-                let funcName = CString(dynMsg.read().funcName).toString()
-                throw CryptoException("Cannot load OpenSSL library or function '${funcName}'.")
-            }
-        } finally {
-            FreeDynMsg(dynMsg)
-        }
+        var dynMsg = DynMsg()
+        DYN_CRYPTO_free(ptr, inout dynMsg)
+        checkDynMsg(dynMsg)
     }
 }
 

@@ -69,15 +69,15 @@ public class SHA384 <: Digest {
 }
 
 func sha384Update(c: SHA384CTX, data: Array<Byte>): Unit {
+    if (data.isEmpty()) {
+        return
+    }
     unsafe {
-        let dynMsgPtr = generateDynMsg()
+        var dynMsg = DynMsg()
         let p: CPointerHandle<Byte> = acquireArrayRawData(data)
-        let res = try {
-            DYN_SHA384_Update(c.ptr, p.pointer, UIntNative(data.size), dynMsgPtr)
-        } finally {
-            releaseArrayRawData(p)
-        }
-        checkError(dynMsgPtr)
+        let res = DYN_SHA384_Update(c.ptr, p.pointer, UIntNative(data.size), inout dynMsg)
+        releaseArrayRawData(p)
+        checkDynMsg(dynMsg)
         if (res != 1) {
             throw CryptoException("SHA384 write operation failed.")
         }
@@ -86,14 +86,11 @@ func sha384Update(c: SHA384CTX, data: Array<Byte>): Unit {
 
 func sha384Final(c: SHA384CTX, md: Array<Byte>): Unit {
     unsafe {
-        let dynMsgPtr = generateDynMsg()
+        var dynMsg = DynMsg()
         let p: CPointerHandle<Byte> = acquireArrayRawData(md)
-        let res = try {
-            DYN_SHA384_Final(p.pointer, c.ptr, dynMsgPtr)
-        } finally {
-            releaseArrayRawData(p)
-        }
-        checkError(dynMsgPtr)
+        let res = DYN_SHA384_Final(p.pointer, c.ptr, inout dynMsg)
+        releaseArrayRawData(p)
+        checkDynMsg(dynMsg)
         if (res != 1) {
             throw CryptoException("SHA384 finish operation failed.")
         }

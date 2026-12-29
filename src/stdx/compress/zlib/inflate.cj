@@ -72,6 +72,12 @@ class Inflate {
         this.availIn = availIn
     }
 
+    func addInputBytes(inBuf: Array<UInt8>, offset: Int64, availIn: Int64): Unit {
+        this.inBuf = inBuf
+        this.inBufOffset = offset
+        this.availIn = availIn
+    }
+
     /**
      * Decompressing data.
      *
@@ -82,16 +88,41 @@ class Inflate {
      * @throws ZlibException if failed to decode stream.
      */
     func inflate(outBuf: Array<UInt8>, flush: FlushType): Int64 {
+        return inflate(outBuf, 0, outBuf.size, flush)
+    }
+
+    func inflate(outBuf: Array<UInt8>, outOffset: Int64, outLen: Int64, flush: FlushType): Int64 {
         unsafe {
-            let nextIn: CPointerHandle<UInt8> = acquireArrayRawData(this.inBuf)
-            CJ_SetInput(nextIn.pointer + inBufOffset, UInt32(availIn), zlibStreamCPtr)
-
-            let outBufSize: Int64 = outBuf.size
+            var nextAvailIn: UInt32 = 0
+            var nextAvailOut: UInt32 = 0
+            let flushVal = getFlushValue(flush)
             let nextOut: CPointerHandle<UInt8> = acquireArrayRawData(outBuf)
-            CJ_SetOutput(nextOut.pointer, UInt32(outBufSize), zlibStreamCPtr)
-
-            var ret: Int32 = CJ_ZlibStreamDecode(zlibStreamCPtr, getFlushValue(flush))
-            releaseArrayRawData(nextIn)
+            let ret: Int32 = if (availIn > 0) {
+                let nextIn: CPointerHandle<UInt8> = acquireArrayRawData(this.inBuf)
+                let r = CJ_ZlibStreamDecodeStep(
+                    zlibStreamCPtr,
+                    nextIn.pointer + inBufOffset,
+                    UInt32(availIn),
+                    nextOut.pointer + outOffset,
+                    UInt32(outLen),
+                    flushVal,
+                    inout nextAvailIn,
+                    inout nextAvailOut
+                )
+                releaseArrayRawData(nextIn)
+                r
+            } else {
+                CJ_ZlibStreamDecodeStep(
+                    zlibStreamCPtr,
+                    CPointer<UInt8>(),
+                    0u32,
+                    nextOut.pointer + outOffset,
+                    UInt32(outLen),
+                    flushVal,
+                    inout nextAvailIn,
+                    inout nextAvailOut
+                )
+            }
             releaseArrayRawData(nextOut)
 
             // No progress (Z_BUF_ERROR) while the stream is not finished: compressed data is incomplete (truncated or empty input)
@@ -101,12 +132,11 @@ class Inflate {
             if (ret != ZLIB_OK && ret != ZLIB_STREAM_END) {
                 throw ZlibException(ret)
             }
-            let zlibStream: ZlibStream = zlibStreamCPtr.read()
-            let nextAvailIn: Int64 = Int64(zlibStream.availIn)
-            inBufOffset += availIn - nextAvailIn
-            availIn = nextAvailIn
+            let remainingIn: Int64 = Int64(nextAvailIn)
+            inBufOffset += availIn - remainingIn
+            availIn = remainingIn
             finished = ret == ZLIB_STREAM_END
-            return outBufSize - Int64(zlibStream.availOut)
+            return outLen - Int64(nextAvailOut)
         }
     }
 

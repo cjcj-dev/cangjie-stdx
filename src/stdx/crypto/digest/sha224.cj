@@ -69,15 +69,15 @@ public class SHA224 <: Digest {
 }
 
 func sha224Update(c: SHA224CTX, data: Array<Byte>): Unit {
+    if (data.isEmpty()) {
+        return
+    }
     unsafe {
-        let dynMsgPtr = generateDynMsg()
+        var dynMsg = DynMsg()
         let p: CPointerHandle<Byte> = acquireArrayRawData(data)
-        let res = try {
-            DYN_SHA224_Update(c.ptr, p.pointer, UIntNative(data.size), dynMsgPtr)
-        } finally {
-            releaseArrayRawData(p)
-        }
-        checkError(dynMsgPtr)
+        let res = DYN_SHA224_Update(c.ptr, p.pointer, UIntNative(data.size), inout dynMsg)
+        releaseArrayRawData(p)
+        checkDynMsg(dynMsg)
         if (res != 1) {
             throw CryptoException("SHA224 write operation failed.")
         }
@@ -86,14 +86,11 @@ func sha224Update(c: SHA224CTX, data: Array<Byte>): Unit {
 
 func sha224Final(c: SHA224CTX, md: Array<Byte>): Unit {
     unsafe {
-        let dynMsgPtr = generateDynMsg()
+        var dynMsg = DynMsg()
         let p: CPointerHandle<Byte> = acquireArrayRawData(md)
-        let res = try {
-            DYN_SHA224_Final(p.pointer, c.ptr, dynMsgPtr)
-        } finally {
-            releaseArrayRawData(p)
-        }
-        checkError(dynMsgPtr)
+        let res = DYN_SHA224_Final(p.pointer, c.ptr, inout dynMsg)
+        releaseArrayRawData(p)
+        checkDynMsg(dynMsg)
         if (res != 1) {
             throw CryptoException("SHA224 finish operation failed.")
         }

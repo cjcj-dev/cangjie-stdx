@@ -215,9 +215,16 @@ public class DataModelSeq <: DataModel {
  * DataModelStruct class used for encapsulate map type.
  */
 public class DataModelStruct <: DataModel {
+    private static const INDEX_THRESHOLD: Int64 = 8
 
     /* The fields of the DataModelStruct. */
     private var fields: ArrayList<Field>
+
+    /* Lazily constructed key -> first-index map when fields.size > INDEX_THRESHOLD. */
+    private var fieldIndex: ?HashMap<String, Int64> = None
+
+    /* Expected fields.size when fieldIndex was built/updated. */
+    private var indexedSize: Int64 = 0
 
     /**
      * Create a new DataModelStruct object.
@@ -252,6 +259,72 @@ public class DataModelStruct <: DataModel {
         return fields
     }
 
+    private func buildIndex(): HashMap<String, Int64> {
+        let size = fields.size
+        let cap = if (size < 16) { 32 } else { size * 2 }
+        let map = HashMap<String, Int64>(cap)
+        let raw = unsafe { fields.getRawArray() }
+        var i = 0
+        while (i < size) {
+            let name = raw[i].getName()
+            map.addIfAbsent(name, i)
+            i++
+        }
+        fieldIndex = Some(map)
+        indexedSize = size
+        return map
+    }
+
+    private func getOrBuildIndex(): HashMap<String, Int64> {
+        if (let Some(map) <- fieldIndex) {
+            if (indexedSize == fields.size) {
+                return map
+            }
+        }
+        return buildIndex()
+    }
+
+    private func addIndexed(fie: Field, key: String): DataModelStruct {
+        let size = fields.size
+        let map = getOrBuildIndex()
+        match (map.addIfAbsent(key, size)) {
+            case None =>
+                this.fields.add(fie)
+                indexedSize = size + 1
+                return this
+            case Some(idx) =>
+                if (idx < size && fields[idx].getName() == key) {
+                    fields[idx] = fie
+                    return this
+                }
+                let rebuilt = buildIndex()
+                match (rebuilt.addIfAbsent(key, size)) {
+                    case None =>
+                        this.fields.add(fie)
+                        indexedSize = size + 1
+                    case Some(newIdx) =>
+                        fields[newIdx] = fie
+                }
+                return this
+        }
+    }
+
+    private func getIndexed(key: String): DataModel {
+        let size = fields.size
+        let map = getOrBuildIndex()
+        if (let Some(idx) <- map.get(key)) {
+            if (idx < size && fields[idx].getName() == key) {
+                return fields[idx].getData()
+            }
+            let rebuilt = buildIndex()
+            if (let Some(newIdx) <- rebuilt.get(key)) {
+                return fields[newIdx].getData()
+            }
+            return DataModelNull()
+        }
+        return DataModelNull()
+    }
+
     /**
      * Add the Data to DataModelStruct.
      *
@@ -262,11 +335,18 @@ public class DataModelStruct <: DataModel {
      */
     public func add(fie: Field): DataModelStruct {
         let key = fie.getName()
-        for (i in 0..fields.size) {
-            if (fields[i].getName() == key) {
-                fields[i] = fie
+        let size = fields.size
+        if (size > INDEX_THRESHOLD) {
+            return addIndexed(fie, key)
+        }
+        let raw = unsafe { fields.getRawArray() }
+        var i = 0
+        while (i < size) {
+            if (raw[i].getName() == key) {
+                raw[i] = fie
                 return this
             }
+            i++
         }
         this.fields.add(fie)
         return this
@@ -281,10 +361,18 @@ public class DataModelStruct <: DataModel {
      * @since 0.17.4
      */
     public func get(key: String): DataModel {
-        for (fie in fields) {
+        let size = fields.size
+        if (size > INDEX_THRESHOLD) {
+            return getIndexed(key)
+        }
+        let raw = unsafe { fields.getRawArray() }
+        var i = 0
+        while (i < size) {
+            let fie = raw[i]
             if (fie.getName() == key) {
                 return fie.getData()
             }
+            i++
         }
         return DataModelNull()
     }

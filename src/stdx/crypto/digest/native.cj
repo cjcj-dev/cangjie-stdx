@@ -29,30 +29,30 @@ foreign func DYN_EVP_DigestFinal_ex(ctx: CPointer<Unit>, md: CPointer<Byte>, len
 foreign func DYN_EVP_MD_CTX_free(ctx: CPointer<Unit>, msg: CPointer<DynMsg>): Unit
 
 func mdCtxNew(): CPointer<Unit> {
-    let dynMsgPtr = generateDynMsg()
-    let res = unsafe { DYN_EVP_MD_CTX_new(dynMsgPtr) }
-    checkError(dynMsgPtr)
+    var dynMsg = DynMsg()
+    let res = unsafe { DYN_EVP_MD_CTX_new(inout dynMsg) }
+    checkDynMsg(dynMsg)
     return res
 }
 
 func sm3(): CPointer<UInt64> {
-    let dynMsgPtr = generateDynMsg()
-    let res = unsafe { DYN_EVP_sm3(dynMsgPtr) }
-    checkError(dynMsgPtr)
+    var dynMsg = DynMsg()
+    let res = unsafe { DYN_EVP_sm3(inout dynMsg) }
+    checkDynMsg(dynMsg)
     return res
 }
 
 func digestInitEx(ctx: CPointer<Unit>, mdType: CPointer<UInt64>): Int32 {
-    let dynMsgPtr = generateDynMsg()
-    let res = unsafe { DYN_EVP_DigestInit_ex(ctx, mdType, CPointer<Unit>(), dynMsgPtr) }
-    checkError(dynMsgPtr)
+    var dynMsg = DynMsg()
+    let res = unsafe { DYN_EVP_DigestInit_ex(ctx, mdType, CPointer<Unit>(), inout dynMsg) }
+    checkDynMsg(dynMsg)
     return res
 }
 
 func mdCtxFree(ctx: CPointer<Unit>): Unit {
-    let dynMsgPtr = generateDynMsg()
-    unsafe { DYN_EVP_MD_CTX_free(ctx, dynMsgPtr) }
-    checkError(dynMsgPtr)
+    var dynMsg = DynMsg()
+    unsafe { DYN_EVP_MD_CTX_free(ctx, inout dynMsg) }
+    checkDynMsg(dynMsg)
 }
 
 const MD5_DIGEST_LENGTH: Int64 = 16
@@ -306,95 +306,72 @@ foreign func DYN_HMAC_CTX_free(ctx: CPointer<Unit>, msg: CPointer<DynMsg>): Unit
 
 foreign func DYN_EVP_get_digestbyname(name: CString, msg: CPointer<DynMsg>): CPointer<Unit>
 
-foreign func MallocDynMsg(): CPointer<DynMsg>
-
-foreign func FreeDynMsg(dynMsgPtr: CPointer<DynMsg>): Unit
-
 func hmacCtxNew(): CPointer<Unit> {
-    let dynMsgPtr = generateDynMsg()
-    let res = unsafe { DYN_HMAC_CTX_new(dynMsgPtr) }
-    checkError(dynMsgPtr)
+    var dynMsg = DynMsg()
+    let res = unsafe { DYN_HMAC_CTX_new(inout dynMsg) }
+    checkDynMsg(dynMsg)
     return res
 }
 
 func getDigestbyname(name: CString): CPointer<Unit> {
-    let dynMsgPtr = generateDynMsg()
-    let res = unsafe { DYN_EVP_get_digestbyname(name, dynMsgPtr) }
-    checkError(dynMsgPtr)
+    var dynMsg = DynMsg()
+    let res = unsafe { DYN_EVP_get_digestbyname(name, inout dynMsg) }
+    checkDynMsg(dynMsg)
     return res
 }
 
 func md5Init(c: CPointer<Byte>): Int32 {
-    let dynMsgPtr = generateDynMsg()
-    let res = unsafe { DYN_MD5_Init(c, dynMsgPtr) }
-    checkError(dynMsgPtr)
+    var dynMsg = DynMsg()
+    let res = unsafe { DYN_MD5_Init(c, inout dynMsg) }
+    checkDynMsg(dynMsg)
     return res
 }
 
 func sha1Init(c: CPointer<Byte>): Int32 {
-    let dynMsgPtr = generateDynMsg()
-    let res = unsafe { DYN_SHA1_Init(c, dynMsgPtr) }
-    checkError(dynMsgPtr)
+    var dynMsg = DynMsg()
+    let res = unsafe { DYN_SHA1_Init(c, inout dynMsg) }
+    checkDynMsg(dynMsg)
     return res
 }
 
 func sha224Init(c: CPointer<Byte>): Int32 {
-    let dynMsgPtr = generateDynMsg()
-    let res = unsafe { DYN_SHA224_Init(c, dynMsgPtr) }
-    checkError(dynMsgPtr)
+    var dynMsg = DynMsg()
+    let res = unsafe { DYN_SHA224_Init(c, inout dynMsg) }
+    checkDynMsg(dynMsg)
     return res
 }
 
 func sha256Init(c: CPointer<Byte>): Int32 {
-    let dynMsgPtr = generateDynMsg()
-    let res = unsafe { DYN_SHA256_Init(c, dynMsgPtr) }
-    checkError(dynMsgPtr)
+    var dynMsg = DynMsg()
+    let res = unsafe { DYN_SHA256_Init(c, inout dynMsg) }
+    checkDynMsg(dynMsg)
     return res
 }
 
 func sha384Init(c: CPointer<Byte>): Int32 {
-    let dynMsgPtr = generateDynMsg()
-    let res = unsafe { DYN_SHA384_Init(c, dynMsgPtr) }
-    checkError(dynMsgPtr)
+    var dynMsg = DynMsg()
+    let res = unsafe { DYN_SHA384_Init(c, inout dynMsg) }
+    checkDynMsg(dynMsg)
     return res
 }
 
 func sha512Init(c: CPointer<Byte>): Int32 {
-    let dynMsgPtr = generateDynMsg()
-    let res = unsafe { DYN_SHA512_Init(c, dynMsgPtr) }
-    checkError(dynMsgPtr)
+    var dynMsg = DynMsg()
+    let res = unsafe { DYN_SHA512_Init(c, inout dynMsg) }
+    checkDynMsg(dynMsg)
     return res
 }
 
 func hmacCtxFree(ctx: CPointer<Unit>): Unit {
-    let dynMsgPtr = generateDynMsg()
-    unsafe { DYN_HMAC_CTX_free(ctx, dynMsgPtr) }
-    checkError(dynMsgPtr)
+    var dynMsg = DynMsg()
+    unsafe { DYN_HMAC_CTX_free(ctx, inout dynMsg) }
+    checkDynMsg(dynMsg)
 }
 
-func generateDynMsg(): CPointer<DynMsg> {
-    unsafe {
-        let dynMsgPtr = MallocDynMsg()
-        if (dynMsgPtr.isNull()) {
-            throw CryptoException("Failed to allocate memory for dynamic message.")
-        }
-        return dynMsgPtr
-    }
-}
-
-func checkError(dynMsgPtr: CPointer<DynMsg>): Unit {
-    unsafe {
-        if (dynMsgPtr.isNull()) {
-            throw CryptoException("Dynamic message pointer is null.")
-        }
-        try {
-            if (!dynMsgPtr.read().found) {
-                let funcName = CString(dynMsgPtr.read().funcName).toString()
-                throw CryptoException("Failed to load OpenSSL library or function '${funcName}'.")
-            }
-        } finally {
-            FreeDynMsg(dynMsgPtr)
-        }
+func checkDynMsg(dynMsg: DynMsg): Unit {
+    if (!dynMsg.found) {
+        let funcName = unsafe { CString(dynMsg.funcName).toString() }
+        throw CryptoException("Failed to load OpenSSL library or function '${funcName}'.")
     }
 }
 
@@ -407,8 +384,8 @@ struct DynMsg {
 foreign func DYN_CRYPTO_memcmp(a: CPointer<UInt8>, b: CPointer<UInt8>, len: UIntNative, msg: CPointer<DynMsg>): Int32
 
 func cryptoMemcmp(a: CPointer<UInt8>, b: CPointer<UInt8>, len: UIntNative): Int32 {
-    let dynMsgPtr = generateDynMsg()
-    let res = unsafe { DYN_CRYPTO_memcmp(a, b, len, dynMsgPtr) }
-    checkError(dynMsgPtr)
+    var dynMsg = DynMsg()
+    let res = unsafe { DYN_CRYPTO_memcmp(a, b, len, inout dynMsg) }
+    checkDynMsg(dynMsg)
     return res
 }

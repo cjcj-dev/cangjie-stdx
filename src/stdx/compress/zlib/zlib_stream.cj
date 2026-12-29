@@ -20,6 +20,7 @@ import std.io.{InputStream, OutputStream}
  */
 const MAX_BUFFER_LENGTH_IN: Int64 = 0xFFFF_FFFF
 const MAX_BUFFER_LENGTH_OUT: Int64 = 0xFFFF_FFFF
+const DEFAULT_STREAM_BUFFER_SIZE: Int64 = 16384
 const MAX_DECOMPRESSION_RATIO: Int64 = 1000
 const MIN_OUTPUT_BYTES_FOR_RATIO_CHECK: Int64 = 8 * 1024 * 1024
 
@@ -72,7 +73,7 @@ public class CompressInputStream <: InputStream {
         inputStream: InputStream,
         wrap!: WrapType = DeflateFormat,
         compressLevel!: CompressLevel = DefaultCompression,
-        bufLen!: Int64 = 512
+        bufLen!: Int64 = DEFAULT_STREAM_BUFFER_SIZE
     ) {
         inBuf = getBufByLen(bufLen)
         inBufCursor = 0
@@ -110,15 +111,15 @@ public class CompressInputStream <: InputStream {
                     }
                 } else {
                     var singleInLen = min(inBufEnd - inBufCursor, MAX_BUFFER_LENGTH_IN)
-                    deflater.addInputBytes(inBuf.slice(inBufCursor, singleInLen), singleInLen)
+                    deflater.addInputBytes(inBuf, inBufCursor, singleInLen)
                     inBufCursor += singleInLen
                 }
             }
             var singleOutLen = min(outBuf.size - outBufCursor, MAX_BUFFER_LENGTH_OUT)
             var produced = if (readEnd) {
-                deflater.deflate(outBuf.slice(outBufCursor, singleOutLen), Finish)
+                deflater.deflate(outBuf, outBufCursor, singleOutLen, Finish)
             } else {
-                deflater.deflate(outBuf.slice(outBufCursor, singleOutLen), NoFlush)
+                deflater.deflate(outBuf, outBufCursor, singleOutLen, NoFlush)
             }
             if (readEnd && produced == 0) {
                 break
@@ -205,7 +206,7 @@ public class CompressOutputStream <: OutputStream {
         outputStream: OutputStream,
         wrap!: WrapType = DeflateFormat,
         compressLevel!: CompressLevel = DefaultCompression,
-        bufLen!: Int64 = 512
+        bufLen!: Int64 = DEFAULT_STREAM_BUFFER_SIZE
     ) {
         outBuf = getBufByLen(bufLen)
         outBufCursor = 0
@@ -234,14 +235,14 @@ public class CompressOutputStream <: OutputStream {
         var inBufCursor = 0
         var singleInLen = min(inBuf.size, MAX_BUFFER_LENGTH_IN)
         while (singleInLen > 0) {
-            deflater.addInputBytes(inBuf.slice(inBufCursor, singleInLen), singleInLen)
+            deflater.addInputBytes(inBuf, inBufCursor, singleInLen)
             inBufCursor += singleInLen
             while (!deflater.needsInput()) {
                 if (outBufCursor == outBuf.size) {
                     flushOutBuf()
                 }
                 var singleOutLen = min(outBuf.size - outBufCursor, MAX_BUFFER_LENGTH_OUT)
-                outBufCursor += deflater.deflate(outBuf.slice(outBufCursor, singleOutLen), NoFlush)
+                outBufCursor += deflater.deflate(outBuf, outBufCursor, singleOutLen, NoFlush)
             }
             singleInLen = min(inBuf.size - inBufCursor, MAX_BUFFER_LENGTH_IN)
         }
@@ -284,7 +285,7 @@ public class CompressOutputStream <: OutputStream {
                 flushOutBuf()
             }
             var singleOutLen = min(outBuf.size - outBufCursor, MAX_BUFFER_LENGTH_OUT)
-            outBufCursor += deflater.deflate(outBuf.slice(outBufCursor, singleOutLen), Finish)
+            outBufCursor += deflater.deflate(outBuf, outBufCursor, singleOutLen, Finish)
         }
         flush()
     }
@@ -340,7 +341,7 @@ public class DecompressInputStream <: InputStream {
      * @throws ZlibException if bufLen <= 0 or failed to malloc memory for zlib stream,
      * or failed to init decode resource.
      */
-    public init(inputStream: InputStream, wrap!: WrapType = DeflateFormat, bufLen!: Int64 = 512) {
+    public init(inputStream: InputStream, wrap!: WrapType = DeflateFormat, bufLen!: Int64 = DEFAULT_STREAM_BUFFER_SIZE) {
         inBuf = getBufByLen(bufLen)
         inBufCursor = 0
         inBufEnd = 0
@@ -377,12 +378,12 @@ public class DecompressInputStream <: InputStream {
                     }
                 } else {
                     var singleInLen = min(inBufEnd - inBufCursor, MAX_BUFFER_LENGTH_IN)
-                    inflater.addInputBytes(inBuf.slice(inBufCursor, singleInLen), singleInLen)
+                    inflater.addInputBytes(inBuf, inBufCursor, singleInLen)
                     inBufCursor += singleInLen
                 }
             }
             var singleOutLen = min(outBuf.size - outBufCursor, MAX_BUFFER_LENGTH_OUT)
-            let produced = inflater.inflate(outBuf.slice(outBufCursor, singleOutLen), NoFlush)
+            let produced = inflater.inflate(outBuf, outBufCursor, singleOutLen, NoFlush)
             onOutputProduced(produced)
             if (readEnd && produced == 0) {
                 break
@@ -481,7 +482,7 @@ public class DecompressOutputStream <: OutputStream {
      * @throws ZlibException if bufLen <= 0 or failed to malloc memory for zlib stream,
      * or failed to init decode resource.
      */
-    public init(outputStream: OutputStream, wrap!: WrapType = DeflateFormat, bufLen!: Int64 = 512) {
+    public init(outputStream: OutputStream, wrap!: WrapType = DeflateFormat, bufLen!: Int64 = DEFAULT_STREAM_BUFFER_SIZE) {
         outBuf = getBufByLen(bufLen)
         outBufCursor = 0
         inflater = Inflate(wrap: wrap)
@@ -510,7 +511,7 @@ public class DecompressOutputStream <: OutputStream {
         var singleInLen = min(inBuf.size, MAX_BUFFER_LENGTH_IN)
         while (singleInLen > 0) {
             totalInputBytes += singleInLen
-            inflater.addInputBytes(inBuf.slice(inBufCursor, singleInLen), singleInLen)
+            inflater.addInputBytes(inBuf, inBufCursor, singleInLen)
             inBufCursor += singleInLen
             while (!inflater.needsInput() && !inflater.isFinished()) {
                 if (outBufCursor == outBuf.size) {
@@ -519,7 +520,7 @@ public class DecompressOutputStream <: OutputStream {
                 var singleOutLen = min(outBuf.size - outBufCursor, MAX_BUFFER_LENGTH_OUT)
                 var produced: Int64 = 0
                 try {
-                    produced = inflater.inflate(outBuf.slice(outBufCursor, singleOutLen), NoFlush)
+                    produced = inflater.inflate(outBuf, outBufCursor, singleOutLen, NoFlush)
                 } catch (e: ZlibException) {
                     errorOccurred = true
                     throw e
@@ -582,7 +583,7 @@ public class DecompressOutputStream <: OutputStream {
                 flushOutBuf()
             }
             var singleOutLen = min(outBuf.size - outBufCursor, MAX_BUFFER_LENGTH_OUT)
-            let produced = inflater.inflate(outBuf.slice(outBufCursor, singleOutLen), NoFlush)
+            let produced = inflater.inflate(outBuf, outBufCursor, singleOutLen, NoFlush)
             onOutputProduced(produced)
             // No progress while input is exhausted and the stream is not finished: compressed data is incomplete
             if (produced == 0) {

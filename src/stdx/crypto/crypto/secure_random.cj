@@ -35,12 +35,6 @@ foreign func DYN_RAND_bytes(buf: CPointer<Byte>, len: Int32, msg: CPointer<DynMs
 @FastNative
 foreign func DYN_RAND_priv_bytes(buf: CPointer<Byte>, len: Int32, msg: CPointer<DynMsg>): Int32
 
-@FastNative
-foreign func MallocDynMsg(): CPointer<DynMsg>
-
-@FastNative
-foreign func FreeDynMsg(dynMsgPtr: CPointer<DynMsg>): Unit
-
 @C
 struct DynMsg {
     var found = true
@@ -93,27 +87,17 @@ public class SecureRandom <: RandomGenerator {
     public func nextBytes(bytes: Array<Byte>): Unit {
         let length = Int32(bytes.size)
         unsafe {
-            let dynMsgPtr = MallocDynMsg()
-            if (dynMsgPtr.isNull()) {
-                throw SecureRandomException("Failed to allocate memory.")
-            }
+            var dynMsg = DynMsg()
             var cph = acquireArrayRawData(bytes)
-            var ret = try {
-                if (isPriv) {
-                    DYN_RAND_priv_bytes(cph.pointer, length, dynMsgPtr)
-                } else {
-                    DYN_RAND_bytes(cph.pointer, length, dynMsgPtr)
-                }
-            } finally {
-                releaseArrayRawData(cph)
+            var ret = if (isPriv) {
+                DYN_RAND_priv_bytes(cph.pointer, length, inout dynMsg)
+            } else {
+                DYN_RAND_bytes(cph.pointer, length, inout dynMsg)
             }
-            try {
-                if (!dynMsgPtr.read().found) {
-                    let funcName = CString(dynMsgPtr.read().funcName).toString()
-                    throw SecureRandomException("Cannot load OpenSSL library or function '${funcName}'.")
-                }
-            } finally {
-                FreeDynMsg(dynMsgPtr)
+            releaseArrayRawData(cph)
+            if (!dynMsg.found) {
+                let funcName = CString(dynMsg.funcName).toString()
+                throw SecureRandomException("Cannot load OpenSSL library or function '${funcName}'.")
             }
             okOrThrow(ret)
         }
