@@ -14,7 +14,7 @@ import std.io.OutputStream
 let hex = "0123456789ABCDEF".toArray()
 
 struct JsonUtils {
-    static let needEscape: Array<Bool> = Array<Bool>(128, repeat: false)
+    static let needEscape: Array<Bool> = Array<Bool>(256, repeat: false)
     static let escapeTable: Array<Byte> = Array<Byte>(128, repeat: 0)
 
     static init() {
@@ -36,17 +36,27 @@ struct JsonUtils {
 }
 
 func quotedReplace(w: OutputStream, s: String): Unit {
-    for (b in s) {
-        let codePoint = Int64(b)
-        if (codePoint < JsonUtils.needEscape.size && JsonUtils.needEscape[codePoint]) {
-            if (JsonUtils.escapeTable[codePoint] != 0) {
-                w.write([b'\\', JsonUtils.escapeTable[codePoint]])
-            } else {
-                w.write([b'\\', b'u', b'0', b'0', hex[codePoint >> 4], hex[codePoint & 0xF]])
-            }
-        } else {
-            w.write([b])
+    let raw = unsafe { s.rawData() }
+    let escapes = JsonUtils.needEscape
+    var start = 0
+    for (i in 0..raw.size) {
+        let code = Int64(raw[i])
+        if (!escapes[code]) {
+            continue
         }
+        if (i > start) {
+            w.write(raw[start..i])
+        }
+        let escape = JsonUtils.escapeTable[code]
+        if (escape != 0) {
+            w.write([b'\\', escape])
+        } else {
+            w.write([b'\\', b'u', b'0', b'0', hex[code >> 4], hex[code & 0xF]])
+        }
+        start = i + 1
+    }
+    if (start < raw.size) {
+        w.write(raw[start..])
     }
 }
 

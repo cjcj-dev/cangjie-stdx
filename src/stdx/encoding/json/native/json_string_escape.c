@@ -7,85 +7,62 @@
  */
 
 #include <math.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "json_string_escape.h"
 
+// Zero means a clean byte. The remaining codes are the bytes that
+// follow a backslash. The DOM's HTML-safe mode additionally escapes '&'.
+static const uint8_t ESCAPE_CODES[256] = {
+    'u', 'u', 'u', 'u', 'u', 'u', 'u', 'u', 'b', 't', 'n', 'u', 'f', 'r', 'u', 'u',
+    'u', 'u', 'u', 'u', 'u', 'u', 'u', 'u', 'u', 'u', 'u', 'u', 'u', 'u', 'u', 'u',
+    ['"'] = '"', ['\\'] = '\\', [127] = 'u'
+};
+
 int64_t CJ_JSON_ReplaceEscapeChar(const uint8_t* input, int64_t inputlen, uint8_t* buffer, bool htmlSafe)
 {
-    uint8_t* pointer = buffer;
-    const uint8_t* inputPointer = input;
-    int64_t remainlen = inputlen;
-    int64_t len = 0;
-    static uint8_t hex[] = "0123456789abcdef";
-    for (; remainlen > 0; inputPointer++, pointer++, remainlen--) {
-        uint8_t b = *inputPointer;
-        if (b == 0X7f) {
-            *pointer++ = '\\';
-            *pointer++ = 'u';
-            *pointer++ = '0';
-            *pointer++ = '0';
-            *pointer++ = '7';
-            *pointer = 'f';
-            len += 6; // 6 is the sizeof("\u007f")
+    enum { INLINE_BYTES = 8 };
+    static const uint8_t hex[] = "0123456789abcdef";
+    uint8_t* out = buffer;
+    int64_t start = 0;
+    for (int64_t i = 0; i < inputlen; ++i) {
+        uint8_t b = input[i];
+        uint8_t code = (htmlSafe && b == '&') ? 'u' : ESCAPE_CODES[b];
+        if (code == 0) {
+            // Copy short runs inline and batch the rest of a long run.
+            if (i - start < INLINE_BYTES) {
+                *out++ = b;
+            }
             continue;
         }
-
-        if ((b >= 32) && (b != '\"') && (b != '\\') && ((!htmlSafe && b == '&') || (b != '&'))) { // ASCII code over 32 don't need escape
-            *pointer = *inputPointer;
-            len++;
-            continue;
+        if (i - start > INLINE_BYTES) {
+            memcpy(out, input + start + INLINE_BYTES, (size_t)(i - start - INLINE_BYTES));
+            out += i - start - INLINE_BYTES;
         }
-
-        switch (b) {
-            case '\b':
-                *pointer++ = '\\';
-                *pointer = 'b';
-                len += 2; // add 2 bytes
-                break;
-            case '\f':
-                *pointer++ = '\\';
-                *pointer = 'f';
-                len += 2; // add 2 bytes
-                break;
-            case '\n':
-                *pointer++ = '\\';
-                *pointer = 'n';
-                len += 2; // add 2 bytes
-                break;
-            case '\r':
-                *pointer++ = '\\';
-                *pointer = 'r';
-                len += 2; // add 2 bytes
-                break;
-            case '\t':
-                *pointer++ = '\\';
-                *pointer = 't';
-                len += 2; // add 2 bytes
-                break;
-            case '\\':
-                *pointer++ = '\\';
-                *pointer = '\\';
-                len += 2; // add 2 bytes
-                break;
-            case '\"':
-                *pointer++ = '\\';
-                *pointer = '\"';
-                len += 2; // add 2 bytes
-                break;
-            default:
-                *pointer++ = '\\';
-                *pointer++ = 'u';
-                *pointer++ = '0';
-                *pointer++ = '0';
-                *pointer++ = hex[b >> 4]; // num of high 4 bits
-                *pointer = hex[b & 0xF];  // num of low 4 bits
-                len += 6;                 // add 6 bytes
-                break;
+        *out++ = '\\';
+        *out++ = code;
+        if (code == 'u') {
+            *out++ = '0';
+            *out++ = '0';
+            *out++ = hex[b >> 4];
+            *out++ = hex[b & 15];
         }
+        start = i + 1;
     }
-    return len;
+    if (inputlen - start > INLINE_BYTES) {
+        memcpy(out, input + start + INLINE_BYTES, (size_t)(inputlen - start - INLINE_BYTES));
+        out += inputlen - start - INLINE_BYTES;
+    }
+    return out - buffer;
+}
+
+// Match the fixed precision of CJ_CORE_Float64ToCPointer. If the output
+// does not fit, snprintf reports the required size without the terminator.
+int64_t CJ_JSON_WriteBufferAppendFloat(uint8_t* buffer, int64_t capacity, double num)
+{
+    return snprintf((char*)buffer, (size_t)capacity, "%f", num);
 }
 
 int64_t CJ_JSON_WriteBufferAppendInt(uint8_t* buffer, const int64_t num)

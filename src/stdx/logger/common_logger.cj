@@ -23,6 +23,8 @@ class CommonLoggerState {
     let mode: LogStyle
     let output: OutputStream
     let ioLock = Mutex()
+    // Accessed only while holding ioLock, including through withAttrs children.
+    let timestamp = LogTimestamp()
 
     init(output: OutputStream, mode: LogStyle) {
         this.output = output
@@ -65,15 +67,19 @@ class CommonLogger <: Logger {
     }
 
     public func log(record: LogRecord): Unit {
-        let localRecord = record.clone()
-        let _as = this._attrs.clone()
-        _as.add(all: localRecord.attrs)
-        localRecord.attrs = _as.toArray()
+        // Snapshot the caller's mutable attributes before invoking any LogValue.
+        let localRecord = if (_attrs.isEmpty()) {
+            record.clone()
+        } else {
+            let attrs = _attrs.clone()
+            attrs.add(all: record.attrs)
+            LogRecord(record.time, record.level, record.message, attrs.toArray())
+        }
         synchronized(_state.ioLock) {
             match (_state.mode) {
-                case LogStyle.SIMPLE => logSimple(localRecord, _state.output)
-                case LogStyle.TEXT => logText(localRecord, _state.output)
-                case LogStyle.JSON => logJson(localRecord, _state.output)
+                case LogStyle.SIMPLE => logSimple(localRecord, _state.output, _state.timestamp)
+                case LogStyle.TEXT => logText(localRecord, _state.output, _state.timestamp)
+                case LogStyle.JSON => logJson(localRecord, _state.output, _state.timestamp)
             }
         }
     }
@@ -98,62 +104,71 @@ class CommonLogger <: Logger {
     }
 }
 
+// Retain the original entry points for already compiled callers.
 func writeLogRecordKeyValue(lw: LogWriter, record: LogRecord) {
-    // write time
     lw.writeKey("time")
-    lw.writeValue(record.time)
-    // write level
-    lw.writeKey("level")
-    lw.writeValue(record.level.toString())
-    // write message
-    lw.writeKey("msg")
-    lw.writeValue(record.message)
-    // write source
+    lw.writeDateTime(record.time)
+    writeLogFields(lw, record)
+}
 
-    // write attrs
-    for (i in 0..record.attrs.size) {
-        let (key, value) = record.attrs[i]
+private func writeLogFields(lw: LogWriter, record: LogRecord) {
+    lw.writeKey("level")
+    lw.writeString(record.level.toString())
+    lw.writeKey("msg")
+    lw.writeString(record.message)
+    writeAttrs(lw, record.attrs)
+}
+
+private func writeAttrs(lw: LogWriter, attrs: Array<Attr>) {
+    for ((key, value) in attrs) {
         lw.writeKey(key)
         lw.writeValue(value)
     }
 }
 
 func logSimple(record: LogRecord, output: OutputStream): Unit {
-    let tw: TextLogWriter = TextLogWriter(output)
+    logSimple(record, output, LogTimestamp())
+}
+
+func logSimple(record: LogRecord, output: OutputStream, timestamp: LogTimestamp): Unit {
+    let tw = TextLogWriter(output)
     tw.start()
-    // write time
-    tw.writeMessage(record.time.toString())
+    timestamp.writeText(tw, record.time)
     tw.writeMessage(' ')
-    // write level
     tw.writeMessage(record.level.toString())
     tw.writeMessage(' ')
-    // write message
     tw.writeMessage(record.message)
     tw.writeMessage(' ')
-    // write source
-
-    // write attrs
-    for (i in 0..record.attrs.size) {
-        let (key, value) = record.attrs[i]
-        tw.writeKey(key)
-        tw.writeValue(value)
-    }
+    writeAttrs(tw, record.attrs)
     tw.end()
     tw.flush()
 }
 
 func logText(record: LogRecord, output: OutputStream): Unit {
-    let tw: TextLogWriter = TextLogWriter(output)
+    logText(record, output, LogTimestamp())
+}
+
+func logText(record: LogRecord, output: OutputStream, timestamp: LogTimestamp): Unit {
+    let tw = TextLogWriter(output)
     tw.start()
-    writeLogRecordKeyValue(tw, record)
+    tw.writeKey("time")
+    tw.beforeValue()
+    timestamp.writeText(tw, record.time)
+    writeLogFields(tw, record)
     tw.end()
     tw.flush()
 }
 
 func logJson(record: LogRecord, output: OutputStream): Unit {
-    let w: JsonLogWriter = JsonLogWriter(output)
+    logJson(record, output, LogTimestamp())
+}
+
+func logJson(record: LogRecord, output: OutputStream, timestamp: LogTimestamp): Unit {
+    let w = JsonLogWriter(output)
     w.startObject()
-    writeLogRecordKeyValue(w, record)
+    w.writeKey("time")
+    w.writeString(timestamp.json(record.time, w.jw.writeConfig.dateTimeFormat))
+    writeLogFields(w, record)
     w.endObject()
     w.flush()
 }

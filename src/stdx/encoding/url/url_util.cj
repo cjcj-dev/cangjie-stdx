@@ -138,6 +138,24 @@ let ENCODE_URL_COMPONENT_CHAR = mergeCharSet([ALPHA, DIGIT, SPECIAL_CHAR])
 
 let ENCODE_URL_CHAR = mergeCharSet([ENCODE_URL_COMPONENT_CHAR, COMPONENT_CHAR])
 
+// Derive the byte tables from the same masks used by the component encoders.
+// Validation accepts raw UTF-8, whereas encoding escapes every non-ASCII byte.
+func urlByteTable(mask: (Int64, Int64), allowUtf8!: Bool = false): Array<Bool> {
+    Array<Bool>(256, {i => (allowUtf8 && i >= 128) || isByteInSet(Byte(i), mask)})
+}
+
+let VALID_PATH = urlByteTable(PATH, allowUtf8: true)
+let VALID_QUERY = urlByteTable(QUERY, allowUtf8: true)
+let VALID_REG_NAME = urlByteTable(REG_NAME, allowUtf8: true)
+let VALID_USERINFO = urlByteTable(USERINFO, allowUtf8: true)
+let VALID_FRAGMENT = urlByteTable(FRAGMENT, allowUtf8: true)
+let VALID_IPV6 = urlByteTable(IPV6, allowUtf8: true)
+let VALID_ZONE = urlByteTable(ZONE, allowUtf8: true)
+let URL_SAFE = urlByteTable(ENCODE_URL_CHAR)
+let COMPONENT_SAFE = urlByteTable(ENCODE_URL_COMPONENT_CHAR)
+let FORM_SAFE = urlByteTable(UNRESERVED)
+let RESERVED_COMPONENT = urlByteTable(COMPONENT_CHAR)
+
 func strToCharSet(s: String): (Int64, Int64) {
     return (lowAsciiToBitSet(s), highAsciiToBitSet(s))
 }
@@ -322,6 +340,7 @@ func decode(str: String, isQuery!: Bool = false): String {
         throw IllegalArgumentException("Invalid utf8 byte sequence.")
     }
 
+    let hex = URL_HEX_DECODE_TABLE
     let out = Array<Byte>(n, repeat: 0)
     if (firstSpecial > 0) {
         raw.copyTo(out, 0, 0, firstSpecial)
@@ -340,8 +359,8 @@ func decode(str: String, isQuery!: Bool = false): String {
             }
             let b1 = raw[idx + 1]
             let b2 = raw[idx + 2]
-            let h1 = URL_HEX_DECODE_TABLE[Int64(b1)]
-            let h2 = URL_HEX_DECODE_TABLE[Int64(b2)]
+            let h1 = hex[Int64(b1)]
+            let h2 = hex[Int64(b2)]
             if (((h1 | h2) & 0xF0u8) != 0) {
                 checkInvalidPercentUtf8(raw, idx)
                 throw UrlSyntaxException(str, "Invalid URL escape.")

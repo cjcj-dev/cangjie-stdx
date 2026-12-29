@@ -14,6 +14,8 @@
 
 int64_t CJ_JSON_ReplaceEscapeChar(const uint8_t* input, int64_t inputlen, uint8_t* buffer, bool htmlSafe);
 
+int64_t CJ_JSON_WriteBufferAppendFloat(uint8_t* buffer, int64_t capacity, double num);
+
 int64_t CJ_JSON_WriteBufferAppendInt(uint8_t* buffer, const int64_t num);
 
 int64_t CJ_JSON_StringEscapeCharNumGet(const uint8_t* input, int64_t strlen, bool htmlSafe);

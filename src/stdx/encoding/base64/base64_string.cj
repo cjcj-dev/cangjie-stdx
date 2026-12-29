@@ -48,9 +48,10 @@ func fromBase64(data: Array<UInt8>): Option<Array<UInt8>> {
         return Option<Array<UInt8>>.None
     }
 
+    let decodeTable = BASE64_DECODE_TABLE
     let lastBlock = n - 4
-    let t0 = BASE64_DECODE_TABLE[Int64(data[lastBlock])]
-    let t1 = BASE64_DECODE_TABLE[Int64(data[lastBlock + 1])]
+    let t0 = decodeTable[Int64(data[lastBlock])]
+    let t1 = decodeTable[Int64(data[lastBlock + 1])]
     if (((t0 | t1) & 0xC0u8) != 0) {
         return Option<Array<UInt8>>.None
     }
@@ -68,7 +69,7 @@ func fromBase64(data: Array<UInt8>): Option<Array<UInt8>> {
             }
             padding = 2
         } else {
-            t2 = BASE64_DECODE_TABLE[Int64(c2)]
+            t2 = decodeTable[Int64(c2)]
             // Valid non-'=' Base64 sextet (< 64) AND lower 2 bits must be 0.
             if ((t2 & 0xC3u8) != 0) {
                 return Option<Array<UInt8>>.None
@@ -76,8 +77,8 @@ func fromBase64(data: Array<UInt8>): Option<Array<UInt8>> {
             padding = 1
         }
     } else {
-        t2 = BASE64_DECODE_TABLE[Int64(c2)]
-        t3 = BASE64_DECODE_TABLE[Int64(c3)]
+        t2 = decodeTable[Int64(c2)]
+        t3 = decodeTable[Int64(c3)]
         if (((t2 | t3) & 0xC0u8) != 0) {
             return Option<Array<UInt8>>.None
         }
@@ -87,10 +88,10 @@ func fromBase64(data: Array<UInt8>): Option<Array<UInt8>> {
     var i: Int64 = 0
     var outIdx: Int64 = 0
     while (i < lastBlock) {
-        let d0 = BASE64_DECODE_TABLE[Int64(data[i])]
-        let d1 = BASE64_DECODE_TABLE[Int64(data[i + 1])]
-        let d2 = BASE64_DECODE_TABLE[Int64(data[i + 2])]
-        let d3 = BASE64_DECODE_TABLE[Int64(data[i + 3])]
+        let d0 = decodeTable[Int64(data[i])]
+        let d1 = decodeTable[Int64(data[i + 1])]
+        let d2 = decodeTable[Int64(data[i + 2])]
+        let d3 = decodeTable[Int64(data[i + 3])]
         if (((d0 | d1 | d2 | d3) & 0xC0u8) != 0) {
             return Option<Array<UInt8>>.None
         }
@@ -126,6 +127,7 @@ func toBase64(data: Array<UInt8>): String {
     if (n <= 0) {
         return ""
     }
+    let alphabet = BASE64_ENCODE_CHARS
     let numberTriplets = n / 3
     let rem = n - numberTriplets * 3
     let groups = if (rem == 0) {
@@ -142,26 +144,26 @@ func toBase64(data: Array<UInt8>): String {
         let s1 = Int64(data[index])
         let s2 = Int64(data[index + 1])
         let s3 = Int64(data[index + 2])
-        toBase64Text[order] = BASE64_ENCODE_CHARS[s1 >> 2]
-        toBase64Text[order + 1] = BASE64_ENCODE_CHARS[((s1 & 0x03) << 4) | (s2 >> 4)]
-        toBase64Text[order + 2] = BASE64_ENCODE_CHARS[((s2 & 0x0F) << 2) | (s3 >> 6)]
-        toBase64Text[order + 3] = BASE64_ENCODE_CHARS[s3 & 0x3F]
+        toBase64Text[order] = alphabet[s1 >> 2]
+        toBase64Text[order + 1] = alphabet[((s1 & 0x03) << 4) | (s2 >> 4)]
+        toBase64Text[order + 2] = alphabet[((s2 & 0x0F) << 2) | (s3 >> 6)]
+        toBase64Text[order + 3] = alphabet[s3 & 0x3F]
         index += 3
         order += 4
     }
 
     if (rem == 1) {
         let last = Int64(data[index])
-        toBase64Text[order] = BASE64_ENCODE_CHARS[last >> 2]
-        toBase64Text[order + 1] = BASE64_ENCODE_CHARS[(last & 0x03) << 4]
+        toBase64Text[order] = alphabet[last >> 2]
+        toBase64Text[order + 1] = alphabet[(last & 0x03) << 4]
         toBase64Text[order + 2] = b'='
         toBase64Text[order + 3] = b'='
     } else if (rem == 2) {
         let s1 = Int64(data[index])
         let s2 = Int64(data[index + 1])
-        toBase64Text[order] = BASE64_ENCODE_CHARS[s1 >> 2]
-        toBase64Text[order + 1] = BASE64_ENCODE_CHARS[((s1 & 0x03) << 4) | (s2 >> 4)]
-        toBase64Text[order + 2] = BASE64_ENCODE_CHARS[(s2 & 0x0F) << 2]
+        toBase64Text[order] = alphabet[s1 >> 2]
+        toBase64Text[order + 1] = alphabet[((s1 & 0x03) << 4) | (s2 >> 4)]
+        toBase64Text[order + 2] = alphabet[(s2 & 0x0F) << 2]
         toBase64Text[order + 3] = b'='
     }
     return unsafe { String.withRawData(toBase64Text) }

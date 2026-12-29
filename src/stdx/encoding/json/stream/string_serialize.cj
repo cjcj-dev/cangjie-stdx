@@ -51,6 +51,27 @@ func newEscapeTable(): Array<Byte> {
 
 let escapeTable = newEscapeTable()
 
+// Zero marks a clean byte. Other entries hold the short escape code
+// or 'u' for a six-byte Unicode escape.
+func buildEscapeCodes(htmlSafe: Bool): Array<Byte> {
+    let table = Array<Byte>(256, repeat: 0)
+    for (i in 0..32) {
+        table[i] = if (escapeTable[i] == 0) { b'u' } else { escapeTable[i] }
+    }
+    table[127] = b'u'
+    table[Int64(b'"')] = b'"'
+    table[Int64(b'\\')] = b'\\'
+    if (htmlSafe) {
+        for (b in "<>&='") {
+            table[Int64(b)] = b'u'
+        }
+    }
+    return table
+}
+
+let HTML_ESCAPES = buildEscapeCodes(true)
+let JSON_ESCAPES = buildEscapeCodes(false)
+
 @OverflowWrapping
 func writeEscapeAscii(w: JsonWriter, byte: Int64) {
     if (escapeTable[byte] != 0) {
@@ -81,59 +102,53 @@ extend String <: JsonSerializable {
         w.buffer[w.curPos] = b'\"'
         w.curPos++
 
-        var beforePos = 0
-        let backslash = Int64(b'\\')
-        var escapeMask = 0u64
-        escapeMask |= 1u64 << Int64(b'\"')
-        escapeMask |= (1u64 << 32) - 1u64
-
-        if (w.writeConfig.htmlSafe) {
-            var htmlEscapeMask = 0u64
-            htmlEscapeMask |= (1u64 << Int64(b'<'))
-            htmlEscapeMask |= (1u64 << Int64(b'>'))
-            htmlEscapeMask |= (1u64 << Int64(b'&'))
-            htmlEscapeMask |= (1u64 << Int64(b'='))
-            htmlEscapeMask |= (1u64 << Int64(b'\''))
-            escapeMask |= htmlEscapeMask
-        }
-        for (index in 0..size) {
-            let byte = Int64(this[index])
-            if (byte > 127) {
-                continue
+        let escapes = if (w.writeConfig.htmlSafe) { HTML_ESCAPES } else { JSON_ESCAPES }
+        let raw = unsafe { this.rawData() }
+        let buffer = w.buffer
+        var pos = w.curPos
+        var start = 0
+        while (start < raw.size) {
+            var end = start
+            while (end < raw.size && escapes[Int64(raw[end])] == 0) {
+                end++
             }
-            if (byte == 127 || byte == backslash || (byte < 64 && ((1u64 << byte) & escapeMask) != 0)) {
-                insideflush(w, index, beforePos)
-                writeEscapeAscii(w, byte)
-                beforePos = index + 1
+            let len = end - start
+            if (len >= JsonWriter.FLUSH_THRESHOLD) {
+                w.curPos = pos
+                w.flushOutBuf()
+                w.out.write(raw[start..end])
+                pos = 0
+            } else if (len > 0) {
+                if (len > buffer.size - pos) {
+                    w.curPos = pos
+                    w.flushOutBuf()
+                    pos = 0
+                }
+                raw.copyTo(buffer, start, pos, len)
+                pos += len
             }
+            if (end == raw.size) {
+                break
+            }
+            let escape = escapes[Int64(raw[end])]
+            if (escape == b'u' || pos + 2 > buffer.size) {
+                w.curPos = pos
+                writeEscapeAscii(w, Int64(raw[end]))
+                pos = w.curPos
+            } else {
+                buffer[pos] = b'\\'
+                buffer[pos + 1] = escape
+                pos += 2
+            }
+            start = end + 1
         }
-
-        insideflush(w, this.size, beforePos)
-        w.buffer[w.curPos] = b'\"'
-        w.curPos++
-    }
-
-    @OverflowWrapping
-    private func insideflush(w: JsonWriter, curPos: Int64, beforePos: Int64) {
-        if (curPos <= beforePos) {
-            return
-        }
-        if (curPos - beforePos >= JsonWriter.FLUSH_THRESHOLD) {
-            // write directly to the stream if the string is too long
+        w.curPos = pos
+        // A trailing escape can fill the buffer without a final clean run.
+        if (w.curPos >= JsonWriter.FLUSH_THRESHOLD) {
             w.flushOutBuf()
-            unsafe { w.out.write(this.rawData()[beforePos..curPos]) }
-        } else {
-            if (w.curPos + curPos - beforePos > JsonWriter.DEFAULT_CAPACITY) {
-                // flush if the buffer has not enough capacity
-                w.flushOutBuf()
-            }
-            unsafe { this.rawData().copyTo(w.buffer, beforePos, w.curPos, curPos - beforePos) }
-            w.curPos = w.curPos + curPos - beforePos
-            // flush if the buffer is nearly full
-            if (w.curPos >= JsonWriter.FLUSH_THRESHOLD) {
-                w.flushOutBuf()
-            }
         }
+        w.buffer[w.curPos] = b'"'
+        w.curPos++
     }
 }
 

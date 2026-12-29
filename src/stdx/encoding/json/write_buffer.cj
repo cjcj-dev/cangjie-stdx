@@ -8,9 +8,6 @@
 
 package stdx.encoding.json
 
-@FastNative
-foreign func memcpy(dest: CPointer<UInt8>, src: CPointer<UInt8>, count: UIntNative): CPointer<UInt8>
-
 let BOOL_TRUE_STRING = "true".toArray()
 let BOOL_FALSE_STRING = "false".toArray()
 let NULL_STRING = "null".toArray()
@@ -19,19 +16,53 @@ const MIN_CAPACITY = 16
 const BLANK: Byte = ' '
 const MAX_JSON_WRITE_DEPTH = 100
 
+// Extra bytes beyond the input byte. Keep these in sync with CJ_JSON_ReplaceEscapeChar.
+func escapeLengths(htmlSafe: Bool): Array<Byte> {
+    let lengths = Array<Byte>(256, repeat: 0)
+    for (i in 0..32) {
+        lengths[i] = 5
+    }
+    lengths[127] = 5
+    if (htmlSafe) {
+        lengths[Int64(b'&')] = 5
+    }
+    for (b in [b'\b', b'\t', b'\n', b'\f', b'\r', b'"', b'\\']) {
+        lengths[Int64(b)] = 1
+    }
+    return lengths
+}
+
+let JSON_SAFE_LENGTHS = escapeLengths(true)
+let JSON_LENGTHS = escapeLengths(false)
+
 func countJsonEscapeBytes(raw: Array<Byte>, htmlSafe: Bool): Int64 {
-    var extra: Int64 = 0
-    for (i in 0..raw.size) {
-        let b = raw[i]
-        if (b >= 32u8 && b != b'\"' && b != b'\\' && b != 127u8 && (!htmlSafe || b != b'&')) {
-            continue
-        }
-        match (b) {
-            case b'\b' | b'\t' | b'\n' | b'\f' | b'\r' | b'\"' | b'\\' => extra += 1
-            case _ => extra += 5
-        }
+    let lengths = if (htmlSafe) { JSON_SAFE_LENGTHS } else { JSON_LENGTHS }
+    var extra = 0
+    for (b in raw) {
+        extra += Int64(lengths[Int64(b)])
     }
     return extra
+}
+
+// The surrounding quotes and all escapes fit in a single allocation.
+func quotedJsonString(value: String, htmlSafe: Bool): String {
+    let raw = unsafe { value.rawData() }
+    let extra = countJsonEscapeBytes(raw, htmlSafe)
+    let bytes = Array<Byte>(raw.size + extra + 2, repeat: 0)
+    bytes[0] = b'"'
+    if (extra == 0) {
+        raw.copyTo(bytes, 0, 1, raw.size)
+    } else {
+        unsafe {
+            let input = acquireArrayRawData(raw)
+            let output = acquireArrayRawData(bytes)
+            CJ_JSON_ReplaceEscapeChar(input.pointer, raw.size, output.pointer + 1, htmlSafe)
+            releaseArrayRawData(input)
+            releaseArrayRawData(output)
+        }
+    }
+    bytes[bytes.size - 1] = b'"'
+    return unsafe { String.withRawData(bytes) }
 }
 
 @When[local_mode_api == "on"]
@@ -90,7 +121,7 @@ class WriteBuffer {
     func checkAndExpend(addition: Int64): Unit {
         let minCapacity = _size + addition
         let oldCapacity: Int64 = _buffer.size
-        if (minCapacity < oldCapacity) {
+        if (minCapacity <= oldCapacity) {
             return
         }
 
@@ -106,15 +137,8 @@ class WriteBuffer {
     func append(arr: Array<Byte>): WriteBuffer {
         checkAndExpend(arr.size)
 
-        if (arr.size < 32) {
-            for (index in 0..arr.size) {
-                _buffer[_size] = arr[index]
-                _size++
-            }
-        } else {
-            arr.copyTo(_buffer, 0, _size, arr.size)
-            _size += arr.size
-        }
+        arr.copyTo(_buffer, 0, _size, arr.size)
+        _size += arr.size
         return this
     }
 
@@ -131,6 +155,9 @@ class WriteBuffer {
     }
 
     func append(n: Int64): WriteBuffer {
+        if (n >= 0 && n < 10) {
+            return append(b'0' + Byte(n))
+        }
         checkAndExpend(22)
         unsafe {
             let buff = acquireArrayRawData<Byte>(_buffer)
@@ -145,34 +172,26 @@ class WriteBuffer {
         if (isJsonFloatInfinite(fl)) {
             throw JsonException("Failed to serialize JSON float.")
         }
-        unsafe {
-            let p: CPointer<UInt8> = CJ_CORE_Float64ToCPointer(fl)
-            if (p.isNull()) {
-                return this
-            }
-            try {
-                let cpSize = Int64(strlen(p))
-                checkAndExpend(cpSize)
-                if (cpSize <= 0 || cpSize > _buffer.size - _size) {
-                    throw JsonException("Failed to serialize JSON float.")
-                }
+        // Most fixed-point values fit in the remaining capacity. A large
+        // exponent can require over 300 bytes, so retry after growing.
+        checkAndExpend(24)
+        while (true) {
+            let space = _buffer.size - _size
+            let len = unsafe {
                 let dest = acquireArrayRawData(_buffer)
-                try {
-                    if (dest.pointer.isNull()) {
-                        throw JsonException("Failed to serialize JSON float.")
-                    }
-                    memcpy(dest.pointer + _size, p, UIntNative(cpSize))
-                } finally {
-                    releaseArrayRawData(dest)
-                }
-                _size += cpSize
-            } finally {
-                LibC.free(p)
+                let written = CJ_JSON_WriteBufferAppendFloat(dest.pointer + _size, space, fl)
+                releaseArrayRawData(dest)
+                written
             }
+            if (len <= 0) {
+                throw JsonException("Failed to serialize JSON float.")
+            }
+            if (len < space) {
+                _size += len
+                break
+            }
+            checkAndExpend(len + 1)
         }
-
-        // the result of CJ_CORE_Float64ToCPointer have at least 6 decimal points
-        // there is no out-of-bounds risk
         while (_buffer[_size - 1] == b'0') {
             _size--
         }
@@ -249,7 +268,7 @@ class WriteBuffer {
     public exclave func checkAndExpend(this @local!, addition: Int64): Unit {
         let minCapacity = _size + addition
         let oldCapacity: Int64 = _buffer.size
-        if (minCapacity < oldCapacity) {
+        if (minCapacity <= oldCapacity) {
             return
         }
 
@@ -323,32 +342,26 @@ class WriteBuffer {
         if (isJsonFloatInfinite(fl)) {
             throw JsonException("Failed to serialize JSON float.")
         }
-        unsafe {
-            let p: CPointer<UInt8> = CJ_CORE_Float64ToCPointer(fl)
-            if (p.isNull()) {
-                return this
-            }
-            try {
-                let cpSize = Int64(strlen(p))
-                checkAndExpend(cpSize)
-                if (cpSize <= 0 || cpSize > _buffer.size - _size) {
-                    throw JsonException("Failed to serialize JSON float.")
-                }
+        // Most fixed-point values fit in the remaining capacity. A large
+        // exponent can require over 300 bytes, so retry after growing.
+        checkAndExpend(24)
+        while (true) {
+            let space = _buffer.size - _size
+            let len = unsafe {
                 let dest = acquireArrayRawData(_buffer)
-                try {
-                    if (dest.pointer.isNull()) {
-                        throw JsonException("Failed to serialize JSON float.")
-                    }
-                    memcpy(dest.pointer + _size, p, UIntNative(cpSize))
-                } finally {
-                    releaseArrayRawData(dest)
-                }
-                _size += cpSize
-            } finally {
-                LibC.free(p)
+                let written = CJ_JSON_WriteBufferAppendFloat(dest.pointer + _size, space, fl)
+                releaseArrayRawData(dest)
+                written
             }
+            if (len <= 0) {
+                throw JsonException("Failed to serialize JSON float.")
+            }
+            if (len < space) {
+                _size += len
+                break
+            }
+            checkAndExpend(len + 1)
         }
-
         while (_buffer[_size - 1] == b'0') {
             _size--
         }

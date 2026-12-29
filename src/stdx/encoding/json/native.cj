@@ -22,10 +22,7 @@ foreign func CJ_JSON_ReplaceEscapeChar(input: CPointer<UInt8>, inputlen: Int64, 
 foreign func CJ_JSON_WriteBufferAppendInt(buffer: CPointer<UInt8>, num: Int64): Int64
 
 @FastNative
-foreign func CJ_CORE_Float64ToCPointer(num: Float64): CPointer<UInt8>
-
-@FastNative
-foreign func strlen(str: CPointer<UInt8>): UIntNative
+foreign func CJ_JSON_WriteBufferAppendFloat(buffer: CPointer<Byte>, capacity: Int64, num: Float64): Int64
 
 @FastNative
 foreign func CJ_JSON_StringEscapeCharNumGet(input: CPointer<UInt8>, inputlen: Int64, htmlSafe: Bool): Int64
@@ -116,8 +113,7 @@ class JsonParser {
         this.size = data.size
         this.offset = 0
         this.depth = 0
-        let estimatedCacheSize = if (str.size / 4 > 64) { str.size / 4 } else { 64 }
-        this.strCache = ArrayList<Byte>(estimatedCacheSize)
+        this.strCache = ArrayList<Byte>()
     }
 
     func reset(): Unit {
@@ -384,78 +380,55 @@ func parseJsonFalse(parser: JsonParser): JsonBool {
 }
 
 func tryParseJsonIntFast(parser: JsonParser): (Bool, Int64) {
-    let start = parser.offset
-    var isNegative = false
-    if (parser.data[parser.offset] == b'-') {
-        isNegative = true
-        parser.offset++
-        if (parser.offset >= parser.size) {
-            parser.offset = start
-            return (false, 0)
-        }
+    // Advance the parser only after proving that this is a decimal Int64.
+    let bytes = parser.data
+    var pos = parser.offset
+    let negative = bytes[pos] == b'-'
+    if (negative) {
+        pos++
     }
-
-    let firstDigit = parser.data[parser.offset]
-    if (firstDigit < b'0' || firstDigit > b'9') {
-        parser.offset = start
+    if (pos == bytes.size || bytes[pos] < b'0' || bytes[pos] > b'9') {
         return (false, 0)
     }
-
-    if (firstDigit == b'0' && parser.offset + 1 < parser.size) {
-        let nextByte = parser.data[parser.offset + 1]
-        if (nextByte >= b'0' && nextByte <= b'9') {
+    if (bytes[pos] == b'0' && pos + 1 < bytes.size) {
+        let next = bytes[pos + 1]
+        if (next >= b'0' && next <= b'9') {
+            parser.offset = pos
             throw JsonException("Failed to parse JSON data.")
         }
-        if (nextByte == b'b' || nextByte == b'B' || nextByte == b'o' || nextByte == b'O' || nextByte == b'x' ||
-            nextByte == b'X' || nextByte == b'd' || nextByte == b'D') {
-            parser.offset = start
-            return (false, 0)
+        match (next) {
+            case b'b' | b'B' | b'o' | b'O' | b'x' | b'X' | b'd' | b'D' => return (false, 0)
+            case _ => ()
         }
     }
 
-    var result: UInt64 = 0
-    while (parser.offset < parser.size) {
-        let nextByte = parser.data[parser.offset]
-        if (nextByte < b'0' || nextByte > b'9') {
+    var result = UInt64(bytes[pos] - b'0')
+    pos++
+    while (pos < bytes.size) {
+        let b = bytes[pos]
+        if (b < b'0' || b > b'9') {
+            if (b == b'.' || b == b'e' || b == b'E') {
+                return (false, 0)
+            }
             break
         }
-        let digit = UInt64(nextByte - b'0')
-        if (result > DECIMAL_OVERFLOW_LIMIT_UI64) {
-            parser.offset = start
+        // At most one final digit can exceed the signed limit. The
+        // unsigned accumulator can hold that digit without overflow.
+        if (result > MAXABSVAL_I64 / 10) {
             return (false, 0)
         }
-        result = result * 10
-        if (MAXVAL_UI64 - result < digit) {
-            parser.offset = start
-            return (false, 0)
-        }
-        result += digit
-        parser.offset++
-    }
-
-    if (parser.offset < parser.size) {
-        let tail = parser.data[parser.offset]
-        if (tail == b'.' || tail == b'e' || tail == b'E') {
-            parser.offset = start
-            return (false, 0)
-        }
-    }
-
-    if (isNegative) {
-        if (result > MAXABSVAL_I64) {
-            parser.offset = start
-            return (false, 0)
-        }
-        if (result == MAXABSVAL_I64) {
-            return (true, MINVAL_I64)
-        }
-        return (true, -Int64(result))
+        result = result * 10 + UInt64(b - b'0')
+        pos++
     }
     if (result > MAXVAL_I64) {
-        parser.offset = start
+        if (negative && result == MAXABSVAL_I64) {
+            parser.offset = pos
+            return (true, MINVAL_I64)
+        }
         return (false, 0)
     }
-    return (true, Int64(result))
+    parser.offset = pos
+    return (true, if (negative) { -Int64(result) } else { Int64(result) })
 }
 
 func parseJsonNumberSlow(parser: JsonParser): JsonValue {
@@ -621,25 +594,22 @@ func parseJsonRawString(parser: JsonParser): String {
     if (requireCurrentByte(parser) != b'\"') {
         throw JsonException("Failed to parse JSON string.")
     }
-    parser.offset++
-    let start = parser.offset
-
-    while (parser.offset < parser.size) {
-        let next = parser.data[parser.offset]
-        if (next == b'\"') {
-            parser.offset++
-            return unsafe { String.fromUtf8Unchecked(parser.data[start..(parser.offset - 1)]) }
+    let bytes = parser.data
+    let start = parser.offset + 1
+    var pos = start
+    while (pos < bytes.size) {
+        let b = bytes[pos]
+        if (b == b'"') {
+            parser.offset = pos + 1
+            // Both boundaries are ASCII quotes in the immutable input string.
+            return unsafe { String.withRawData(bytes[start..pos]) }
         }
-        if (next == b'\\') {
+        if (b == b'\\' || b < 0x20) {
             break
         }
-        // JSON strings must escape all control characters (U+0000..U+001F).
-        // Accepting them here creates values that strict JSON parsers reject.
-        if (next < 0x20) {
-            throw UnescapedControlCharacter()
-        }
-        parser.offset++
+        pos++
     }
+    parser.offset = pos
 
     if (parser.offset >= parser.size) {
         throw JsonException("Failed to parse JSON data.")

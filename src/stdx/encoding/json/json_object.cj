@@ -45,8 +45,18 @@ exclave func bufferToString(buff: WriteBuffer @local!): String @local! {
     unsafe { String.withRawData(buff.getAndClear()) }
 }
 
+// Start from the top-level size instead of walking the entire tree twice.
+// The writer grows as needed and checks the depth on each descent.
+private func initialWriteCapacity(value: JsonValue): Int64 {
+    match (value) {
+        case obj: JsonObject => 32 + obj.size() * 48
+        case arr: JsonArray => 32 + arr.size() * 16
+        case _ => value.estimateCapacity()
+    }
+}
+
 func jsonValueToCompactString(value: JsonValue, htmlSafe!: Bool = true): String {
-    let buff = WriteBuffer(asumecapacity(value))
+    let buff = WriteBuffer(initialWriteCapacity(value))
     jsonWriteWithoutFormat(value, buff, htmlSafe: htmlSafe)
     return bufferToString(buff)
 }
@@ -84,7 +94,7 @@ func jsonArrayToFormattedString(
     htmlSafe!: Bool = true
 ): String {
     validateJsonStringFormat(depth, indent)
-    let buff = WriteBuffer(asumecapacity(value, depth))
+    let buff = WriteBuffer(initialWriteCapacity(value))
     jsonWriteArray(value, buff, depth, bracketInNewLine, indent, htmlSafe: htmlSafe)
     return bufferToString(buff)
 }
@@ -125,7 +135,7 @@ func jsonObjectToFormattedString(
     htmlSafe!: Bool = true
 ): String {
     validateJsonStringFormat(depth, indent)
-    let buff = WriteBuffer(asumecapacity(value, depth))
+    let buff = WriteBuffer(initialWriteCapacity(value))
     jsonWriteObject(value, buff, depth, bracketInNewLine, indent, htmlSafe: htmlSafe)
     return bufferToString(buff)
 }
@@ -749,9 +759,7 @@ public class JsonString <: JsonValue { // cjlint-ignore !G.ENU.01
      * @since 0.17.4
      */
     public func toString(): String {
-        let buff = WriteBuffer(value.size + 2)
-        jsonWriteWithoutFormat(this, buff)
-        return bufferToString(buff)
+        return quotedJsonString(value, true)
     }
 
     @When[local_mode_api == "on"]
@@ -769,9 +777,7 @@ public class JsonString <: JsonValue { // cjlint-ignore !G.ENU.01
      * @since 0.21.1
      */
     public func toJsonString(): String {
-        let buff = WriteBuffer(value.size + 2)
-        jsonWriteWithoutFormat(this, buff)
-        return bufferToString(buff)
+        return quotedJsonString(value, true)
     }
 
     @When[local_mode_api == "on"]
@@ -787,9 +793,7 @@ public class JsonString <: JsonValue { // cjlint-ignore !G.ENU.01
      * @return json-converted String is value string data.
      */
     public func toStringWithoutEscaping(): String {
-        let buff = WriteBuffer(value.size + 2)
-        jsonWriteWithoutFormat(this, buff, htmlSafe: false)
-        return bufferToString(buff)
+        return quotedJsonString(value, false)
     }
 
     @When[local_mode_api == "on"]
@@ -805,9 +809,7 @@ public class JsonString <: JsonValue { // cjlint-ignore !G.ENU.01
      * @return json-converted prettified String is value string data.
      */
     public func toJsonStringWithoutEscaping(): String {
-        let buff = WriteBuffer(value.size + 2)
-        jsonWriteWithoutFormat(this, buff, htmlSafe: false)
-        return bufferToString(buff)
+        return quotedJsonString(value, false)
     }
 
     @When[local_mode_api == "on"]

@@ -121,7 +121,7 @@ public class URL <: ToString {
                         _query = "?"
                         return ""
                     }
-                    _query = checkAndDecode(QUERY, _rawQuery)
+                    _query = checkAndDecode(VALID_QUERY, _rawQuery)
                     return _query
                 case !_query.isEmpty() => if (_query == "?") {
                     return ""
@@ -215,6 +215,23 @@ public class URL <: ToString {
      */
     private func parseURL(rawUrl: String): URL {
         _rawUrl = rawUrl
+        // An origin-form request with only a clean path needs one scan.
+        // Delimiters, escapes, backslashes and authority references take
+        // the full parser below, preserving validation and error ordering.
+        if (rawUrl.size > 1 && rawUrl[0] == b'/' && rawUrl[1] != b'/') {
+            let valid = VALID_PATH
+            let bytes = unsafe { rawUrl.rawData() }
+            var pos = 1
+            while (pos < bytes.size && bytes[pos] != b'%' && valid[Int64(bytes[pos])]) {
+                pos++
+            }
+            if (pos == bytes.size) {
+                _rawPath = rawUrl
+                _path = rawUrl
+                return this
+            }
+        }
+
         // Reject backslashes in URL to prevent path traversal attacks.
         // Many HTTP servers and browsers treat \ as equivalent to /.
         // A URL like http://example.com/allowed\..\secret would be parsed
@@ -491,10 +508,10 @@ public class URL <: ToString {
         }
         let decoded = StringBuilder(end - start + 1)
         if (mid == -1) {
-            decoded.append(checkAndDecode(IPV6, _rawUrl[start + 1..end]))
+            decoded.append(checkAndDecode(VALID_IPV6, _rawUrl[start + 1..end]))
         } else {
-            decoded.append(checkAndDecode(IPV6, _rawUrl[start + 1..mid]))
-            decoded.append(checkAndDecode(ZONE, _rawUrl[mid..end]))
+            decoded.append(checkAndDecode(VALID_IPV6, _rawUrl[start + 1..mid]))
+            decoded.append(checkAndDecode(VALID_ZONE, _rawUrl[mid..end]))
         }
         _host.hostname = decoded.toString().ensureAsciiLower()
         checkIPv6(_host.hostname)
@@ -502,7 +519,7 @@ public class URL <: ToString {
 
     private func parseRegHost(start: Int64, end: Int64): Unit {
         let hostEnd = _portEnd ?? end
-        _host.hostname = checkAndDecode(REG_NAME, _rawUrl[start..hostEnd]).ensureAsciiLower()
+        _host.hostname = checkAndDecode(VALID_REG_NAME, _rawUrl[start..hostEnd]).ensureAsciiLower()
         if (_host.hostname.contains(":")) {
             throw UrlSyntaxException(_host.hostname, "IPv6 address requires square brackets.")
         }
@@ -542,7 +559,7 @@ public class URL <: ToString {
         } else {
             _rawPath = rawPath
         }
-        _path = checkAndDecode(PATH, _rawPath)
+        _path = checkAndDecode(VALID_PATH, _rawPath)
     }
 
     /**
@@ -552,23 +569,16 @@ public class URL <: ToString {
      * @return The normalized path
      */
     private static func normalizePath(path: String): String {
-        let resultPath = StringBuilder()
-        let variablePaths = ArrayList<String>()
-        var theEndNeedSlashForced = false
-        if (!path.isEmpty()) {
-            let paths = path.lazySplit("/")
-            theEndNeedSlashForced = isEndSlashNeeded(paths, variablePaths)
-            // If the path starts with a slash (/), the result still starts with a slash (/).
-            if (path[0] == b'/') {
-                resultPath.append("/")
+        // Common absolute paths have neither empty nor dot segments.
+        let raw = unsafe { path.rawData() }
+        var i = 1
+        while (i < raw.size) {
+            if ((raw[i] == b'/' || raw[i] == b'.') && raw[i - 1] == b'/') {
+                return mergePaths("", path)
             }
+            i++
         }
-        resultPath.append(String.join(variablePaths.toArray(), delimiter: "/"))
-        // If path ends with /, the result still ends with /.
-        if ((variablePaths.size != 0 && (path[path.size - 1] == b'/' || theEndNeedSlashForced))) {
-            resultPath.append("/")
-        }
-        return resultPath.toString()
+        return path
     }
 
     private func parsePort(start: Int64, end: Int64): Unit {
@@ -604,7 +614,7 @@ public class URL <: ToString {
      */
     private func parseFragment(raw: String): Unit {
         if (raw.size != 0) {
-            _fragment = checkAndDecode(FRAGMENT, raw)
+            _fragment = checkAndDecode(VALID_FRAGMENT, raw)
             _rawFragment = raw
         } else {
             _fragment = "#"
@@ -617,12 +627,12 @@ public class URL <: ToString {
      */
     private func parseUserInfo(nameStart: Int64, nameEnd: Int64, passwordStart: Int64, passwordEnd: Int64): Unit {
         try {
-            let name = checkAndDecode(USERINFO, _rawUrl[nameStart..nameEnd])
+            let name = checkAndDecode(VALID_USERINFO, _rawUrl[nameStart..nameEnd])
             if (name.contains("@")) {
                 throw UrlSyntaxException("Userinfo contains an encoded '@' character.")
             }
             if (passwordStart != -1) {
-                let password = checkAndDecode(USERINFO, _rawUrl[passwordStart..passwordEnd]) // cjlint-ignore !G.OTH.02
+                let password = checkAndDecode(VALID_USERINFO, _rawUrl[passwordStart..passwordEnd]) // cjlint-ignore !G.OTH.02
                 if (password.contains("@")) {
                     throw UrlSyntaxException("Userinfo contains an encoded '@' character.")
                 }
@@ -637,50 +647,50 @@ public class URL <: ToString {
         }
     }
 
-    private func checkAndDecode(maskTuple: (Int64, Int64), raw: String): String {
-        var decodedArr: ?ArrayList<Byte> = None
+    private func checkAndDecode(valid: Array<Bool>, raw: String): String {
+        let bytes = unsafe { raw.rawData() }
         var i = 0
-        while (i < raw.size) {
-            let b = raw[i]
-            match {
-                case b.isAscii() && !isByteInSet(b, maskTuple) => throw UrlSyntaxException(raw, "Invalid URL part.")
-                case b == b'%' =>
-                    if (i + 2 >= raw.size) {
-                        throw UrlSyntaxException(raw, "Invalid URL escape.")
-                    }
-                    let h1 = URL_HEX_DECODE_TABLE[Int64(raw[i + 1])]
-                    let h2 = URL_HEX_DECODE_TABLE[Int64(raw[i + 2])]
-                    if (((h1 | h2) & 0xF0u8) != 0) {
-                        throw UrlSyntaxException(raw, "Invalid URL escape.")
-                    }
-                    let decodedByte = (h1 << 4) | h2
-                    // Reject null bytes (%00) to prevent null byte injection attacks
-                    // In C-style strings, null bytes can truncate strings, causing
-                    // parsed values to differ from actual network requests.
-                    if (decodedByte == 0) {
-                        throw UrlSyntaxException(raw, "Null byte is not allowed in URL.")
-                    }
-                    let decoded = match (decodedArr) {
-                        case Some(v) => v
-                        case None =>
-                            let arr = ArrayList<Byte>(raw.size)
-                            arr.add(all: raw[..i])
-                            decodedArr = arr
-                            arr
-                    }
-                    decoded.add(decodedByte)
-                    i += 3
-                case _ =>
-                    if (let Some(v) <- decodedArr) {
-                        v.add(raw[i])
-                    }
-                    i++
+        while (i < bytes.size && bytes[i] != b'%') {
+            if (!valid[Int64(bytes[i])]) {
+                throw UrlSyntaxException(raw, "Invalid URL part.")
             }
+            i++
         }
-        return match (decodedArr) {
-            case None => raw
-            case Some(v) => unsafe { String.fromUtf8(v.getRawArray()[..v.size]) }
+        if (i == bytes.size) {
+            return raw
         }
+
+        let hex = URL_HEX_DECODE_TABLE
+        let out = Array<Byte>(bytes.size, repeat: 0)
+        bytes.copyTo(out, 0, 0, i)
+        var pos = i
+        while (i < bytes.size) {
+            let b = bytes[i]
+            if (!valid[Int64(b)]) {
+                throw UrlSyntaxException(raw, "Invalid URL part.")
+            }
+            if (b == b'%') {
+                if (i + 2 >= bytes.size) {
+                    throw UrlSyntaxException(raw, "Invalid URL escape.")
+                }
+                let hi = hex[Int64(bytes[i + 1])]
+                let lo = hex[Int64(bytes[i + 2])]
+                if ((hi | lo) >= 16u8) {
+                    throw UrlSyntaxException(raw, "Invalid URL escape.")
+                }
+                let decoded = (hi << 4) | lo
+                if (decoded == 0) {
+                    throw UrlSyntaxException(raw, "Null byte is not allowed in URL.")
+                }
+                out[pos] = decoded
+                i += 3
+            } else {
+                out[pos] = b
+                i++
+            }
+            pos++
+        }
+        return String.fromUtf8(out[..pos])
     }
 
     private func checkIPv6(host: String) {
@@ -1077,6 +1087,7 @@ public class URL <: ToString {
     }
 
     private static func encodeByTuple(str: String, maskTuple: (Int64, Int64)): String {
+        let safe = if (maskTuple == ENCODE_URL_CHAR) { URL_SAFE } else { COMPONENT_SAFE }
         if (str.size <= 0) {
             return String.empty
         }
@@ -1084,7 +1095,7 @@ public class URL <: ToString {
         var firstEsc = -1
         for (i in 0..raw.size) {
             let byte = raw[i]
-            if (byte > 128 || !isByteInSet(byte, maskTuple)) {
+            if (!safe[Int64(byte)]) {
                 firstEsc = i
                 break
             }
@@ -1096,13 +1107,14 @@ public class URL <: ToString {
         if (firstEsc > 0) {
             raw.copyTo(buf, 0, 0, firstEsc)
         }
+        let hex = HEX_BYTE_ARR
         var index = firstEsc
         for (i in firstEsc..raw.size) {
             let byte = raw[i]
-            if (byte > 128 || !isByteInSet(byte, maskTuple)) {
+            if (!safe[Int64(byte)]) {
                 buf[index] = b'%'
-                buf[index + 1] = HEX_BYTE_ARR[Int64(byte >> 4)]
-                buf[index + 2] = HEX_BYTE_ARR[Int64(byte & 0xF)]
+                buf[index + 1] = hex[Int64(byte >> 4)]
+                buf[index + 2] = hex[Int64(byte & 0xF)]
                 index += 3
             } else {
                 buf[index] = byte
@@ -1149,6 +1161,8 @@ public class URL <: ToString {
             throw IllegalArgumentException("Invalid utf8 byte sequence.")
         }
 
+        let hex = URL_HEX_DECODE_TABLE
+        let reserved = RESERVED_COMPONENT
         let out = Array<Byte>(n, repeat: 0)
         if (firstPct > 0) {
             raw.copyTo(out, 0, 0, firstPct)
@@ -1167,14 +1181,14 @@ public class URL <: ToString {
                 }
                 let b1 = raw[idx + 1]
                 let b2 = raw[idx + 2]
-                let h1 = URL_HEX_DECODE_TABLE[Int64(b1)]
-                let h2 = URL_HEX_DECODE_TABLE[Int64(b2)]
+                let h1 = hex[Int64(b1)]
+                let h2 = hex[Int64(b2)]
                 if (((h1 | h2) & 0xF0u8) != 0) {
                     checkInvalidPercentUtf8(raw, idx)
                     throw UrlSyntaxException("Invalid URL format.")
                 }
                 let decodedByte = (h1 << 4) | h2
-                if (changeComponent || !isByteInSet(decodedByte, COMPONENT_CHAR)) {
+                if (changeComponent || !reserved[Int64(decodedByte)]) {
                     if (escStart < 0) {
                         escStart = outIdx
                         escNonAscii = false
@@ -1196,9 +1210,13 @@ public class URL <: ToString {
             } else if (b < 0x80u8) {
                 validateEscapeUtf8Span(out, escStart, outIdx, escNonAscii)
                 escStart = -1
-                out[outIdx] = b
-                outIdx++
+                let start = idx
                 idx++
+                while (idx < n && raw[idx] < 0x80u8 && raw[idx] != b'%') {
+                    idx++
+                }
+                raw.copyTo(out, start, outIdx, idx - start)
+                outIdx += idx - start
             } else {
                 let (_, width) = Rune.fromUtf8(raw, idx)
                 validateEscapeUtf8Span(out, escStart, outIdx, escNonAscii)

@@ -52,27 +52,45 @@ public class Form {
         while (pos < n) {
             var segEnd = pos
             var eqPos = -1
-            while (segEnd < n && raw[segEnd] != b'&') {
-                if (eqPos < 0 && raw[segEnd] == b'=') {
+            var decodeKey = false
+            var decodeValue = false
+            while (segEnd < n) {
+                let b = raw[segEnd]
+                if (b == b'&') {
+                    break
+                }
+                if (b == b'=' && eqPos < 0) {
                     eqPos = segEnd
+                } else if (b == b'%' || b == b'+' || b >= 128u8) {
+                    if (eqPos < 0) {
+                        decodeKey = true
+                    } else {
+                        decodeValue = true
+                    }
                 }
                 segEnd++
             }
             if (segEnd > pos) {
-                let key = if (eqPos < 0) {
-                    decode(queryComponent[pos..segEnd], isQuery: true)
-                } else {
-                    decode(queryComponent[pos..eqPos], isQuery: true)
+                let keyEnd = if (eqPos < 0) { segEnd } else { eqPos }
+                // ASCII separators are always UTF-8 boundaries.
+                var key = unsafe { String.withRawData(raw[pos..keyEnd]) }
+                if (decodeKey) {
+                    key = decode(key, isQuery: true)
                 }
-                let value = if (eqPos < 0) {
-                    String.empty
-                } else {
-                    decode(queryComponent[eqPos + 1..segEnd], isQuery: true)
+                var value = String.empty
+                if (eqPos >= 0) {
+                    value = unsafe { String.withRawData(raw[eqPos + 1..segEnd]) }
+                    if (decodeValue) {
+                        value = decode(value, isQuery: true)
+                    }
                 }
                 ensureCanAddItem(1)
                 match (data.get(key)) {
                     case Some(values) => values.add(value)
-                    case None => data.add(key, ArrayList([value]))
+                    case None =>
+                        let values = ArrayList<String>(1)
+                        values.add(value)
+                        data.add(key, values)
                 }
                 count++
             }
@@ -210,19 +228,48 @@ public class Form {
         if (this.data.isEmpty()) {
             return ""
         }
-        let strEnCode = StringBuilder(count * 16)
-        var first = true
-        for ((k, v) in this.data) {
-            for (vv in v) {
-                if (!first) {
-                    strEnCode.append(r'&')
-                }
-                first = false
-                encode(k, UNRESERVED, strEnCode, isQuery: true)
-                strEnCode.append(r'=')
-                encode(vv, UNRESERVED, strEnCode, isQuery: true)
+        // Each byte takes at most three bytes after percent encoding.
+        var capacity = count * 2
+        for ((key, values) in data) {
+            capacity += key.size * values.size * 3
+            for (i in 0..values.size) {
+                capacity += values[i].size * 3
             }
         }
-        return strEnCode.toString()
+        let buf = Array<Byte>(capacity, repeat: 0)
+        var pos = 0
+        for ((key, values) in data) {
+            for (i in 0..values.size) {
+                if (pos != 0) {
+                    buf[pos] = b'&'
+                    pos++
+                }
+                pos = writeFormPart(buf, pos, key)
+                buf[pos] = b'='
+                pos = writeFormPart(buf, pos + 1, values[i])
+            }
+        }
+        return unsafe { String.withRawData(buf[..pos]) }
     }
+}
+
+private func writeFormPart(buf: Array<Byte>, start: Int64, part: String): Int64 {
+    let safe = FORM_SAFE
+    let hex = HEX_BYTE_ARR
+    let raw = unsafe { part.rawData() }
+    var pos = start
+    for (b in raw) {
+        if (safe[Int64(b)]) {
+            buf[pos] = b
+        } else if (b == b' ') {
+            buf[pos] = b'+'
+        } else {
+            buf[pos] = b'%'
+            buf[pos + 1] = hex[Int64(b >> 4)]
+            buf[pos + 2] = hex[Int64(b & 15)]
+            pos += 2
+        }
+        pos++
+    }
+    return pos
 }
