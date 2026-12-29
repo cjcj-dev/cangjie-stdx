@@ -96,24 +96,32 @@ class Worker {
     init(pool: CoroutinePool) {
         this.pool = pool
         this.taskQueue = pool.taskQueue
-        spawn {
-            run()
-        }
     }
 
     init(task: Task, pool: CoroutinePool) {
         this.pool = pool
         this.taskQueue = pool.taskQueue
         runningTask = task
-        pool.actives.fetchAdd(1)
-        spawn {
-            task.run()
-            pool.actives.fetchSub(1)
-            synchronized(taskMutex) {
-                runningTask = None
-            }
+    }
 
-            run()
+    func start(): Unit {
+        if (let Some(task) <- runningTask) {
+            pool.actives.fetchAdd(1)
+            spawn {
+                try {
+                    task.run()
+                } finally {
+                    pool.actives.fetchSub(1)
+                    synchronized(taskMutex) {
+                        runningTask = None
+                    }
+                }
+                run()
+            }
+        } else {
+            spawn {
+                run()
+            }
         }
     }
 
@@ -125,33 +133,49 @@ class Worker {
                     runningTask = task
                 }
                 pool.actives.fetchAdd(1)
-                task.run()
-                pool.actives.fetchSub(1)
-                synchronized(taskMutex) {
-                    runningTask = None
+                try {
+                    task.run()
+                } finally {
+                    pool.actives.fetchSub(1)
+                    synchronized(taskMutex) {
+                        runningTask = None
+                    }
                 }
             } else {
-                if (let Some(v) <- selfNode) {
-                    synchronized(pool.workersMutex) {
+                synchronized(pool.workersMutex) {
+                    if (let Some(v) <- selfNode) {
                         pool.workers.remove(v)
+                        selfNode = None
+                        pool.workerCount.fetchSub(1)
                     }
-                    break
                 }
+                return
+            }
+        }
+        synchronized(pool.workersMutex) {
+            if (let Some(v) <- selfNode) {
+                pool.workers.remove(v)
+                selfNode = None
+                pool.workerCount.fetchSub(1)
             }
         }
     }
 
     func close() {
-        synchronized(taskMutex) {
-            if (let Some(task) <- runningTask) {
-                task.close()
-            }
+        let task = synchronized(taskMutex) {
+            runningTask
+        }
+        if (let Some(t) <- task) {
+            t.close()
         }
     }
 
     func closeGracefully() {
-        if (let Some(task) <- runningTask) {
-            task.closeGracefully()
+        let task = synchronized(taskMutex) {
+            runningTask
+        }
+        if (let Some(t) <- task) {
+            t.closeGracefully()
         }
     }
 }
@@ -160,6 +184,7 @@ class CoroutinePool {
     let taskQueue: TaskQueue
     let workers = LinkedList<Worker>()
     let workersMutex = Mutex()
+    let workerCount = AtomicInt64(0)
     var closed: AtomicBool = AtomicBool(false)
 
     let actives = AtomicInt64(0)
@@ -195,6 +220,8 @@ class CoroutinePool {
         for (_ in 0..preheatSize) {
             let worker = Worker(this)
             worker.selfNode = workers.addLast(worker)
+            workerCount.fetchAdd(1)
+            worker.start()
         }
     }
 
@@ -222,20 +249,22 @@ class CoroutinePool {
             case workerIsFree() => // add to queue
                 taskEnqueue(task, "worker is free")
 
-            case workers.size < capacity => // create new worker
+            case workerCount.load() < capacity => // create new worker
                 if (logger.enabled(LogLevel.TRACE)) {
                     httpLogTrace(logger, "[CoroutinePool#submit] Create new worker")
                 }
-                if (isClosed()) {
-                    throw ConcurrentException("Failed to execute task: coroutine pool is closed.")
-                }
+                let worker = Worker(task, this)
                 synchronized(workersMutex) {
-                    let worker = Worker(task, this)
+                    if (isClosed()) {
+                        throw ConcurrentException("Failed to execute task: coroutine pool is closed.")
+                    }
                     worker.selfNode = workers.addLast(worker)
+                    workerCount.fetchAdd(1)
                 }
+                worker.start()
                 if (logger.enabled(LogLevel.TRACE)) {
                     httpLogTrace(logger,
-                        "[CoroutinePool#submit] Created new worker, current size/capacity: ${workers.size}/${capacity}")
+                        "[CoroutinePool#submit] Created new worker, current size/capacity: ${workerCount.load()}/${capacity}")
                 }
 
             case taskQueue.isFull() => // !!!reject!!!
@@ -257,39 +286,61 @@ class CoroutinePool {
     }
 
     func close(): Unit {
+        let queuedTasks = ArrayList<Task>()
+        let activeWorkers = ArrayList<Worker>()
         synchronized(workersMutex) {
             closed.store(true) // mark first
             taskQueue.close() // close input stream
             while (let Some(task) <- taskQueue.tryDequeue()) { // cancel remaining task
-                task.close()
+                queuedTasks.add(task)
             }
-            for (worker in workers) { // cancel running task
-                worker.close()
+            for (worker in workers) { // snapshot running workers
+                worker.selfNode = None
+                activeWorkers.add(worker)
             }
+            workers.clear()
+            workerCount.store(0)
+        }
+        for (task in queuedTasks) {
+            task.close()
+        }
+        for (worker in activeWorkers) {
+            worker.close()
         }
     }
 
     func closeGracefully(): Unit {
+        let queuedTasks = ArrayList<Task>()
+        let activeWorkers = ArrayList<Worker>()
         synchronized(workersMutex) {
             closed.store(true) // mark first
             taskQueue.close() // workers will close after queue closed and emptied
-
-            let futureList = ArrayList<Future<Unit>>()
             while (let Some(task) <- taskQueue.tryDequeue()) {
-                let f = spawn {
-                    task.closeGracefully()
-                }
-                futureList.add(f)
+                queuedTasks.add(task)
             }
             for (worker in workers) {
-                let f = spawn {
-                    worker.closeGracefully()
-                }
-                futureList.add(f)
+                worker.selfNode = None
+                activeWorkers.add(worker)
             }
-            for (f in futureList) {
-                f.get()
+            workers.clear()
+            workerCount.store(0)
+        }
+
+        let futureList = ArrayList<Future<Unit>>()
+        for (task in queuedTasks) {
+            let f = spawn {
+                task.closeGracefully()
             }
+            futureList.add(f)
+        }
+        for (worker in activeWorkers) {
+            let f = spawn {
+                worker.closeGracefully()
+            }
+            futureList.add(f)
+        }
+        for (f in futureList) {
+            f.get()
         }
     }
 
@@ -310,7 +361,8 @@ class CoroutinePool {
     }
 
     private func workerIsFree(): Bool {
-        return workers.size > 10 && (workers.size / 2 > actives.load()) // 10 and 2 is magic number, should be adjustment
+        let size = workerCount.load()
+        return size > 10 && (size / 2 > actives.load()) // 10 and 2 is magic number, should be adjustment
     }
 }
 

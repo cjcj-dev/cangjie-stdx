@@ -50,9 +50,9 @@ let VALID_HOST_SYMBOLS: Array<Byte> = [
 ]
 
 // server.cj
-const SERVER_COROUTINE_POOL_CAPACITY = 10 ** 4
+const SERVER_COROUTINE_POOL_CAPACITY = 2 * 10 ** 6
 const SERVER_COROUTINE_POOL_PREHEAT = 0
-const SERVER_COROUTINE_POOL_QUEUE_CAPACITY = 10 ** 4
+const SERVER_COROUTINE_POOL_QUEUE_CAPACITY = 2 * 10 ** 6
 const CR: Byte = '\r'
 const LF: Byte = '\n'
 const WS: Byte = ' '

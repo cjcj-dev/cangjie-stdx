@@ -8,6 +8,7 @@
 
 package stdx.net.http
 
+import std.collection.ArrayList
 import std.sync.{AtomicBool, AtomicInt64, Mutex, AtomicOptionReference}
 import std.net.*
 import std.fs.File
@@ -76,6 +77,7 @@ public class ServerBuilder {
     var _onShutdown: () -> Unit = {=>}
 
     var _servicePoolConfig: ServicePoolConfig = ServicePoolConfig()
+    var _hasCustomServicePoolConfig: Bool = false
 
     public init() {}
 
@@ -345,6 +347,7 @@ public class ServerBuilder {
      */
     public func servicePoolConfig(cfg: ServicePoolConfig): ServerBuilder {
         _servicePoolConfig = cfg
+        _hasCustomServicePoolConfig = true
         return this
     }
 
@@ -390,14 +393,102 @@ public class ServerBuilder {
             _enableConnectProtocol: _enableConnectProtocol,
             _afterBind: _afterBind,
             _onShutdown: _onShutdown,
-            _servicePoolConfig: _servicePoolConfig
+            _servicePoolConfig: _servicePoolConfig,
+            _hasCustomServicePoolConfig: _hasCustomServicePoolConfig
         )
     }
 }
 
+private const SERVER_CONN_SHARD_COUNT: Int64 = 64
+private const SERVER_CONN_SHARD_MASK: UInt64 = 63
+
+private const ACTIVE_CONN_NONE: UInt8 = 0
+private const ACTIVE_CONN_REGISTERED: UInt8 = 1
+private const ACTIVE_CONN_CLOSED: UInt8 = 2
+
+private class ActiveConn {
+    let conn: StreamingSocket
+    var prev: ?ActiveConn = None
+    var next: ?ActiveConn = None
+    var ps: ?ProtocolService = None
+    var state: UInt8 = ACTIVE_CONN_NONE
+
+    init(conn: StreamingSocket) {
+        this.conn = conn
+    }
+}
+
+private class ConnShard {
+    let mutex = Mutex()
+    var head: ?ActiveConn = None
+
+    func register(slot: ActiveConn, ps: ?ProtocolService, quit: AtomicBool): Bool {
+        synchronized(mutex) {
+            if (quit.load()) {
+                slot.state = ACTIVE_CONN_CLOSED
+                return false
+            }
+            slot.ps = ps
+            slot.state = ACTIVE_CONN_REGISTERED
+            slot.prev = None
+            slot.next = head
+            if (let Some(h) <- head) {
+                h.prev = Some(slot)
+            }
+            head = Some(slot)
+            return true
+        }
+    }
+
+    func attachProtocolService(slot: ActiveConn, ps: ProtocolService): Bool {
+        synchronized(mutex) {
+            if (slot.state != ACTIVE_CONN_REGISTERED) {
+                return false
+            }
+            slot.ps = Some(ps)
+            return true
+        }
+    }
+
+    func unregister(slot: ActiveConn): Unit {
+        synchronized(mutex) {
+            if (slot.state == ACTIVE_CONN_REGISTERED) {
+                if (let Some(p) <- slot.prev) {
+                    p.next = slot.next
+                } else {
+                    head = slot.next
+                }
+                if (let Some(n) <- slot.next) {
+                    n.prev = slot.prev
+                }
+                slot.prev = None
+                slot.next = None
+                slot.state = ACTIVE_CONN_CLOSED
+                slot.ps = None
+            }
+        }
+    }
+
+    func drainAll(): ?ActiveConn {
+        synchronized(mutex) {
+            let list = head
+            head = None
+            var cur = list
+            while (let Some(node) <- cur) {
+                node.state = ACTIVE_CONN_CLOSED
+                node.prev = None
+                cur = node.next
+            }
+            return list
+        }
+    }
+}
+
 public class Server { // cjlint-ignore !G.ENU.01
-    let pool: CoroutinePool
+    let pool: ?CoroutinePool
+    private let connShards: Array<ConnShard>
     let activeConns = AtomicInt64(0)
+    private let _isDefaultProtocolFactory: Bool
     var tlsServerSession: ?TlsSession = None
 
     private var _connId: UInt64 = 0
@@ -428,10 +519,31 @@ public class Server { // cjlint-ignore !G.ENU.01
         var _afterBind!: () -> Unit,
         var _onShutdown!: () -> Unit,
         let _servicePoolConfig!: ServicePoolConfig,
+        let _hasCustomServicePoolConfig!: Bool = false,
         let quit!: AtomicBool = AtomicBool(false)
     ) {
-        pool = CoroutinePool(_servicePoolConfig.preheat, _servicePoolConfig.capacity, _servicePoolConfig.queueCapacity)
-        pool.logger = _logger
+        assert(0 < _servicePoolConfig.capacity,
+            "Invalid argument 'capacity': expected a positive value, got '${_servicePoolConfig.capacity}'.")
+        assert(0 < _servicePoolConfig.queueCapacity,
+            "Invalid argument 'queueCapacity': expected a positive value, got '${_servicePoolConfig.queueCapacity}'.")
+        assert(0 <= _servicePoolConfig.preheat && _servicePoolConfig.preheat <= _servicePoolConfig.capacity,
+            "Invalid argument 'preheatSize': expected 0-'${_servicePoolConfig.capacity}', got '${_servicePoolConfig.preheat}'.")
+
+        let useCustomPool = _hasCustomServicePoolConfig && (
+            _servicePoolConfig.preheat > 0 ||
+            _servicePoolConfig.capacity != SERVER_COROUTINE_POOL_CAPACITY ||
+            _servicePoolConfig.queueCapacity != SERVER_COROUTINE_POOL_QUEUE_CAPACITY
+        )
+        if (useCustomPool) {
+            let p = CoroutinePool(_servicePoolConfig.preheat, _servicePoolConfig.capacity, _servicePoolConfig.queueCapacity)
+            p.logger = _logger
+            pool = Some(p)
+            connShards = Array<ConnShard>()
+        } else {
+            pool = None
+            connShards = Array<ConnShard>(SERVER_CONN_SHARD_COUNT, { _ => ConnShard() })
+        }
+        _isDefaultProtocolFactory = (_protocolServiceFactory is ProtocolServiceFactoryImpl)
         if (_tlsConfig.isSome()) {
             tlsServerSession = getGlobalTlsKit().getTlsServerSession(TLS_CTX_SESSION_NAME)
         }
@@ -588,22 +700,35 @@ public class Server { // cjlint-ignore !G.ENU.01
      * @throws SocketException, if the port to fail in listening.
      */
     public func serve(): Unit {
-        listener.bind()
-        httpLogDebug(logger, "[Server#serve] bindAndListen(${addr}, ${port})")
+        if (quit.load()) {
+            return
+        }
+        try {
+            listener.bind()
+        } catch (e: SocketException) {
+            if (quit.load()) {
+                return
+            }
+            throw e
+        }
+        if (logger.enabled(LogLevel.DEBUG)) {
+            httpLogDebug(logger, "[Server#serve] bindAndListen(${addr}, ${port})")
+        }
         synchronized(callBackMutex) {
             _afterBind()
         }
-        let maxConns = _servicePoolConfig.capacity + _servicePoolConfig.queueCapacity
+        if (let Some(p) <- pool) {
+            servePooled(p)
+        } else {
+            serveDirect()
+        }
+    }
+
+    private func serveDirect(): Unit {
         while (!quit.load()) {
-            // Pause accepting when at capacity to avoid accepting connections only to immediately close them
-            if (activeConns.load() >= maxConns) {
-                sleep(10 * Duration.millisecond)
-                continue
-            }
-            // try accept
             let conn: StreamingSocket
             try {
-                conn = listener.accept(timeout: 100 * Duration.millisecond)
+                conn = listener.accept()
             } catch (e: SocketTimeoutException) {
                 continue
             } catch (e: SocketException) {
@@ -613,12 +738,218 @@ public class Server { // cjlint-ignore !G.ENU.01
                     return
                 }
             }
+            if (quit.load()) {
+                try {
+                    conn.close()
+                } catch (_: Exception) {}
+                return
+            }
+
+            increaseConnId() // count connection id for logger
+            let connId = _connId
+            if (logger.enabled(LogLevel.DEBUG)) {
+                httpLogDebug(logger,
+                    "[conn#${connId}] [Server#serve] accept a client connection, local addr: ${conn.localAddress}, remote addr: ${conn.remoteAddress}"
+                )
+            }
+            try {
+                spawn {
+                    serveDirectConn(conn, connId)
+                }
+            } catch (e: Exception) {
+                if (logger.enabled(LogLevel.WARN)) {
+                    httpLogWarn(logger,
+                        "[conn#${connId}] [Server#serve] failed to submit task servicing a client connection, ${e}")
+                }
+                try {
+                    conn.close()
+                } catch (_: Exception) {}
+            }
+        }
+    }
+
+    private func isDirectPlainHttp1(conn: StreamingSocket): Bool {
+        return _tlsConfig.isNone() && _isDefaultProtocolFactory && !(conn is TlsConnection)
+    }
+
+    private func serveDirectConn(conn: StreamingSocket, connId: UInt64): Unit {
+        if (quit.load()) {
+            try {
+                conn.close()
+            } catch (_: Exception) {}
+            return
+        }
+        let logActive = logger.enabled(LogLevel.FATAL)
+        if (logActive) {
+            ThreadContext.connId = Some(connId)
+        }
+        let debugEnabled = logActive && logger.enabled(LogLevel.DEBUG)
+        if (debugEnabled) {
+            httpLogDebug(logger, "[Server#serve] serve client connection begin")
+        }
+        let shard = connShards[Int64(connId & SERVER_CONN_SHARD_MASK)]
+        let slot = ActiveConn(conn)
+        var registered = false
+        try {
+            if (isDirectPlainHttp1(conn)) {
+                setTransportConfig(conn)
+                let ps = HttpServer1(conn)
+                ps.server = this
+                if (!shard.register(slot, Some(ps), quit)) {
+                    try {
+                        ps.close()
+                    } catch (_: Exception) {}
+                    try {
+                        conn.close()
+                    } catch (_: Exception) {}
+                    return
+                }
+                registered = true
+                ps.serve()
+            } else {
+                if (!shard.register(slot, None, quit)) {
+                    try {
+                        conn.close()
+                    } catch (_: Exception) {}
+                    return
+                }
+                registered = true
+                setTransportConfig(conn)
+                let ps = protocolService(conn)
+                if (!shard.attachProtocolService(slot, ps)) {
+                    try {
+                        ps.close()
+                    } catch (_: Exception) {}
+                    try {
+                        conn.close()
+                    } catch (_: Exception) {}
+                    return
+                }
+                ps.serve()
+            }
+        } catch (e: Exception) {
+            if (logger.enabled(LogLevel.WARN)) {
+                httpLogWarn(logger, "[Server#serve] failed to serve a client connection, ${e}")
+            }
+            try {
+                conn.close()
+            } catch (_: Exception) {}
+        } finally {
+            if (registered) {
+                shard.unregister(slot)
+            }
+            if (debugEnabled) {
+                httpLogDebug(logger, "[Server#serve] serve client connection end")
+            }
+            if (logActive) {
+                ThreadContext.connId = None
+            }
+        }
+    }
+
+    private func closeDirectConns(graceful: Bool): Unit {
+        if (!graceful) {
+            for (shard in connShards) {
+                var cur = shard.drainAll()
+                while (let Some(node) <- cur) {
+                    let next = node.next
+                    node.next = None
+                    let ps = node.ps
+                    node.ps = None
+                    if (let Some(serv) <- ps) {
+                        try {
+                            serv.close()
+                        } catch (_: Exception) {}
+                    } else {
+                        try {
+                            node.conn.close()
+                        } catch (_: Exception) {}
+                    }
+                    cur = next
+                }
+            }
+            return
+        }
+        var futureList: ?ArrayList<Future<Unit>> = None
+        for (shard in connShards) {
+            var cur = shard.drainAll()
+            while (let Some(node) <- cur) {
+                let next = node.next
+                node.next = None
+                let ps = node.ps
+                node.ps = None
+                if (let Some(serv) <- ps) {
+                    if (serv is HttpServer1) {
+                        try {
+                            serv.closeGracefully()
+                        } catch (_: Exception) {}
+                    } else {
+                        let list = match (futureList) {
+                            case Some(l) => l
+                            case None =>
+                                let l = ArrayList<Future<Unit>>()
+                                futureList = Some(l)
+                                l
+                        }
+                        list.add(spawn {
+                            try {
+                                serv.closeGracefully()
+                            } catch (_: Exception) {}
+                        })
+                    }
+                } else {
+                    try {
+                        node.conn.close()
+                    } catch (_: Exception) {}
+                }
+                cur = next
+            }
+        }
+        if (let Some(list) <- futureList) {
+            for (f in list) {
+                f.get()
+            }
+        }
+    }
+
+    private func servePooled(p: CoroutinePool): Unit {
+        let maxConns: Int64 = if (_servicePoolConfig.capacity > Int64.Max - _servicePoolConfig.queueCapacity) {
+            Int64.Max
+        } else {
+            _servicePoolConfig.capacity + _servicePoolConfig.queueCapacity
+        }
+        while (!quit.load()) {
+            // Pause accepting when at capacity to avoid accepting connections only to immediately close them
+            if (activeConns.load() >= maxConns) {
+                sleep(10 * Duration.millisecond)
+                continue
+            }
+            // try accept
+            let conn: StreamingSocket
+            try {
+                conn = listener.accept()
+            } catch (e: SocketTimeoutException) {
+                continue
+            } catch (e: SocketException) {
+                if (!quit.load()) {
+                    throw e
+                } else {
+                    return
+                }
+            }
+            if (quit.load()) {
+                try {
+                    conn.close()
+                } catch (_: Exception) {}
+                return
+            }
 
             try {
                 increaseConnId() // count connection id for logger
+                let connId = _connId
                 if (logger.enabled(LogLevel.DEBUG)) {
                     httpLogDebug(logger,
-                        "[conn#${_connId}] [Server#serve] accept a client connection, local addr: ${conn.localAddress}, remote addr: ${conn.remoteAddress}"
+                        "[conn#${connId}] [Server#serve] accept a client connection, local addr: ${conn.localAddress}, remote addr: ${conn.remoteAddress}"
                     )
                 }
 
@@ -627,23 +958,39 @@ public class Server { // cjlint-ignore !G.ENU.01
                  */
                 let psRef = AtomicOptionReference<ProtocolService>()
                 activeConns.fetchAdd(1)
-                pool.submit<Unit>(
+                p.submit<Unit>(
                     {
                         =>
-                        httpLogDebug(logger, "[Server#serve] serve client connection begin")
+                        let debugEnabled = logger.enabled(LogLevel.DEBUG)
+                        if (debugEnabled) {
+                            httpLogDebug(logger, "[Server#serve] serve client connection begin")
+                        }
                         try {
+                            if (quit.load()) {
+                                try {
+                                    conn.close()
+                                } catch (_: Exception) {}
+                                return
+                            }
                             setTransportConfig(conn)
                             let ps = protocolService(conn)
                             psRef.store(ps)
                             ps.serve()
                         } catch (e: Exception) {
-                            httpLogWarn(logger, "[Server#serve] failed to serve a client connection, ${e}")
-                            conn.close()
+                            if (logger.enabled(LogLevel.WARN)) {
+                                httpLogWarn(logger, "[Server#serve] failed to serve a client connection, ${e}")
+                            }
+                            try {
+                                conn.close()
+                            } catch (_: Exception) {}
+                        } finally {
+                            activeConns.fetchSub(1)
+                            if (debugEnabled) {
+                                httpLogDebug(logger, "[Server#serve] serve client connection end")
+                            }
                         }
-                        activeConns.fetchSub(1)
-                        httpLogDebug(logger, "[Server#serve] serve client connection end")
                     },
-                    connId: _connId,
+                    connId: connId,
                     onClose: {
                         => if (let Some(serv) <- psRef.load()) {
                             serv.close()
@@ -660,46 +1007,78 @@ public class Server { // cjlint-ignore !G.ENU.01
                     }
                 )
             } catch (e: Exception) {
-                httpLogWarn(logger,
-                    "[conn#${_connId}] [Server#serve] failed to submit task servicing a client connection, ${e}")
+                if (logger.enabled(LogLevel.WARN)) {
+                    httpLogWarn(logger,
+                        "[conn#${_connId}] [Server#serve] failed to submit task servicing a client connection, ${e}")
+                }
                 activeConns.fetchSub(1)
-                conn.close()
+                try {
+                    conn.close()
+                } catch (_: Exception) {}
             }
         }
     }
 
     public func close(): Unit {
-        httpLogDebug(logger, "[Server#close] Server closing...")
-        if (quit.load()) {
-            httpLogDebug(logger, "[Server#close] Server already closed")
+        if (logger.enabled(LogLevel.DEBUG)) {
+            httpLogDebug(logger, "[Server#close] Server closing...")
+        }
+        if (!quit.compareAndSwap(false, true)) {
+            if (logger.enabled(LogLevel.DEBUG)) {
+                httpLogDebug(logger, "[Server#close] Server already closed")
+            }
             return
         }
-        quit.store(true)
-        synchronized(callBackMutex) {
-            _onShutdown()
+        try {
+            synchronized(callBackMutex) {
+                _onShutdown()
+            }
+        } finally {
+            try {
+                _listener.close()
+            } catch (_: Exception) {}
+            if (let Some(p) <- pool) {
+                p.close()
+            } else {
+                closeDirectConns(false)
+            }
+            streamPools?.close()
+            arrayPool?.close()
+            if (logger.enabled(LogLevel.DEBUG)) {
+                httpLogDebug(logger, "[Server#close] Server closed")
+            }
         }
-        pool.close()
-        _listener.close()
-        streamPools?.close()
-        arrayPool?.close()
-        httpLogDebug(logger, "[Server#close] Server closed")
     }
 
     public func closeGracefully(): Unit {
-        httpLogDebug(logger, "[Server#closeGracefully] Server closing...")
-        if (quit.load()) {
-            httpLogDebug(logger, "[Server#closeGracefully] Server already closed")
+        if (logger.enabled(LogLevel.DEBUG)) {
+            httpLogDebug(logger, "[Server#closeGracefully] Server closing...")
+        }
+        if (!quit.compareAndSwap(false, true)) {
+            if (logger.enabled(LogLevel.DEBUG)) {
+                httpLogDebug(logger, "[Server#closeGracefully] Server already closed")
+            }
             return
         }
-        quit.store(true)
-        synchronized(callBackMutex) {
-            _onShutdown()
+        try {
+            synchronized(callBackMutex) {
+                _onShutdown()
+            }
+        } finally {
+            try {
+                _listener.close()
+            } catch (_: Exception) {}
+            if (let Some(p) <- pool) {
+                p.closeGracefully()
+            } else {
+                closeDirectConns(true)
+            }
+            streamPools?.close()
+            arrayPool?.close()
+            if (logger.enabled(LogLevel.DEBUG)) {
+                httpLogDebug(logger, "[Server#closeGracefully] Server closed")
+            }
         }
-        pool.closeGracefully()
-        _listener.close()
-        streamPools?.close()
-        arrayPool?.close()
-        httpLogDebug(logger, "[Server#closeGracefully] Server closed")
     }
 
     public func afterBind(f: () -> Unit): Unit {
