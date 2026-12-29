@@ -31,6 +31,7 @@ class NativeBufPool {
         let start = (Thread.currentThread.id & 63) * width
         for (i in start..start + width) {
             if (let Some(buf) <- slots[i].swap(None)) {
+                buf.acquireFromPool()
                 return buf
             }
         }
@@ -38,19 +39,22 @@ class NativeBufPool {
     }
 
     func put(buf: NativeBuf): Unit {
+        if (!buf.returnToPool()) {
+            return
+        }
         let start = (Thread.currentThread.id & 63) * width
         for (i in start..start + width) {
             if (slots[i].compareAndSwap(None, Some(buf))) {
                 return
             }
         }
-        buf.dispose()
+        buf.disposePooled()
     }
 
     func drain(): Unit {
         for (slot in slots) {
             if (let Some(buf) <- slot.swap(None)) {
-                buf.dispose()
+                buf.disposePooled()
             }
         }
     }
@@ -62,19 +66,56 @@ let httpBodies = NativeBufPool(BODY_WINDOW, 1)
 class NativeBuf {
     // Account only on allocation and eviction, never on a pool hit.
     static let liveBytes = AtomicInt64(0)
-    let ptr: CPointer<Byte>
+    // Exclusive ownership transfers through the pool slots. Only the owner
+    // can use the pointer, and only an eviction can free a pooled window.
+    private static const LIVE = 0
+    private static const POOLED = 1
+    private static const FREED = 2
+    private let state = AtomicInt64(LIVE)
+    private var memory: CPointer<Byte>
+
+    prop ptr: CPointer<Byte> {
+        get() {
+            if (state.load() != LIVE) {
+                throw IllegalMemoryException("Released HTTP socket buffer.")
+            }
+            memory
+        }
+    }
 
     NativeBuf(let size: Int64) {
-        ptr = LibC.malloc<Byte>(count: size)
-        if (ptr.isNull()) {
+        memory = LibC.malloc<Byte>(count: size)
+        if (memory.isNull()) {
             throw IllegalMemoryException("Cannot allocate HTTP socket buffer.")
         }
         liveBytes.fetchAdd(size)
     }
 
+    func returnToPool(): Bool {
+        state.compareAndSwap(LIVE, POOLED)
+    }
+
+    func acquireFromPool(): Unit {
+        if (!state.compareAndSwap(POOLED, LIVE)) {
+            throw IllegalMemoryException("Invalid HTTP socket buffer ownership.")
+        }
+    }
+
+    func disposePooled(): Unit {
+        freeOnce(POOLED)
+    }
+
     func dispose(): Unit {
-        unsafe { LibC.free(ptr) }
-        liveBytes.fetchSub(size)
+        freeOnce(LIVE)
+    }
+
+    private func freeOnce(owner: Int64): Unit {
+        if (state.compareAndSwap(owner, FREED)) {
+            let p = memory
+            memory = CPointer<Byte>()
+            unsafe { LibC.free(p) }
+            liveBytes.fetchSub(size)
+        }
     }
 
     func release(): Unit {
@@ -91,10 +132,12 @@ class NativeBuf {
         if (used < 0 || used > size || required <= size) {
             throw IndexOutOfBoundsException()
         }
+        let src = ptr
         let larger = takeWindow(max(size * 2, required))
+        let dst = larger.ptr
         unsafe {
             for (i in 0..used) {
-                larger.ptr.write(i, ptr.read(i))
+                dst.write(i, src.read(i))
             }
         }
         return larger
@@ -109,13 +152,13 @@ class NativeBuf {
 
     // Only the fresh array becomes part of the String. After publication
     // no reader, pool or refill has a writable reference to it.
-    func ownedText(start: Int64, end: Int64, ascii: Bool): ?String {
+    func ownedText(start: Int64, end: Int64, validated: Bool): ?String {
         if (start == end) {
             return ""
         }
         let bytes = Array<Byte>(end - start, repeat: 0)
         copyTo(start, bytes)
-        if (!ascii && !String.checkUtf8Encoding(bytes)) {
+        if (!validated && !String.checkUtf8Encoding(bytes)) {
             return None
         }
         unsafe { String.withRawData(bytes) }
@@ -125,15 +168,19 @@ class NativeBuf {
         if (offset < 0 || dst.size > size - offset) {
             throw IndexOutOfBoundsException()
         }
+        let src = ptr
         unsafe {
             for (i in 0..dst.size) {
-                dst[i] = ptr.read(offset + i)
+                dst[i] = src.read(offset + i)
             }
         }
     }
 }
 
 private func takeWindow(size: Int64): NativeBuf {
+    if (size < 0) {
+        throw IndexOutOfBoundsException()
+    }
     if (size <= WRITE_CHUNK_SIZE) {
         return httpWindows.take()
     }
@@ -223,10 +270,18 @@ private unsafe func copyNative(dst: CPointer<Byte>, data: Array<Byte>): Unit {
     }
 }
 
+// Offsets into a single READ_CHUNK_SIZE window, relative to the head.
+// Scratch contains no references to request data and is overwritten on
+// every scan. A reader drops it with the window on idle or detach.
+struct FieldSpan {
+    FieldSpan(let colon: UInt16, let beg: UInt16, let last: UInt16, let end: UInt16) {}
+}
+
 class BufferedReader {
     let socket: StreamingSocket
     private var buf: Array<Byte>
     private var window: ?NativeBuf = None
+    private var spans: ?Array<FieldSpan> = None
     var tcp: ?TcpSocket = None
     var curRead: Int64 = 0
     var curWrite: Int64 = 0
@@ -253,6 +308,7 @@ class BufferedReader {
                 reset()
             }
             window = None
+            spans = None
             w.release()
         }
     }
@@ -275,7 +331,7 @@ class BufferedReader {
     func fill(): Int64 {
         reset()
         if (let Some(sock) <- tcp) {
-            let w = window ?? httpWindows.take()
+            let w = window ?? takeWindow(READ_CHUNK_SIZE)
             window = w
             curWrite = receive(sock, w, READ_CHUNK_SIZE)
         } else {
@@ -318,26 +374,24 @@ class BufferedReader {
     // These probes never publish a pointer or move curRead on failure.
     // Incomplete lines, non-TCP transports and invalid input go through
     // readLine for accumulation, size limits and the original diagnostics.
-    func tryRequestLine(): ?(String, String, String, Protocol) {
-        let w = window ?? return None
-        let start = curRead
+    private func scanRequestLine(p: CPointer<Byte>, start: Int64): ?(Int64, Int64, Protocol, Bool) {
         let limit = min(curWrite, start + MAX_LINE_SIZE)
         var first = start
         var ascii = true
         unsafe {
-            while (first < limit && isHttpTokenByte(w.ptr.read(first))) {
+            while (first < limit && isHttpTokenByte(p.read(first))) {
                 first++
             }
-            if (first == start || first - start > MAX_METHOD_SIZE || first >= limit || w.ptr.read(first) != WS) {
+            if (first == start || first - start > MAX_METHOD_SIZE || first >= limit || p.read(first) != WS) {
                 return None
             }
             var second = first + 1
             while (second < limit) {
-                let b = w.ptr.read(second)
+                let b = p.read(second)
                 if (b == WS) {
                     break
                 }
-                if (b == CR || b == LF) {
+                if (b < 0x21 || b == 0x7F) {
                     return None
                 }
                 ascii = ascii && b < 128
@@ -345,75 +399,144 @@ class BufferedReader {
             }
             // SP, eight version bytes and CRLF must all be in this window.
             if (second == first + 1 || second + 11 > limit ||
-                w.ptr.read(second + 9) != CR || w.ptr.read(second + 10) != LF) {
+                p.read(second + 9) != CR || p.read(second + 10) != LF) {
                 return None
             }
             let prefix = Str("HTTP/1.")
-            for (i in 0..prefix.size where w.ptr.read(second + 1 + i) != prefix[i]) {
+            for (i in 0..prefix.size where p.read(second + 1 + i) != prefix[i]) {
                 return None
             }
-            let version = match (w.ptr.read(second + 8)) {
+            let version = match (p.read(second + 8)) {
                 case b'0' => http10
                 case b'1' => http11
                 case _ => return None
             }
-            // HttpRequest.toString needs the original target even after URL
-            // parsing. Both slices share that one immutable allocation.
-            let text = w.ownedText(start, second + 9, ascii) ?? return None
-            curRead = second + 11
-            return (text, text[..first - start], text[first + 1 - start..second - start], version)
+            return (first, second, version, ascii)
         }
     }
 
-    func tryHeaderField(debug: Bool): ?(Str, Int64, String, String) {
+    func tryRequestLine(): ?(String, String, String, Protocol) {
         let w = window ?? return None
         let start = curRead
+        let (first, second, version, ascii) = scanRequestLine(w.ptr, start) ?? return None
+        let text = w.ownedText(start, second + 9, ascii) ?? return None
+        curRead = second + 11
+        return (text, text[..first - start], text[first + 1 - start..second - start], version)
+    }
+
+    // Return colon, trimmed value bounds and CR offset. An empty line
+    // has all offsets equal to start. No continuation line is a token.
+    private func scanField(p: CPointer<Byte>, start: Int64): ?(Int64, Int64, Int64, Int64, Bool) {
         let limit = min(curWrite, start + MAX_LINE_SIZE)
         if (start + 2 > limit) {
             return None
         }
         unsafe {
-            if (w.ptr.read(start) == CR && w.ptr.read(start + 1) == LF) {
-                curRead += 2
-                return (Str.empty, HDR_CUSTOM, "", "")
+            if (p.read(start) == CR && p.read(start + 1) == LF) {
+                return (start, start, start, start, true)
             }
             var colon = start
-            while (colon < limit && isHttpTokenByte(w.ptr.read(colon))) {
+            while (colon < limit && isHttpTokenByte(p.read(colon))) {
                 colon++
             }
-            if (colon == start || colon >= limit || w.ptr.read(colon) != SYMBOL_COLON) {
+            if (colon == start || colon >= limit || p.read(colon) != SYMBOL_COLON) {
                 return None
             }
             var beg = colon + 1
-            while (beg < limit && (w.ptr.read(beg) == WS || w.ptr.read(beg) == b'\t')) {
+            while (beg < limit && (p.read(beg) == WS || p.read(beg) == b'\t')) {
                 beg++
             }
             var end = beg
             var ascii = true
             while (end < limit) {
-                let b = w.ptr.read(end)
+                let b = p.read(end)
                 if (!checkValueBytes(b)) {
                     break
                 }
                 ascii = ascii && b < 128
                 end++
             }
-            if (end + 2 > limit || w.ptr.read(end) != CR || w.ptr.read(end + 1) != LF) {
+            if (end + 2 > limit || p.read(end) != CR || p.read(end + 1) != LF) {
                 return None
             }
             var last = end
-            while (last > beg && (w.ptr.read(last - 1) == WS || w.ptr.read(last - 1) == b'\t')) {
+            while (last > beg && (p.read(last - 1) == WS || p.read(last - 1) == b'\t')) {
                 last--
             }
+            return (colon, beg, last, end, ascii)
+        }
+    }
+
+    func tryHeaderField(debug: Bool): ?(Str, Int64, String, String) {
+        let w = window ?? return None
+        let start = curRead
+        let p = w.ptr
+        let (colon, beg, last, end, ascii) = scanField(p, start) ?? return None
+        if (end == start) {
+            curRead += 2
+            return (Str.empty, HDR_CUSTOM, "", "")
+        }
+        unsafe {
             // DEBUG needs the exact input (including whitespace and case).
             // Slice the owned diagnostic text instead of copying twice.
             let offset = if (debug) { start } else { beg }
             let text = w.ownedText(offset, if (debug) { end } else { last }, ascii) ?? return None
             let value = if (debug) { text[beg - start..last - start] } else { text }
-            let (name, id) = nativeHeaderName(w.ptr + start, colon - start)
+            let (name, id) = nativeHeaderName(p + start, colon - start)
             curRead = end + 2
             return (name, id, value, text)
         }
+    }
+
+    // Probe the whole head before publishing any slices, logging or moving
+    // curRead. A retained slice keeps at most one read window of owned text.
+    func tryRequestHead(maxSize: Int64): ?(String, Int64, Int64, Protocol, Array<FieldSpan>) {
+        let w = window ?? return None
+        let p = w.ptr
+        var start = curRead
+        // The line reader tolerates exactly one leading empty line.
+        if (start + 2 <= curWrite && unsafe { p.read(start) == CR && p.read(start + 1) == LF }) {
+            start += 2
+        }
+        let (first, second, version, lineAscii) = scanRequestLine(p, start) ?? return None
+        let fields = spans ?? Array<FieldSpan>(DEFAULT_MAX_HEADER_COUNT, repeat: FieldSpan(0, 0, 0, 0))
+        spans = fields
+        var ascii = lineAscii
+        var pos = second + 11
+        var total = 0
+        var count = 0
+        while (true) {
+            let (colon, beg, last, end, fieldAscii) = scanField(p, pos) ?? return None
+            if (end == pos) {
+                pos += 2
+                break
+            }
+            total += colon - pos + 1 + (last - beg)
+            if (count == fields.size || (maxSize != 0 && total >= maxSize)) {
+                return None
+            }
+            fields[count] = FieldSpan(UInt16(colon - start), UInt16(beg - start),
+                UInt16(last - start), UInt16(end - start))
+            count++
+            ascii = ascii && fieldAscii
+            pos = end + 2
+        }
+        if (!ascii) {
+            // ASCII delimiters force a code point boundary at every slice.
+            let utf8 = Utf8Validator()
+            for (i in start..pos) {
+                if (!utf8.feed(unsafe { p.read(i) })) {
+                    return None
+                }
+            }
+            if (!utf8.isComplete()) {
+                return None
+            }
+        }
+        // Already validated in place, so ownedText can skip its UTF-8 pass.
+        let text = w.ownedText(start, pos, true) ?? return None
+        curRead = pos
+        return (text, first - start, second - start, version, fields[..count])
     }
 
     func tryReadLine(): Str {
@@ -423,10 +546,11 @@ class BufferedReader {
         if (let Some(w) <- window) {
             // Str requires a managed array. Materialize only the current
             // line, never a second copy of the entire receive window.
+            let p = w.ptr
             unsafe {
                 while (pos < limit) {
                     pos++
-                    if (w.ptr.read(pos - 1) == LF) {
+                    if (p.read(pos - 1) == LF) {
                         break
                     }
                 }
@@ -499,7 +623,7 @@ class BufferedWriter {
     }
 
     func headerWindow(): NativeBuf {
-        let w = window ?? httpWindows.take()
+        let w = window ?? takeWindow(WRITE_CHUNK_SIZE)
         window = w
         return w
     }

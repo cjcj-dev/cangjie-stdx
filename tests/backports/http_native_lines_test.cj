@@ -109,6 +109,43 @@ private class ResponseLogger <: Logger {
     }
 }
 
+private func checkTargetControls(port: UInt16): Unit {
+    for (b in [0u8, 1u8, 9u8, 11u8, 31u8, 127u8]) {
+        try (socket = TcpSocket("127.0.0.1", port)) {
+            socket.connect()
+            socket.readTimeout = Duration.second * 5
+            let request = "GET /it!ems HTTP/1.1\r\nHost: localhost\r\n\r\n".toArray()
+            request[7] = b
+            socket.write(request)
+            let reply = Array<Byte>(1024, repeat: 0)
+            var used = 0
+            while (used < reply.size) {
+                let n = socket.read(reply[used..])
+                if (n == 0) { break }
+                used += n
+                if (String.fromUtf8(reply[..used]).endsWith("\r\n\r\nInvalid request target.")) { break }
+            }
+            let wire = String.fromUtf8(reply[..used])
+            check(wire.startsWith("HTTP/1.1 400 Bad Request\r\n") &&
+                wire.endsWith("\r\n\r\nInvalid request target."), "wrong diagnostic for target byte ${b}")
+        }
+    }
+}
+
+// The internal native-window test also exercises raw codes that cannot
+// be passed through the public builder.
+private func checkStatusRange(): Unit {
+    for (status in [100u16, 599u16]) {
+        check(HttpResponseBuilder().status(status).build().status == status, "valid status rejected")
+    }
+    for (status in [0u16, 99u16, 600u16, 999u16, 1000u16, 65535u16]) {
+        try {
+            HttpResponseBuilder().status(status)
+            throw Exception("accepted invalid status ${status}")
+        } catch (_: HttpException) {}
+    }
+}
+
 // A full body window plus the header has to grow. A HEAD immediately
 // before it must leave the next status line intact.
 private func checkFixedLength(): Unit {
@@ -125,6 +162,7 @@ private func checkFixedLength(): Unit {
     try {
         for (_ in 0..1000 where !ready.load()) { sleep(Duration.millisecond * 5) }
         check(ready.load(), "server did not bind")
+        checkTargetControls(server.port)
         try (socket = TcpSocket("127.0.0.1", server.port)) {
             socket.connect()
             socket.readTimeout = Duration.second * 5
@@ -154,6 +192,7 @@ private func checkFixedLength(): Unit {
 }
 
 main() {
+    checkStatusRange()
     checkFixedLength()
     let ready = AtomicBool(false)
     let logger = ResponseLogger()

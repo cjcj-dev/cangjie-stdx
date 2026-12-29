@@ -196,3 +196,130 @@ func httpWindowHandoff() {
     }
     @Assert(waitForRelease(), 0)
 }
+
+@Test
+func httpNativeReleaseOnce() {
+    let before = NativeBuf.liveBytes.load()
+    let buf = NativeBuf(32)
+    buf.dispose()
+    buf.dispose()
+    @Assert(NativeBuf.liveBytes.load(), before)
+    try {
+        buf.copyTo(0, [0u8])
+        throw Exception("read from disposed buffer")
+    } catch (_: IllegalMemoryException) {}
+
+    let pool = NativeBufPool(32, 2)
+    let first = pool.take()
+    pool.put(first)
+    pool.put(first)
+    first.dispose()
+    try {
+        first.copyFrom(0, [1u8])
+        throw Exception("write into pooled buffer")
+    } catch (_: IllegalMemoryException) {}
+    let a = pool.take()
+    let b = pool.take()
+    @Assert(!refEq(a, b))
+    a.copyFrom(0, [1u8])
+    pool.put(a)
+    pool.put(b)
+    pool.drain()
+    @Assert(NativeBuf.liveBytes.load(), before)
+}
+
+private func withNativePeer(test: (TcpSocket, HttpEngineConn1) -> Unit): Unit {
+    try (listener = TcpServerSocket(bindAt: IPSocketAddress("127.0.0.1", 0))) {
+        listener.bind()
+        try (client = TcpSocket(listener.localAddress)) {
+            client.connect()
+            client.readTimeout = Duration.second * 5
+            try (peer = listener.accept()) {
+                peer.readTimeout = Duration.second * 5
+                let engine = HttpEngineConn1(peer)
+                try {
+                    test(client, engine)
+                } finally {
+                    engine.conn.detachServerWindows()
+                }
+            }
+        }
+    }
+}
+
+// Bypass the public builder's 100..599 validation to exercise the actual
+// native status serializer, including the UInt16 conversion boundary.
+@Test
+func httpNativeStatusDigits() {
+    withNativePeer { client, engine =>
+        for (status in [0u16, 99u16, 100u16, 599u16, 999u16, 1000u16, 65535u16]) {
+            let response = HttpResponseBuilder().build()
+            response._status = status
+            engine.writeResponseHead(response)
+            let reason = STATUS_TEXT.get(status) ?? ""
+            let wire = "HTTP/1.1 ${status} ${reason}\r\n\r\n"
+            let bytes = Array<Byte>(wire.size, repeat: 0)
+            var used = 0
+            while (used < bytes.size) {
+                let n = client.read(bytes[used..])
+                if (n == 0) { break }
+                used += n
+            }
+            @Assert(String.fromUtf8(bytes[..used]), wire)
+        }
+    }
+}
+
+@Test
+func httpNativeHeadProbe() {
+    withNativePeer { client, engine =>
+        let reader = engine.conn.bufferedReader
+        let line = "CUSTOM /x HTTP/1.1\r\n"
+        let fields = "host: h\r\nx-test:\té \t\r\n\r\n"
+        let head = line + fields
+        let wire = ("\r\n" + head + "body").toArray()
+        client.write(wire)
+        let size = reader.fill()
+        @Assert(size, wire.size)
+        // Truncate at every byte, including inside the UTF-8 value.
+        for (limit in 0..size - 4) {
+            reader.curWrite = limit
+            @Assert(reader.tryRequestHead(0).isNone())
+            @Assert(reader.curRead, 0)
+        }
+        reader.curWrite = size
+        // Limit counts name, colon and trimmed value, with equality rejected.
+        @Assert(reader.tryRequestHead(15).isNone())
+        @Assert(reader.curRead, 0)
+        let (text, first, second, _, spans) = reader.tryRequestHead(16).getOrThrow()
+        @Assert(text, head)
+        @Assert(text[..first], "CUSTOM")
+        @Assert(text[first + 1..second], "/x")
+        @Assert(spans.size, 2)
+        @Assert(text[Int64(spans[1].beg)..Int64(spans[1].last)], "é")
+        @Assert(reader.remainingData, 4)
+
+        for (b in [0u8, 1u8, 9u8, 11u8, 31u8, 127u8]) {
+            let bad = head.toArray()
+            bad[8] = b
+            client.write(bad)
+            reader.fill()
+            @Assert(reader.tryRequestHead(0).isNone())
+            @Assert(reader.tryRequestLine().isNone())
+            @Assert(reader.curRead, 0)
+        }
+        for (field in [" x: a", "\tx: a", "x : a", "x: a\rb", "x: a\nb", "x: a\r\n b", "x:y\r\n" * 101]) {
+            client.write((line + field + "\r\n\r\n").toArray())
+            reader.fill()
+            @Assert(reader.tryRequestHead(0).isNone())
+            @Assert(reader.curRead, 0)
+        }
+        let invalid = (line + "x: ?\r\n\r\n").toArray()
+        invalid[line.size + 3] = 0xFF
+        client.write(invalid)
+        reader.fill()
+        @Assert(reader.tryRequestHead(0).isNone())
+        @Assert(reader.curRead, 0)
+        @Assert(text, head)
+    }
+}

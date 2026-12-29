@@ -159,7 +159,12 @@ class HttpServer1 <: ProtocolService {
                 .status(HttpStatusCode.STATUS_INTERNAL_SERVER_ERROR)
                 .setHeaders(headers)
                 .body("Internal Server Error")
-            httpConn.writeResponse(context.responseBuilder.build()) // 500 Internal Server Error
+            synchronized(context.writerMtx) {
+                if (!context.upgraded) {
+                    context.responded = true
+                    httpConn.writeResponse(context.responseBuilder.build()) // 500 Internal Server Error
+                }
+            }
 
             quitAndClose()
             return None
@@ -214,6 +219,8 @@ private class ResponseBuffer <: HeaderBuffer {
     private var head: ?NativeBuf = None
     private var size = 0
 
+    // The writer lock covers user writes, both upgrade handoffs and final
+    // detach. Idle release runs between requests, after sendResponse resets.
     func begin(conn: BufferedConn): Unit {
         if (conn.bufferedWriter.tcp.isSome()) {
             head = conn.bufferedWriter.headerWindow()
@@ -223,7 +230,9 @@ private class ResponseBuffer <: HeaderBuffer {
     // Only the initial window is borrowed from the connection. Grown
     // windows belong to this response and cannot survive a failed send.
     private func releaseExtra(): Unit {
-        if (let Some(w) <- head && w.size > WRITE_CHUNK_SIZE) {
+        let previous = head
+        head = None
+        if (let Some(w) <- previous && w.size > WRITE_CHUNK_SIZE) {
             w.release()
         }
     }
@@ -231,7 +240,6 @@ private class ResponseBuffer <: HeaderBuffer {
     func reset(): Unit {
         releaseExtra()
         size = 0
-        head = None
         data = Str.empty.raw
     }
 
@@ -247,17 +255,17 @@ private class ResponseBuffer <: HeaderBuffer {
         }
     }
 
-    // Server status codes are always three decimal digits. Reserve the
-    // delimiters and digits together without constructing a status string.
+    // Only three-digit codes fit the fixed-width representation.
     func statusLine(version: Protocol, status: UInt16): Unit {
         append(version.toString())
-        if (let Some(w) <- head && size + 5 <= w.size) {
+        if (let Some(w) <- head && status >= 100u16 && status <= 999u16 && size + 5 <= w.size) {
+            let p = w.ptr
             unsafe {
-                w.ptr.write(size, WS)
-                w.ptr.write(size + 1, b'0' + Byte(status / 100))
-                w.ptr.write(size + 2, b'0' + Byte(status / 10 % 10))
-                w.ptr.write(size + 3, b'0' + Byte(status % 10))
-                w.ptr.write(size + 4, WS)
+                p.write(size, WS)
+                p.write(size + 1, b'0' + Byte(status / 100))
+                p.write(size + 2, b'0' + Byte(status / 10 % 10))
+                p.write(size + 3, b'0' + Byte(status % 10))
+                p.write(size + 4, WS)
             }
             size += 5
         } else {
@@ -389,12 +397,21 @@ class HttpEngineConn1 <: HttpEngineConn & BodyProviderConn {
             }
             conn.waitForRequest()
             // 1. read request line
-            let (line, method, requestTarget, version) = readRequestLine()
+            let head = conn.bufferedReader.tryRequestHead(maxRequestHeaderSize)
+            let (line, method, requestTarget, version) = if (let Some((text, first, second, proto, _)) <- head) {
+                finishRequestLine(text[..second + 9], text[..first], text[first + 1..second], proto)
+            } else {
+                readRequestLine()
+            }
             // 2. read headers
             if (readHeaderTimeout != Duration.Max) {
                 readHeaderTimer = setReadHeaderTimout()
             }
-            let headers = readHeaderFields()
+            let headers = if (let Some((text, _, second, _, fields)) <- head) {
+                readOwnedFields(text, second + 11, fields)
+            } else {
+                readHeaderFields()
+            }
             readHeaderTimer.cancel()
             // check http header fields
             let (contentLength, chunked, expectContinue) = if (headers.simpleRequest()) {
@@ -514,6 +531,38 @@ class HttpEngineConn1 <: HttpEngineConn & BodyProviderConn {
         httpLogFinish(logger, LogLevel.DEBUG, buf)
     }
 
+    private func addField(headers: HttpHeaders, name: Str, id: Int64, value: String): Unit {
+        if (!value.isEmpty()) {
+            headers.add(name, id, value)
+        } else if (id == HDR_CONTENT_LENGTH || id == HDR_TRANSFER_ENCODING || id == HDR_HOST) {
+            throw HttpStatusException(HttpStatusCode.STATUS_BAD_REQUEST, "Empty ${name} header.")
+        }
+    }
+
+    // Slice only immutable text, with no native borrow across logger calls.
+    private func readOwnedFields(text: String, start: Int64, fields: Array<FieldSpan>): HttpHeaders {
+        let headers = HttpHeaders()
+        let debug = logger.enabled(LogLevel.DEBUG)
+        var pos = start
+        for (field in fields) {
+            let end = Int64(field.end)
+            if (debug) {
+                logField(text[pos..end])
+            }
+            let key = text[pos..Int64(field.colon)]
+            let id = Str(key).headerId()
+            let value = text[Int64(field.beg)..Int64(field.last)]
+            if (id >= 0 && !value.isEmpty()) {
+                headers.addKnown(id, value)
+            } else {
+                // toAsciiLower returns the original slice for lowercase keys.
+                addField(headers, Str(key.toAsciiLower()), id, value)
+            }
+            pos = end + 2
+        }
+        return headers
+    }
+
     func readHeaderFields(): HttpHeaders {
         let headers = HttpHeaders()
         var headerSize = 0
@@ -544,11 +593,7 @@ class HttpEngineConn1 <: HttpEngineConn & BodyProviderConn {
                     "Header count '${headerCount}' exceeds limit '${DEFAULT_MAX_HEADER_COUNT}'.")
             }
 
-            if (!value.isEmpty()) {
-                headers.add(name, id, value)
-            } else if (id == HDR_CONTENT_LENGTH || id == HDR_TRANSFER_ENCODING || id == HDR_HOST) {
-                throw HttpStatusException(HttpStatusCode.STATUS_BAD_REQUEST, "Empty ${name} header.")
-            }
+            addField(headers, name, id, value)
         }
         return headers
     }
@@ -587,6 +632,11 @@ class HttpEngineConn1 <: HttpEngineConn & BodyProviderConn {
      */
     func readRequestLine(): (String, String, URL, Protocol) {
         let (text, method, target, version) = requestParts()
+        finishRequestLine(text, method, target, version)
+    }
+
+    private func finishRequestLine(text: String, method: String, target: String, version: Protocol):
+        (String, String, URL, Protocol) {
         if (logger.enabled(LogLevel.DEBUG)) {
             let buf = httpLogStart(logConnId, "[HttpEngineConn1#readRequestLine] request line: ", text.size)
             buf.append(text)
@@ -1236,7 +1286,12 @@ class HttpEngineConn1 <: HttpEngineConn & BodyProviderConn {
                     .header("connection", "close")
                     .body(e.message)
                     .build()
-                writeResponse(response)
+                synchronized(ctx.writerMtx) {
+                    if (!ctx.upgraded && !ctx.responseFlushedByUser) {
+                        ctx.responded = true
+                        writeResponse(response)
+                    }
+                }
             }
             close()
             writeTimer.cancel()
