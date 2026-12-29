@@ -657,8 +657,8 @@ public class WebSocket {
                     // sending the Server's Opening Handshake
                     let acceptValue = generateAcceptValue(webSocketKey)
                     replyUpgradeResponse1(httpConn, subProtocol, acceptValue, responseHeader)
-                    // extract the conn and construct websocket
-                    let websocketConn = WebSocketConn1(httpConn.conn)
+                    // Detach server windows while preserving read-ahead bytes under writerMtx.
+                    let websocketConn = WebSocketConn1(httpConn.detachForUpgrade())
                     ctx.upgraded = true
                     WebSocket(websocketConn, subProtocol, false)
                 // server2_0

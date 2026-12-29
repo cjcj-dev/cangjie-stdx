@@ -226,6 +226,10 @@ public class DataModelStruct <: DataModel {
     /* Expected fields.size when fieldIndex was built/updated. */
     private var indexedSize: Int64 = 0
 
+    /* True once `fields` has been shared with external code (via init(list) or getFields()),
+     * so callers may mutate elements in place without changing fields.size. */
+    private var fieldsExposed: Bool = false
+
     /**
      * Create a new DataModelStruct object.
      * Construction without parameters.
@@ -246,6 +250,7 @@ public class DataModelStruct <: DataModel {
      */
     public init(list: ArrayList<Field>) {
         fields = list
+        fieldsExposed = true
     }
 
     /**
@@ -256,6 +261,8 @@ public class DataModelStruct <: DataModel {
      * @since 0.17.4
      */
     public func getFields(): ArrayList<Field> {
+        fieldsExposed = true
+        fieldIndex = None
         return fields
     }
 
@@ -336,7 +343,7 @@ public class DataModelStruct <: DataModel {
     public func add(fie: Field): DataModelStruct {
         let key = fie.getName()
         let size = fields.size
-        if (size > INDEX_THRESHOLD) {
+        if (!fieldsExposed && size > INDEX_THRESHOLD) {
             return addIndexed(fie, key)
         }
         let raw = unsafe { fields.getRawArray() }
@@ -362,7 +369,7 @@ public class DataModelStruct <: DataModel {
      */
     public func get(key: String): DataModel {
         let size = fields.size
-        if (size > INDEX_THRESHOLD) {
+        if (!fieldsExposed && size > INDEX_THRESHOLD) {
             return getIndexed(key)
         }
         let raw = unsafe { fields.getRawArray() }

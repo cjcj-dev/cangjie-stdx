@@ -92,6 +92,9 @@ class Inflate {
     }
 
     func inflate(outBuf: Array<UInt8>, outOffset: Int64, outLen: Int64, flush: FlushType): Int64 {
+        if (zlibStreamCPtr.isNull()) {
+            throw ZlibException("Zlib stream is closed.")
+        }
         unsafe {
             var nextAvailIn: UInt32 = 0
             var nextAvailOut: UInt32 = 0

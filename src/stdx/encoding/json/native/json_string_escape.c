@@ -58,11 +58,26 @@ int64_t CJ_JSON_ReplaceEscapeChar(const uint8_t* input, int64_t inputlen, uint8_
     return out - buffer;
 }
 
-// Match the fixed precision of CJ_CORE_Float64ToCPointer. If the output
-// does not fit, snprintf reports the required size without the terminator.
+// Format a finite double with full round-trip precision without rounding small
+// values like 1e-7 to 0. Try %.15g first for clean decimal spelling, falling
+// back to %.17g whenever strtod does not reproduce the exact IEEE-754 value.
 int64_t CJ_JSON_WriteBufferAppendFloat(uint8_t* buffer, int64_t capacity, double num)
 {
-    return snprintf((char*)buffer, (size_t)capacity, "%f", num);
+    char tmp[32];
+    int len = snprintf(tmp, sizeof(tmp), "%.15g", num);
+    if (len <= 0 || (size_t)len >= sizeof(tmp)) {
+        return -1;
+    }
+    if (strtod(tmp, NULL) != num) {
+        len = snprintf(tmp, sizeof(tmp), "%.17g", num);
+        if (len <= 0 || (size_t)len >= sizeof(tmp)) {
+            return -1;
+        }
+    }
+    if ((int64_t)len <= capacity) {
+        memcpy(buffer, tmp, (size_t)len);
+    }
+    return (int64_t)len;
 }
 
 int64_t CJ_JSON_WriteBufferAppendInt(uint8_t* buffer, const int64_t num)

@@ -359,8 +359,15 @@ private let refreshingDate = AtomicBool(false)
 
 func currentHttpDate(): CachedHttpDate {
     let cached = httpDate.load()
-    if (MonoTime.now() < cached.expires || !refreshingDate.compareAndSwap(false, true)) {
+    if (MonoTime.now() < cached.expires) {
         return cached
+    }
+    if (!refreshingDate.compareAndSwap(false, true)) {
+        let latest = httpDate.load()
+        if (MonoTime.now() < latest.expires) {
+            return latest
+        }
+        return CachedHttpDate()
     }
     try {
         // Another writer may have completed between the load and the CAS.

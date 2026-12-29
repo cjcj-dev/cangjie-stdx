@@ -628,7 +628,7 @@ class BufferedConn <: StreamingSocket {
     }
 
     func detachServerWindows(upgrading!: Bool = false): Unit {
-        if (bufferedReader.tcp.isNone()) {
+        if (bufferedReader.tcp.isNone() && bufferedWriter.tcp.isNone()) {
             return
         }
         bufferedReader.releaseWindow(preserve: upgrading)

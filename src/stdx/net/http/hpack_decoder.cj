@@ -203,10 +203,6 @@ class Decoder {
 
     private func decodeStringAt(b: Byte, block: Array<UInt8>, startPos: Int64, end: Int64): (String, Int64) {
         let (len, pos) = decodeIntAt(b, 7, block, startPos, end)
-        if (maxHeaderListSize != -1 && maxHeaderListSize < len) {
-            throw HpackException(
-                "Header string length '${len}' exceeds maximum header list size '${maxHeaderListSize}'.")
-        }
         let remaining = end - pos
         if (len > remaining) {
             throw HpackException(
@@ -214,12 +210,16 @@ class Decoder {
         }
         let nextPos = pos + len
         if ((b & 0x80u8) == 0x80u8) {
-            let outLen = decodeHuffmanRange(block, pos, nextPos)
+            let outLen = decodeHuffmanRange(block, pos, nextPos, maxHeaderListSize)
             try {
                 return (String.fromUtf8(huffBuf[..outLen]), nextPos)
             } catch (e: Exception) {
                 throw HpackException("Failed to decode header string: ${e.message}")
             }
+        }
+        if (maxHeaderListSize != -1 && len > maxHeaderListSize) {
+            throw HpackException(
+                "Header string length '${len}' exceeds maximum header list size '${maxHeaderListSize}'.")
         }
         try {
             return (String.fromUtf8(block[pos..nextPos]), nextPos)
@@ -228,10 +228,11 @@ class Decoder {
         }
     }
 
-    private func decodeHuffmanRange(block: Array<UInt8>, startPos: Int64, endPos: Int64): Int64 {
+    private func decodeHuffmanRange(block: Array<UInt8>, startPos: Int64, endPos: Int64, maxDecodedLen: Int64): Int64 {
         let len = endPos - startPos
         // Shortest HPACK Huffman code is 5 bits, so max decoded size is floor(len * 8 / 5).
-        let maxOut = ((len << 3) / 5) + 1
+        let rawMaxOut = ((len << 3) / 5) + 1
+        let maxOut = if (maxDecodedLen >= 0 && rawMaxOut > maxDecodedLen) { maxDecodedLen } else { rawMaxOut }
         if (huffBuf.size < maxOut) {
             var newCap = huffBuf.size << 1
             while (newCap < maxOut) {
@@ -247,6 +248,10 @@ class Decoder {
         for (i in startPos..endPos) {
             while (bufferLen + 8 > 64) {
                 let (rawByte, bitsLen) = QuickHuffman.decode(buffer)
+                if (maxDecodedLen >= 0 && outLen >= maxDecodedLen) {
+                    throw HpackException(
+                        "Header string length exceeds maximum header list size '${maxDecodedLen}'.")
+                }
                 out[outLen] = rawByte
                 outLen += 1
                 buffer <<= UInt64(bitsLen)
@@ -269,6 +274,10 @@ class Decoder {
             let (rawByte, bitsLen) = QuickHuffman.decode(buffer)
             if (bitsLen > bufferLen) {
                 throw HpackException("Huffman padding error: '${bufferLen}' bits left, code needs '${bitsLen}' bits.")
+            }
+            if (maxDecodedLen >= 0 && outLen >= maxDecodedLen) {
+                throw HpackException(
+                    "Header string length exceeds maximum header list size '${maxDecodedLen}'.")
             }
             out[outLen] = rawByte
             outLen += 1
@@ -293,19 +302,22 @@ private func decodeIntAt(b: Byte, n: Int64, block: Array<UInt8>, startPos: Int64
         return (value, startPos)
     }
     var pos = startPos
-    var m: Int64 = 1
-    var t: Int64
-    do {
+    var shift: Int64 = 0
+    while (true) {
         if (pos >= end) {
             throw HpackException("Failed to decode header block: unexpected end of data.")
         }
-        t = Int64(block[pos])
+        let t = Int64(block[pos])
         pos += 1
-        value += (t & 0x7F) * m
-        m <<= 7
-        if (m < 0) {
+        let part = t & 0x7F
+        if (shift >= 63 || part > ((Int64.Max - value) >> shift)) {
             throw HpackException("Failed to decode integer: value exceeds maximum representable size.")
         }
-    } while ((t & 0x80) == 0x80)
+        value += part << shift
+        if ((t & 0x80) == 0) {
+            break
+        }
+        shift += 7
+    }
     return (value, pos)
 }

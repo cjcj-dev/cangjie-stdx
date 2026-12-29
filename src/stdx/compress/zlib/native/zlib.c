@@ -60,6 +60,9 @@ extern int CJ_ZlibStreamEncode(z_stream* zlibStream, int flushType)
 extern int CJ_ZlibStreamEncodeStep(z_stream* zlibStream, z_const Bytef* nextIn, uInt availIn,
     Bytef* nextOut, uInt availOut, int flushType, uInt* outAvailIn, uInt* outAvailOut)
 {
+    if (zlibStream == NULL) {
+        return Z_STREAM_ERROR;
+    }
     zlibStream->next_in = nextIn;
     zlibStream->avail_in = availIn;
     zlibStream->next_out = nextOut;
@@ -72,6 +75,9 @@ extern int CJ_ZlibStreamEncodeStep(z_stream* zlibStream, z_const Bytef* nextIn, 
 
 extern int CJ_ZlibStreamEncodeFini(z_stream* zlibStream)
 {
+    if (zlibStream == NULL) {
+        return Z_STREAM_ERROR;
+    }
     return deflateEnd(zlibStream);
 }
 
@@ -88,6 +94,9 @@ extern int CJ_ZlibStreamDecode(z_stream* zlibStream, int flushType)
 extern int CJ_ZlibStreamDecodeStep(z_stream* zlibStream, z_const Bytef* nextIn, uInt availIn,
     Bytef* nextOut, uInt availOut, int flushType, uInt* outAvailIn, uInt* outAvailOut)
 {
+    if (zlibStream == NULL) {
+        return Z_STREAM_ERROR;
+    }
     zlibStream->next_in = nextIn;
     zlibStream->avail_in = availIn;
     zlibStream->next_out = nextOut;
@@ -100,5 +109,8 @@ extern int CJ_ZlibStreamDecodeStep(z_stream* zlibStream, z_const Bytef* nextIn, 
 
 extern int CJ_ZlibStreamDecodeFini(z_stream* zlibStream)
 {
+    if (zlibStream == NULL) {
+        return Z_STREAM_ERROR;
+    }
     return inflateEnd(zlibStream);
 }

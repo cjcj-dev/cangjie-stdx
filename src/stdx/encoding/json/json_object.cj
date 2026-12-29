@@ -80,10 +80,9 @@ func jsonPrimitiveToString<T>(value: T): String where T <: ToString {
 }
 
 func jsonFloatToString(value: Float64): String {
-    if (isJsonFloatInfinite(value)) {
-        throw JsonException("Failed to serialize JSON float.")
-    }
-    return value.toString()
+    let buff = WriteBuffer(32)
+    buff.append(value)
+    return bufferToString(buff)
 }
 
 func jsonArrayToFormattedString(
@@ -624,10 +623,9 @@ public class JsonFloat <: JsonValue {
 
     @When[local_mode_api == "on"]
     public exclave func toString(this @local?): String @local! {
-        if (isJsonFloatInfinite(value)) {
-            throw JsonException("Failed to serialize JSON float.")
-        }
-        value.toString()
+        let buff = WriteBuffer(32) @local!
+        buff.append(value)
+        bufferToString(buff)
     }
 
     /**

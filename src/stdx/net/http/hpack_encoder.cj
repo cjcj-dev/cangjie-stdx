@@ -15,6 +15,7 @@
 package stdx.net.http
 
 import std.collection.HashSet
+import std.sync.{AtomicBool, AtomicInt64, Mutex}
 import stdx.log.*
 
 /**
@@ -37,17 +38,31 @@ class Encoder {
      * Sensitive fields will set by user from decoder.
      */
     private let sensitiveFields = HashSet<String>()
+    private let hasSensitiveFields = AtomicBool(false)
 
     /**
      * For encoder, this value will set by peer by using the SETTINGS_MAX_HEADER_LIST_SIZE.
      * The initial value of this setting is unlimited.
      */
-    var maxHeaderListSize = -1
+    private let _maxHeaderListSize = AtomicInt64(-1)
+    mut prop maxHeaderListSize: Int64 {
+        get() {
+            return _maxHeaderListSize.load()
+        }
+        set(v) {
+            _maxHeaderListSize.store(v)
+        }
+    }
 
     /**
-     * New size should be encoded at the begining of the first HeaderBlock.
+     * Pending dynamic table size updates from SETTINGS frames, serialized between
+     * reader (onSettingsRead) and writer (encodeTo). Tracks both the minimum size
+     * reached between blocks and the final target size per RFC 7541 §4.2.
      */
-    private var headerTableSizeChanged = false
+    private let settingsMtx = Mutex()
+    private let hasPendingTableSize = AtomicBool(false)
+    private var pendingMinTableSize: Int64 = 4096
+    private var pendingTargetTableSize: Int64 = 4096
 
     // Reusable scratch buffer for direct integer/string/Huffman encoding.
     private var buf = Array<Byte>(256, repeat: 0)
@@ -89,7 +104,8 @@ class Encoder {
     func encodeTo(headerList: Iterable<(String, String)>, writer: FieldsWriter): Unit {
         bufPos = 0
         let trace = logger.enabled(LogLevel.TRACE)
-        let hasSensitive = !sensitiveFields.isEmpty()
+        let hasSensitive = hasSensitiveFields.load()
+        let maxListSize = _maxHeaderListSize.load()
 
         // cjlint-ignore -start !G.OTH.03
         /*
@@ -104,21 +120,38 @@ class Encoder {
          *  +---+---------------------------+
          */
         // cjlint-ignore -end
-        if (headerTableSizeChanged) {
-            writeInt(headerTable.headerTableSize, 0x20u8, 5)
-            headerTableSizeChanged = false
+        if (hasPendingTableSize.load()) {
+            var sizeChanged = false
+            var minSize: Int64 = 0
+            var targetSize: Int64 = 0
+            synchronized(settingsMtx) {
+                if (hasPendingTableSize.load()) {
+                    sizeChanged = true
+                    minSize = pendingMinTableSize
+                    targetSize = pendingTargetTableSize
+                    hasPendingTableSize.store(false)
+                }
+            }
+            if (sizeChanged) {
+                if (minSize < targetSize) {
+                    headerTable.headerTableSize = minSize
+                    writeInt(minSize, 0x20u8, 5)
+                }
+                headerTable.headerTableSize = targetSize
+                writeInt(targetSize, 0x20u8, 5)
+            }
         }
 
         var totalHeaderListSize: Int64 = 0 // headerSize = name.size + value.size + 32
 
         for (field in headerList) {
             // check total header list size
-            if (maxHeaderListSize != -1) {
+            if (maxListSize != -1) {
                 totalHeaderListSize += fieldSize(field) // k.size + v.size + 32
-                if (totalHeaderListSize > maxHeaderListSize) {
+                if (totalHeaderListSize > maxListSize) {
                     bufPos = 0
                     throw HpackException(
-                        "Total header list size '${totalHeaderListSize}' exceeds maximum '${maxHeaderListSize}'.")
+                        "Total header list size '${totalHeaderListSize}' exceeds maximum '${maxListSize}'.")
                 }
             }
 
@@ -224,30 +257,57 @@ class Encoder {
     }
 
     func setHeaderTableSizeLimit(limit: Int64): Unit {
-        this.headerTableSizeLimit = limit
-        headerTable.headerTableSize = limit
+        synchronized(settingsMtx) {
+            this.headerTableSizeLimit = limit
+            headerTable.headerTableSize = limit
+            if (hasPendingTableSize.load()) {
+                if (pendingMinTableSize > limit) {
+                    pendingMinTableSize = limit
+                }
+                if (pendingTargetTableSize > limit) {
+                    pendingTargetTableSize = limit
+                }
+            }
+        }
     }
 
     func receiveSettingsHeaderTableSize(settings: Int64): Unit {
-        let newMaxSize = min(settings, this.headerTableSizeLimit)
-
-        headerTable.headerTableSize = newMaxSize
-        headerTableSizeChanged = true
+        synchronized(settingsMtx) {
+            let newMaxSize = min(settings, this.headerTableSizeLimit)
+            if (!hasPendingTableSize.load()) {
+                pendingMinTableSize = newMaxSize
+                pendingTargetTableSize = newMaxSize
+                hasPendingTableSize.store(true)
+            } else {
+                if (newMaxSize < pendingMinTableSize) {
+                    pendingMinTableSize = newMaxSize
+                }
+                pendingTargetTableSize = newMaxSize
+            }
+        }
     }
 
     func setSensitive(headerField: HeaderField) {
-        sensitiveFields.add(headerField[0])
+        synchronized(settingsMtx) {
+            sensitiveFields.add(headerField[0])
+            hasSensitiveFields.store(true)
+        }
     }
 
     func setInsensitive(headerField: HeaderField) {
-        sensitiveFields.remove(headerField[0])
+        synchronized(settingsMtx) {
+            sensitiveFields.remove(headerField[0])
+            hasSensitiveFields.store(!sensitiveFields.isEmpty())
+        }
     }
 
     func isSensitiveKey(key: String): Bool {
-        if (sensitiveFields.isEmpty()) {
+        if (!hasSensitiveFields.load()) {
             return false
         }
-        return sensitiveFields.contains(key.toAsciiLower())
+        synchronized(settingsMtx) {
+            return sensitiveFields.contains(key.toAsciiLower())
+        }
     }
 
     private func ensureCap(needed: Int64): Unit {

@@ -164,8 +164,8 @@ public class CompressInputStream <: InputStream {
         if (closed) {
             return
         }
-        deflater.deflateEnd()
         closed = true
+        deflater.deflateEnd()
     }
 }
 
@@ -258,13 +258,13 @@ public class CompressOutputStream <: OutputStream {
         if (closed) {
             return
         }
+        closed = true
         try {
             if (writeStarted) {
                 finishDeflate()
             }
         } finally {
             deflater.deflateEnd()
-            closed = true
         }
     }
 
@@ -427,8 +427,8 @@ public class DecompressInputStream <: InputStream {
         if (closed) {
             return
         }
-        inflater.inflateEnd()
         closed = true
+        inflater.inflateEnd()
     }
 
     private func onOutputProduced(produced: Int64): Unit {
@@ -554,6 +554,7 @@ public class DecompressOutputStream <: OutputStream {
         if (closed) {
             return
         }
+        closed = true
         try {
             if (writeStarted) {
                 finishInflate()
@@ -566,7 +567,6 @@ public class DecompressOutputStream <: OutputStream {
             }
         } finally {
             inflater.inflateEnd()
-            closed = true
         }
     }
 

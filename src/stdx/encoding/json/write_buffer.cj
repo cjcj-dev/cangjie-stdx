@@ -172,9 +172,8 @@ class WriteBuffer {
         if (isJsonFloatInfinite(fl)) {
             throw JsonException("Failed to serialize JSON float.")
         }
-        // Most fixed-point values fit in the remaining capacity. A large
-        // exponent can require over 300 bytes, so retry after growing.
-        checkAndExpend(24)
+        // Shortest round-trip %.15g/%.17g fits in <= 24 bytes (e.g. -1.7976931348623157e+308).
+        checkAndExpend(32)
         while (true) {
             let space = _buffer.size - _size
             let len = unsafe {
@@ -186,17 +185,11 @@ class WriteBuffer {
             if (len <= 0) {
                 throw JsonException("Failed to serialize JSON float.")
             }
-            if (len < space) {
+            if (len <= space) {
                 _size += len
                 break
             }
-            checkAndExpend(len + 1)
-        }
-        while (_buffer[_size - 1] == b'0') {
-            _size--
-        }
-        if (_buffer[_size - 1] == b'.') {
-            _size--
+            checkAndExpend(len)
         }
         return this
     }
@@ -342,9 +335,8 @@ class WriteBuffer {
         if (isJsonFloatInfinite(fl)) {
             throw JsonException("Failed to serialize JSON float.")
         }
-        // Most fixed-point values fit in the remaining capacity. A large
-        // exponent can require over 300 bytes, so retry after growing.
-        checkAndExpend(24)
+        // Shortest round-trip %.15g/%.17g fits in <= 24 bytes (e.g. -1.7976931348623157e+308).
+        checkAndExpend(32)
         while (true) {
             let space = _buffer.size - _size
             let len = unsafe {
@@ -356,17 +348,11 @@ class WriteBuffer {
             if (len <= 0) {
                 throw JsonException("Failed to serialize JSON float.")
             }
-            if (len < space) {
+            if (len <= space) {
                 _size += len
                 break
             }
-            checkAndExpend(len + 1)
-        }
-        while (_buffer[_size - 1] == b'0') {
-            _size--
-        }
-        if (_buffer[_size - 1] == b'.') {
-            _size--
+            checkAndExpend(len)
         }
         this
     }

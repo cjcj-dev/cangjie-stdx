@@ -123,7 +123,7 @@ func json() {
     let many = String(Array<Rune>(2047, repeat: r'\n')) + "x"
     check(stream(many, false) == JsonString(many).toString(), "dense escapes")
     let numbers = JsonValue.fromStr("[-9223372036854775808,9223372036854775807,0,-0.0,1.23456789]")
-    check(numbers.toString() == "[-9223372036854775808,9223372036854775807,0,-0,1.234568]", "number formats")
+    check(numbers.toString() == "[-9223372036854775808,9223372036854775807,0,-0,1.23456789]", "number formats")
     for (bad in ["00", "-01", "-", "9223372036854775808", "-9223372036854775809", "18446744073709551616"]) {
         try {
             JsonValue.fromStr("[" + bad + "]")
@@ -131,7 +131,7 @@ func json() {
         } catch (_: JsonException) { checks++ }
     }
     let huge = JsonValue.fromStr("[1e300,2]").toString()
-    check(huge.size == 305 && huge.endsWith(",2]"), "float buffer growth")
+    check(JsonValue.fromStr(huge).asArray()[0].asFloat().getValue() == 1e300 && huge.endsWith(",2]"), "float buffer growth")
     let doc = JsonValue.fromStr(#"{"nested":[{"name":"\ud83d\ude00"},true,null,["\t","\\"]]} "#)
     check(JsonValue.fromStr(doc.toJsonString()).toString() == doc.toString(), "nested pretty roundtrip")
     let deep = String(Array<Rune>(101, repeat: r'[')) + String(Array<Rune>(101, repeat: r']'))

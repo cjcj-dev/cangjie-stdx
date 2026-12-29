@@ -598,7 +598,13 @@ public class HttpRequest <: ToString {
      */
     public prop isPersistent: Bool {
         get() {
-            return !(_headers?.connectionContains("close") ?? false)
+            if (_headers?.connectionContains("close") ?? false) {
+                return false
+            }
+            if (_version == HTTP1_0) {
+                return _headers?.connectionContains("keep-alive") ?? false
+            }
+            return true
         }
     }
 

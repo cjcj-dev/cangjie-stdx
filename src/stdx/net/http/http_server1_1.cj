@@ -26,6 +26,7 @@ private func lengthText(size: Int64): String {
 
 class HttpServer1 <: ProtocolService {
     var quit = false
+    var upgraded = false
     let httpConn: HttpEngineConn1
     var keepAliveTimer = HttpTimer.empty
 
@@ -49,6 +50,11 @@ class HttpServer1 <: ProtocolService {
             keepAliveTimer.cancel()
             synchronized(httpConn.writerMtx) {
                 httpConn.conn.detachServerWindows()
+            }
+            if (!upgraded && !httpConn.isClosed()) {
+                try {
+                    httpConn.close()
+                } catch (_: Exception) {}
             }
         }
     }
@@ -113,6 +119,7 @@ class HttpServer1 <: ProtocolService {
         }
 
         if (context.upgraded) {
+            upgraded = true
             quit = true // quit only
             return
         }
@@ -182,9 +189,6 @@ class HttpServer1 <: ProtocolService {
     }
 
     func keepAlive(request: HttpRequest): Bool {
-        if (request.version == HTTP1_0) {
-            return request.headers.connectionContains("keep-alive")
-        }
         return request.isPersistent
     }
 
@@ -318,10 +322,14 @@ class HttpEngineConn1 <: HttpEngineConn & BodyProviderConn {
         }
     }
 
-    public func getSocket(): StreamingSocket {
+    func detachForUpgrade(): BufferedConn {
         writeTimer.cancel()
         conn.detachServerWindows(upgrading: true)
         return conn
+    }
+
+    public func getSocket(): StreamingSocket {
+        return detachForUpgrade()
     }
 
     public func closeConn(): Unit {
