@@ -62,49 +62,81 @@ extend TlsContext {
     private func signCallbackWrapper(): CKeylessSignCallback {
         return {
             key: CString, alg: CString, digestPtr: CPointer<Byte>, digestLen: Int64, written: CPointer<Int64> =>
-                let (signCb, _) = TlsSocket.keylessCallback.get(key.toString()) ?? throw TlsException("Keyless sign callback not found.")
-
-                let digest = Array<Byte>(digestLen, repeat: 0)
-                for (i in 0..digestLen) {
-                    unsafe { digest[i] = digestPtr.read(i) }
-                }
-
-                var signature: Array<Byte> = signCb(digest)
-                let sigPtr = unsafe { LibC.malloc<Byte>(count: signature.size) }
-
-                unsafe {
-                    for (i in 0..signature.size) {
-                        sigPtr.write(i, signature[i])
+                try {
+                    if (key.isNull() || written.isNull() || digestLen < 0 || (digestLen > 0 && digestPtr.isNull())) {
+                        return CPointer<Byte>()
+                    }
+                    let (signCb, _) = match (TlsSocket.keylessCallback.get(key.toString())) {
+                        case Some(entry) => entry
+                        case None => return CPointer<Byte>()
                     }
 
-                    written.write(signature.size)
+                    let digest = Array<Byte>(digestLen, repeat: 0)
+                    for (i in 0..digestLen) {
+                        unsafe { digest[i] = digestPtr.read(i) }
+                    }
+
+                    var signature: Array<Byte> = signCb(digest)
+                    let allocCount = if (signature.size > 0) { signature.size } else { 1 }
+                    let sigPtr = unsafe { LibC.malloc<Byte>(count: allocCount) }
+                    if (sigPtr.isNull()) {
+                        return CPointer<Byte>()
+                    }
+
+                    unsafe {
+                        for (i in 0..signature.size) {
+                            sigPtr.write(i, signature[i])
+                        }
+                        written.write(signature.size)
+                    }
+                    return sigPtr
+                } catch (_: Exception) {
+                    return CPointer<Byte>()
                 }
-                return sigPtr
         }
     }
 
     private func decryptCallbackWrapper(): CKeylessDecryptCallback {
         return {
             key: CString, ciphertextPtr: CPointer<Byte>, ciphertextLen: Int64, written: CPointer<Int64> =>
-                let (_, decryptCbOpt) = TlsSocket.keylessCallback.get(key.toString()) ?? throw TlsException("Keyless decrypt callback not found.")
-                let decryptCb = decryptCbOpt ?? throw TlsException("Keyless decrypt callback not provided.")
-
-                let ciphertext = Array<Byte>(ciphertextLen, repeat: 0)
-                for (i in 0..ciphertextLen) {
-                    unsafe { ciphertext[i] = ciphertextPtr.read(i) }
-                }
-                let plain: Array<Byte> = decryptCb(ciphertext)
-                let cipherPtr = unsafe { LibC.malloc<Byte>(count: plain.size) }
-
-                unsafe {
-                    for (i in 0..plain.size) {
-                        cipherPtr.write(i, plain[i])
+                try {
+                    if (key.isNull() || written.isNull() || ciphertextLen < 0 || (ciphertextLen > 0 && ciphertextPtr.isNull())) {
+                        return CPointer<Byte>()
                     }
-                    written.write(plain.size)
-                }
-                plain.fill(0)
-                return cipherPtr
+                    let (_, decryptCbOpt) = match (TlsSocket.keylessCallback.get(key.toString())) {
+                        case Some(entry) => entry
+                        case None => return CPointer<Byte>()
+                    }
+                    let decryptCb = match (decryptCbOpt) {
+                        case Some(cb) => cb
+                        case None => return CPointer<Byte>()
+                    }
 
+                    let ciphertext = Array<Byte>(ciphertextLen, repeat: 0)
+                    for (i in 0..ciphertextLen) {
+                        unsafe { ciphertext[i] = ciphertextPtr.read(i) }
+                    }
+                    let plain: Array<Byte> = decryptCb(ciphertext)
+                    try {
+                        let allocCount = if (plain.size > 0) { plain.size } else { 1 }
+                        let cipherPtr = unsafe { LibC.malloc<Byte>(count: allocCount) }
+                        if (cipherPtr.isNull()) {
+                            return CPointer<Byte>()
+                        }
+
+                        unsafe {
+                            for (i in 0..plain.size) {
+                                cipherPtr.write(i, plain[i])
+                            }
+                            written.write(plain.size)
+                        }
+                        return cipherPtr
+                    } finally {
+                        plain.fill(0)
+                    }
+                } catch (_: Exception) {
+                    return CPointer<Byte>()
+                }
         }
     }
 

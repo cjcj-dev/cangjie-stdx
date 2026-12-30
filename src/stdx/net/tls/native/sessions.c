@@ -54,7 +54,14 @@ extern int CJ_TLS_DYN_SetSession(SSL* stream, SSL_SESSION* session, DynMsg* dynM
 
     if (DYN_SSL_SESSION_is_resumable(session, dynMsg) == 0) {
         SSL_SESSION* copy = CopySession(session, dynMsg);
-        int result = CJ_TLS_DYN_SetSession(stream, copy, dynMsg);
+        if (copy == NULL) {
+            return 1;
+        }
+        int result = 1;
+        if (DYN_SSL_SESSION_is_resumable(copy, dynMsg) != 0 &&
+            DYN_SSL_set_session(stream, copy, dynMsg) != 0) {
+            result = 0;
+        }
         DYN_SSL_SESSION_free(copy, dynMsg);
         return result;
     }
@@ -74,7 +81,14 @@ extern int CJ_TLS_DYN_AddSession(SSL_CTX* ctx, SSL_SESSION* session, DynMsg* dyn
 
     if (DYN_SSL_SESSION_is_resumable(session, dynMsg) == 0) {
         SSL_SESSION* copy = CopySession(session, dynMsg);
-        int result = CJ_TLS_DYN_AddSession(ctx, copy, dynMsg);
+        if (copy == NULL) {
+            return 1;
+        }
+        int result = 1;
+        if (DYN_SSL_SESSION_is_resumable(copy, dynMsg) != 0 &&
+            DYN_SSL_CTX_add_session(ctx, copy, dynMsg) != 0) {
+            result = 0;
+        }
         DYN_SSL_SESSION_free(copy, dynMsg);
         return result;
     }

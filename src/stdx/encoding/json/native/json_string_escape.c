@@ -187,35 +187,41 @@ int64_t CJ_JSON_WriteBufferAppendUint(uint8_t* buffer, const uint64_t num)
 
 int64_t CJ_JSON_StringEscapeCharNumGet(const uint8_t* input, int64_t strlen, bool htmlSafe)
 {
+    if (input == NULL || strlen <= 0) {
+        return 0;
+    }
+
     const uint8_t* inputPointer;
     int64_t len = strlen;
-    uint32_t escapeCharacters = 0;
+    int64_t escapeCharacters = 0;
 
     for (inputPointer = input; len > 0; inputPointer++, len--) {
+        int64_t add = 0;
         if (*inputPointer == 127) { // ASCII 127 is DEL
-            escapeCharacters += 5;  // 5 is the size need to add
+            add = 5;  // 5 is the size need to add
+        } else if ((*inputPointer >= 32) && (*inputPointer != '\"') && (*inputPointer != '\\') && ((!htmlSafe && *inputPointer == '&') || *inputPointer != '&')) {
+            // ASCII code over 32 don't need escape
             continue;
+        } else {
+            switch (*inputPointer) {
+                case '\r':
+                case '\f':
+                case '\t':
+                case '\b':
+                case '\n':
+                case '\"':
+                case '\\':
+                    add = 1;
+                    break;
+                default:
+                    add = 5; // 5 is the size need to add
+                    break;
+            }
         }
-
-        // ASCII code over 32 don't need escape
-        if ((*inputPointer >= 32) && (*inputPointer != '\"') && (*inputPointer != '\\') && ((!htmlSafe && *inputPointer == '&') || *inputPointer != '&')) {
-            continue;
+        if (escapeCharacters > INT64_MAX - add) {
+            return -1;
         }
-
-        switch (*inputPointer) {
-            case '\r':
-            case '\f':
-            case '\t':
-            case '\b':
-            case '\n':
-            case '\"':
-            case '\\':
-                escapeCharacters++;
-                break;
-            default:
-                escapeCharacters += 5; // 5 is the size need to add
-                break;
-        }
+        escapeCharacters += add;
     }
     return escapeCharacters;
 }

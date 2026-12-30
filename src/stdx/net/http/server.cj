@@ -494,6 +494,7 @@ public class Server { // cjlint-ignore !G.ENU.01
     private var _connId: UInt64 = 0
     private var callBackMutex = Mutex()
 
+    let h2PoolMutex = Mutex()
     var streamPools: ?ConcurrentRingPool<PutSafeRingPool<Any>> = None
     var arrayPool: ?ArrayPool = None
 
@@ -1042,8 +1043,10 @@ public class Server { // cjlint-ignore !G.ENU.01
             } else {
                 closeDirectConns(false)
             }
-            streamPools?.close()
-            arrayPool?.close()
+            synchronized(h2PoolMutex) {
+                streamPools?.close()
+                arrayPool?.close()
+            }
             if (logger.enabled(LogLevel.DEBUG)) {
                 httpLogDebug(logger, "[Server#close] Server closed")
             }
@@ -1073,8 +1076,10 @@ public class Server { // cjlint-ignore !G.ENU.01
             } else {
                 closeDirectConns(true)
             }
-            streamPools?.close()
-            arrayPool?.close()
+            synchronized(h2PoolMutex) {
+                streamPools?.close()
+                arrayPool?.close()
+            }
             if (logger.enabled(LogLevel.DEBUG)) {
                 httpLogDebug(logger, "[Server#closeGracefully] Server closed")
             }

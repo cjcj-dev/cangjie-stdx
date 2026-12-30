@@ -22,7 +22,7 @@
 #include "opensslSymbols.h"
 #include "provider.h"
 
-static KeylessProviderCtx* PROVIDER_CTX = NULL;
+static _Atomic(KeylessProviderCtx*) PROVIDER_CTX = NULL;
 
 static __thread DynMsg THREAD_DYNMSG; // Auto be freed in thread exit
 static __thread int THREAD_DYN_MSG_SET = 0;
@@ -133,7 +133,7 @@ __attribute__((visibility("hidden"))) KeylessRemoteSignCb KeylessLookupSignCb(co
         return NULL;
     }
 
-    KeylessProviderCtx* ctx = PROVIDER_CTX;
+    KeylessProviderCtx* ctx = atomic_load(&PROVIDER_CTX);
     if (!ctx) {
         return NULL;
     }
@@ -155,7 +155,7 @@ __attribute__((visibility("hidden"))) KeylessRemoteDecryptCb KeylessLookupDecryp
         return NULL;
     }
 
-    KeylessProviderCtx* ctx = PROVIDER_CTX;
+    KeylessProviderCtx* ctx = atomic_load(&PROVIDER_CTX);
     if (!ctx) {
         return NULL;
     }
@@ -177,7 +177,7 @@ static void KeylessRegisterSignCallback(const char* keyId, KeylessRemoteSignCb c
         return;
     }
 
-    KeylessProviderCtx* ctx = PROVIDER_CTX;
+    KeylessProviderCtx* ctx = atomic_load(&PROVIDER_CTX);
     if (!ctx) {
         HandleError(exception, "Provider context not ready for sign callback registration", dynMsg);
         return;
@@ -197,7 +197,7 @@ static void KeylessRegisterDecryptCallback(const char* keyId, KeylessRemoteDecry
         return;
     }
 
-    KeylessProviderCtx* ctx = PROVIDER_CTX;
+    KeylessProviderCtx* ctx = atomic_load(&PROVIDER_CTX);
     if (!ctx) {
         HandleError(exception, "Provider context not ready for decrypt callback registration", dynMsg);
         return;
@@ -236,7 +236,7 @@ static void* KeylessProviderNewctx(OSSL_LIB_CTX* libctx, const OSSL_DISPATCH* in
         return NULL;
     }
     ctx->callbacks = NULL;
-    PROVIDER_CTX = ctx;
+    atomic_store(&PROVIDER_CTX, ctx);
     return ctx;
 }
 
@@ -251,11 +251,10 @@ static void KeylessProviderFreectx(void* vctx)
     if (!ctx) {
         return;
     }
+    KeylessProviderCtx* expected = ctx;
+    atomic_compare_exchange_strong(&PROVIDER_CTX, &expected, NULL);
     KeylessClearCallbacks(ctx);
     pthread_rwlock_destroy(&ctx->callbackLock);
-    if (PROVIDER_CTX == ctx) {
-        PROVIDER_CTX = NULL;
-    }
     DYN_OPENSSL_secure_free(ctx, NULL);
 }
 

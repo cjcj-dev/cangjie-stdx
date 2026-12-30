@@ -156,7 +156,7 @@ cleanup:
 __attribute__((visibility("hidden"))) char* GetCertSha256Hex(const X509* crt)
 {
     const size_t bufSize = 65; // 64 hex chars + null terminator
-    char* buf = (char*)malloc(bufSize);
+    char* buf = (char*)calloc(bufSize, sizeof(char));
     if (buf == NULL) {
         return NULL;
     }
@@ -166,17 +166,7 @@ __attribute__((visibility("hidden"))) char* GetCertSha256Hex(const X509* crt)
         return NULL;
     }
 
-    DynMsg* dynMsg = KeylessProviderGetThreadDynMsg();
-    char* out = DYN_OPENSSL_secure_malloc(bufSize, dynMsg);
-    KeylessCheckDynMsg(dynMsg, "GetCertSha256Hex");
-    if (!out) {
-        free(buf);
-        return NULL;
-    }
-    memcpy(out, buf, bufSize);
-    free(buf);
-
-    return out;
+    return buf;
 }
 
 extern char* CJ_TLS_GetCertId(const unsigned char* der, size_t len)

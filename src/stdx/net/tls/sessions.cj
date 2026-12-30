@@ -495,6 +495,7 @@ struct WaitQueueEntry {
 struct SessionStore {
     private let sessions: ConcurrentHashMap<SessionKey, SessionHolder>
     private let queue: ArrayBlockingQueue<WaitQueueEntry>
+    private let watchdogArmed = AtomicBool(false)
 
     SessionStore(
         let capacity!: Int64,
@@ -556,22 +557,55 @@ struct SessionStore {
         }
     }
 
-    private func ensureWatchdog() {
-        if (let Some(next) <- queue.peek()) {
-            let timeToWait = next.remaining(timeout)
-            Timer.after(timeToWait) {
-                // here we may actually remove wrong session
-                // because of concurrency with put doing remove if the queue if full
-                // but we don't care as lost sessions is not dramatic failure but just
-                // a little bit unfortunate
-                // we need queue.tryDequeue(box) to workaround it
-                if (let Some(removed) <- queue.tryRemove()) {
-                    // even if we removed wrong session from the queue
-                    // we must remove it from the map to avoid leak
-                    sessions.remove(removed.key)
-                }
-                return None
+    private func ensureWatchdog(): Unit {
+        while (true) {
+            if (!watchdogArmed.compareAndSwap(false, true)) {
+                return
             }
+            var armed = false
+            try {
+                while (let Some(next) <- queue.peek()) {
+                    let timeToWait = next.remaining(timeout)
+                    if (timeToWait <= Duration.Zero) {
+                        if (let Some(removed) <- queue.tryRemove()) {
+                            sessions.remove(removed.key)
+                        }
+                        continue
+                    }
+                    Timer.after(timeToWait) {
+                        evictExpiredAndRearm()
+                        return None
+                    }
+                    armed = true
+                    break
+                }
+            } finally {
+                if (!armed) {
+                    watchdogArmed.store(false)
+                }
+            }
+            if (armed || queue.peek().isNone()) {
+                return
+            }
+        }
+    }
+
+    private func evictExpiredAndRearm(): Unit {
+        try {
+            while (let Some(head) <- queue.peek()) {
+                if (head.age >= timeout) {
+                    if (let Some(removed) <- queue.tryRemove()) {
+                        sessions.remove(removed.key)
+                    }
+                } else {
+                    break
+                }
+            }
+        } finally {
+            watchdogArmed.store(false)
+        }
+        if (queue.peek().isSome()) {
+            ensureWatchdog()
         }
     }
 }

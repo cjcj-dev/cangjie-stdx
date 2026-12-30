@@ -13,7 +13,7 @@ import stdx.crypto.x509.*
 import stdx.crypto.common.*
 import std.net.{StreamingSocket, SocketAddress}
 import std.sync.*
-import std.collection.HashMap
+import std.collection.concurrent.ConcurrentHashMap
 
 foreign {
     /* For keyless provider */
@@ -28,7 +28,7 @@ foreign {
 public class TlsSocket <: TlsConnection & Equatable<TlsSocket> & Hashable {
     private static let idCounter = AtomicInt64(1)
 
-    static var keylessCallback = HashMap<String, (KeylessSignFunc, ?KeylessDecryptFunc)>()
+    static let keylessCallback = ConcurrentHashMap<String, (KeylessSignFunc, ?KeylessDecryptFunc)>()
 
     static let defaultTimeout: Duration = Duration.second * 30
 
@@ -91,8 +91,14 @@ public class TlsSocket <: TlsConnection & Equatable<TlsSocket> & Hashable {
             let cp = acquireArrayRawData(data)
             let keyId = CJ_TLS_GetCertId(cp.pointer, data.size)
             releaseArrayRawData(cp)
-            TlsSocket.keylessCallback.add(keyId.toString(), (serverConfig._keylessSignFunc, serverConfig._keylessDecryptFunc))
-            LibC.free(keyId)
+            if (keyId.isNull()) {
+                throw TlsException("Failed to derive keyless certificate identifier.")
+            }
+            try {
+                TlsSocket.keylessCallback.add(keyId.toString(), (serverConfig._keylessSignFunc, serverConfig._keylessDecryptFunc))
+            } finally {
+                LibC.free(keyId)
+            }
         }
 
         TlsSocket(socket, HandshakeConfig.KeylessServer(serverConfig, None))

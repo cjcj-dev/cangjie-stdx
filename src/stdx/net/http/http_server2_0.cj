@@ -126,24 +126,24 @@ class HttpServer2 <: ProtocolService {
         remoteAddress = conn.socket.remoteAddress
         storeLocalSettings()
 
-        // stream pool
-        if (server.streamPools.isNone() && server.maxConcurrentStreams > 0) {
-            server.streamPools = ConcurrentRingPool<PutSafeRingPool<Any>>(
-                MAX_STREAM_POOLS_CAPACITY,
-                STREAM_POOLS_THRESHOLD,
-                newFn: {=> PutSafeRingPool<Any>(MAX_STREAM_POOL_CAPACITY, newFn: {=> Stream()})}
-            )
+        // stream pool & array pool
+        let (sp, ap) = synchronized(server.h2PoolMutex) {
+            if (!server.quit.load()) {
+                if (server.streamPools.isNone() && server.maxConcurrentStreams > 0) {
+                    server.streamPools = ConcurrentRingPool<PutSafeRingPool<Any>>(
+                        MAX_STREAM_POOLS_CAPACITY,
+                        STREAM_POOLS_THRESHOLD,
+                        newFn: {=> PutSafeRingPool<Any>(MAX_STREAM_POOL_CAPACITY, newFn: {=> Stream()})}
+                    )
+                }
+                if (server.arrayPool.isNone()) {
+                    server.arrayPool = ArrayPool(MAX_ARRAY_POOL_CAPACITY, ARRAY_POOL_THRESHOLD)
+                }
+            }
+            (server.streamPools, server.arrayPool)
         }
-        streamPool = server.streamPools?.get()
-
-        // array pool
-        match (server.arrayPool) {
-            case Some(v) => this.arrayPool = v
-            case None =>
-                let v = ArrayPool(MAX_ARRAY_POOL_CAPACITY, ARRAY_POOL_THRESHOLD)
-                server.arrayPool = v
-                this.arrayPool = v
-        }
+        streamPool = sp?.get()
+        this.arrayPool = ap
 
         // start threads
         let connId = ThreadContext.connId

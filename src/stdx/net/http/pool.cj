@@ -8,24 +8,22 @@
 
 package stdx.net.http
 
-import std.sync.{AtomicInt64, AtomicUInt64, Timer, AtomicBool}
+import std.sync.{AtomicInt64, Timer, Mutex}
 
 interface Pool<T> {
     func put(e: T): Unit
     func get(): T
 }
 
-// concurrently safe, lock free
-// max capacity is UInt32.Max
-// for cases when put on one thread and get on another
+// Multi-producer, multi-consumer thread-safe object pool with periodic cleanup.
 class ConcurrentRingPool<T> <: Pool<T> {
+    private let lock = Mutex()
     var ring: ?ConcurrentRing<T>
     var victim: ?ConcurrentRing<T> = None
     let capacity: Int64
     let threshold: Int64
     let newFn: () -> T
     let resetFn: ?((T) -> Unit)
-    let putLock = AtomicBool(false)
     var timer: ?Timer = None
     var needClean = true
 
@@ -39,59 +37,57 @@ class ConcurrentRingPool<T> <: Pool<T> {
     }
 
     func clean(): Unit {
-        if (!needClean) {
-            needClean = true
+        synchronized(lock) {
+            if (!needClean) {
+                needClean = true
 
-            if (let Some(r) <- ring) {
-                if (r.size > threshold) {
+                if (let Some(r) <- ring) {
+                    if (r.size > threshold) {
+                        victim = ring
+                        ring = None
+                        return
+                    }
+                }
+            } else {
+                if (let Some(r) <- ring) {
                     victim = ring
                     ring = None
                     return
                 }
             }
-        } else {
-            if (let Some(r) <- ring) {
-                victim = ring
-                ring = None
-                return
-            }
+            victim = None
         }
-        victim = None
     }
 
     public func put(elem: T): Unit {
-        if (needClean) {
+        let targetRing = synchronized(lock) {
             needClean = false
-        }
-        while (true) {
             match (ring) {
+                case Some(r) => r
                 case None =>
-                    if (!putLock.compareAndSwap(false, true)) {
-                        continue
-                    }
-                    ring = ConcurrentRing<T>(capacity)
-                    putLock.compareAndSwap(true, false)
-                case Some(r) =>
-                    r.put(elem)
-                    return
+                    let r = ConcurrentRing<T>(capacity)
+                    ring = r
+                    r
             }
         }
+        targetRing.put(elem)
     }
 
     public func get(): T {
-        if (needClean) {
+        let (r, v) = synchronized(lock) {
             needClean = false
+            (ring, victim)
         }
-        if (let Some(r) <- ring) {
-            if (let Some(elem) <- r.get()) {
+        if (let Some(ringRef) <- r) {
+            if (let Some(elem) <- ringRef.get()) {
                 if (let Some(fn) <- resetFn) {
                     fn(elem)
                 }
                 return elem
             }
         }
-        if (let Some(r) <- victim) {
-            if (let Some(elem) <- r.get()) {
+        if (let Some(victimRef) <- v) {
+            if (let Some(elem) <- victimRef.get()) {
                 if (let Some(fn) <- resetFn) {
                     fn(elem)
                 }
@@ -102,66 +98,64 @@ class ConcurrentRingPool<T> <: Pool<T> {
     }
 
     func close(): Unit {
-        timer?.cancel()
+        let t = synchronized(lock) {
+            let cur = timer
+            timer = None
+            ring = None
+            victim = None
+            cur
+        }
+        t?.cancel()
     }
 }
 
-// should not put concurrently or get concurrently
-// but put and get can be located in different threads
+// Multi-producer, multi-consumer thread-safe bounded ring buffer.
 class ConcurrentRing<T> {
-    let data: Array<Option<T>>
-    let capacity: UInt64
-
-    let getTicket = AtomicUInt64(0)
-    let putTicket = AtomicUInt64(0)
+    private let lock = Mutex()
+    private let data: Array<Option<T>>
+    private let capacity: Int64
+    private var head: Int64 = 0
+    private var tail: Int64 = 0
+    private var count: Int64 = 0
 
     init(capacity: Int64) {
+        if (capacity <= 0) {
+            throw HttpException("Internal error: pool capacity '${capacity}' must be positive.")
+        }
         this.data = Array<Option<T>>(capacity, repeat: None)
-        this.capacity = UInt64(capacity)
+        this.capacity = capacity
     }
 
     prop size: Int64 {
         get() {
-            Int64(putTicket.load() - getTicket.load())
+            synchronized(lock) {
+                count
+            }
         }
     }
 
     func put(elem: T): Unit {
-        while (true) {
-            let ticket = putTicket.load()
-            let ticketIdx = Int64(ticket % capacity)
-            if (ticket >= getTicket.load() + capacity - 1) {
+        synchronized(lock) {
+            if (count >= capacity) {
                 return
             }
-            match (data[ticketIdx]) {
-                case Some(_) => return
-                case None =>
-                    let nextIdx = (ticketIdx + 1) % Int64(capacity)
-                    if (data[nextIdx].isSome()) {
-                        return
-                    }
-                    if (putTicket.compareAndSwap(ticket, ticket + 1)) {
-                        data[ticketIdx] = elem
-                        return
-                    }
-            }
+            data[tail] = Some(elem)
+            tail = (tail + 1) % capacity
+            count += 1
         }
     }
 
     func get(): ?T {
-        while (true) {
-            let ticket = getTicket.load()
-            let ticketIdx = Int64(ticket % capacity)
-            match (data[ticketIdx]) {
-                case None => return None
-                case Some(elem) =>
-                    if (getTicket.compareAndSwap(ticket, ticket + 1)) {
-                        data[ticketIdx] = None
-                        return elem
-                    }
+        synchronized(lock) {
+            if (count == 0) {
+                return None
             }
+            let elem = data[head]
+            data[head] = None
+            head = (head + 1) % capacity
+            count -= 1
+            return elem
         }
-        return None
     }
 }
 
