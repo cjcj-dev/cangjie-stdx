@@ -9,7 +9,7 @@
 package stdx.net.tls
 
 import std.sync.*
-import std.time.DateTime
+import std.time.MonoTime
 import std.collection.concurrent.{ConcurrentHashMap, ArrayBlockingQueue}
 import stdx.crypto.x509.*
 import stdx.encoding.hex.toHexString
@@ -477,13 +477,13 @@ struct SessionKey <: Hashable & Equatable<SessionKey> {
 }
 
 struct WaitQueueEntry {
-    private let createdAt = DateTime.nowUTC()
+    private let createdAt = MonoTime.now()
 
     WaitQueueEntry(let key: SessionKey) {}
 
     prop age: Duration {
         get() {
-            DateTime.nowUTC() - createdAt
+            MonoTime.now() - createdAt
         }
     }
 
@@ -495,6 +495,7 @@ struct WaitQueueEntry {
 struct SessionStore {
     private let sessions: ConcurrentHashMap<SessionKey, SessionHolder>
     private let queue: ArrayBlockingQueue<WaitQueueEntry>
+    private let queueMutex = Mutex()
     private let watchdogArmed = AtomicBool(false)
 
     SessionStore(
@@ -511,9 +512,7 @@ struct SessionStore {
 
     func put(key: SessionKey, session: CPointer<NativeSession>): TlsClientSession {
         let apiSession = TlsClientSession(session)
-        sessions.add(key, apiSession.holder)
-
-        enqueue(key)
+        enqueue(key, apiSession.holder)
         ensureWatchdog()
 
         return apiSession
@@ -540,72 +539,85 @@ struct SessionStore {
     }
 
     func clear() {
-        // missing queue clear
-        while (let Some(_) <- queue.tryRemove()) {}
+        synchronized(queueMutex) {
+            // missing queue clear
+            while (let Some(_) <- queue.tryRemove()) {}
 
-        // missing sessions clear
-        for ((k, _) in sessions) {
-            sessions.remove(k)
+            // missing sessions clear
+            for ((k, _) in sessions) {
+                sessions.remove(k)
+            }
         }
     }
 
-    private func enqueue(key: SessionKey) {
-        while (!queue.tryAdd(WaitQueueEntry(key))) {
-            if (let Some(old) <- queue.tryRemove()) {
-                sessions.remove(old.key)
+    private func enqueue(key: SessionKey, holder: SessionHolder): Unit {
+        synchronized(queueMutex) {
+            let entry = WaitQueueEntry(key)
+            while (!queue.tryAdd(entry)) {
+                if (let Some(old) <- queue.tryRemove()) {
+                    sessions.remove(old.key)
+                }
+            }
+            sessions.add(key, holder)
+        }
+    }
+
+    // Caller must hold queueMutex.
+    private func drainExpiredAndNextDelay(): ?Duration {
+        while (let Some(head) <- queue.peek()) {
+            let age = head.age
+            if (age >= timeout) {
+                if (let Some(removed) <- queue.tryRemove()) {
+                    sessions.remove(removed.key)
+                }
+            } else {
+                return Some(timeout - age)
             }
         }
+        return None
     }
 
     private func ensureWatchdog(): Unit {
-        while (true) {
-            if (!watchdogArmed.compareAndSwap(false, true)) {
-                return
+        let nextDelay: ?Duration = synchronized(queueMutex) {
+            if (watchdogArmed.load()) {
+                None
+            } else {
+                let delay = drainExpiredAndNextDelay()
+                if (delay.isSome()) {
+                    watchdogArmed.store(true)
+                }
+                delay
             }
-            var armed = false
+        }
+
+        if (let Some(timeToWait) <- nextDelay) {
+            var scheduled = false
             try {
-                while (let Some(next) <- queue.peek()) {
-                    let timeToWait = next.remaining(timeout)
-                    if (timeToWait <= Duration.Zero) {
-                        if (let Some(removed) <- queue.tryRemove()) {
-                            sessions.remove(removed.key)
-                        }
-                        continue
-                    }
-                    Timer.after(timeToWait) {
-                        evictExpiredAndRearm()
-                        return None
-                    }
-                    armed = true
-                    break
+                Timer.after(timeToWait) {
+                    evictExpiredAndRearm()
                 }
+                scheduled = true
             } finally {
-                if (!armed) {
-                    watchdogArmed.store(false)
+                if (!scheduled) {
+                    synchronized(queueMutex) {
+                        watchdogArmed.store(false)
+                    }
                 }
-            }
-            if (armed || queue.peek().isNone()) {
-                return
             }
         }
     }
 
-    private func evictExpiredAndRearm(): Unit {
-        try {
-            while (let Some(head) <- queue.peek()) {
-                if (head.age >= timeout) {
-                    if (let Some(removed) <- queue.tryRemove()) {
-                        sessions.remove(removed.key)
-                    }
-                } else {
-                    break
+    private func evictExpiredAndRearm(): ?Duration {
+        synchronized(queueMutex) {
+            var nextDelay: ?Duration = None
+            try {
+                nextDelay = drainExpiredAndNextDelay()
+            } finally {
+                if (nextDelay.isNone()) {
+                    watchdogArmed.store(false)
                 }
             }
-        } finally {
-            watchdogArmed.store(false)
-        }
-        if (queue.peek().isSome()) {
-            ensureWatchdog()
+            return nextDelay
         }
     }
 }
