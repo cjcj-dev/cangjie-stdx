@@ -38,6 +38,12 @@ class Stream {
     // if the stream is reset by peer
     let isRst = AtomicBool(false)
 
+    // true from just before the stream is queued for a handler coroutine until
+    // the handler's finally block clears it (kept true for upgraded streams
+    // whose lifetime is owned by the upgraded session); prevents purgeStream
+    // from returning an in-use Stream to streamPool
+    let handlerActive = AtomicBool(false)
+
     // store DATA frames, represent request body
     let dataBBQ = ClosableBlockingQueue<DataFrame>(Int64.Max)
 
@@ -115,6 +121,7 @@ class Stream {
         this.ctx.reset()
         this.isRst.store(false)
         this.isRstCounted.store(false)
+        this.handlerActive.store(false)
     }
 
     func startReadTimer(): Unit {
@@ -353,7 +360,9 @@ class Stream {
 
         requestFields = frame.fields
 
+        handlerActive.store(true)
         if (!server.requestQueue.send(this, queuePriority)) {
+            handlerActive.store(false)
             if (server.logger.enabled(LogLevel.DEBUG)) {
                 httpLogDebug(server.logger,
                     "[Stream#processHeaders] connection closed, discard request on stream ${streamId}")
@@ -1216,7 +1225,9 @@ class HttpEngineConn2 <: HttpEngineConn & InputStream {
             pushStream.queuePriority = MAX_URGENCY - parsePriority(vs.toString())
         }
 
+        pushStream.handlerActive.store(true)
         if (!stream.server.requestQueue.send(pushStream, pushStream.queuePriority)) {
+            pushStream.handlerActive.store(false)
             throw HttpException("Cannot send push request: connection is closed.")
         }
     }

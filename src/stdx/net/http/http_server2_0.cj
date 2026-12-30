@@ -661,6 +661,9 @@ class HttpServer2 <: ProtocolService {
                 } catch (e: Exception) {
                     stream.close(H2Error.InternalError, e.message)
                 } finally {
+                    if (!(stream.engineConn?.connectUpgraded ?? false)) {
+                        stream.handlerActive.store(false)
+                    }
                     reqCount.fetchSub(1)
                 }
             }
@@ -1275,7 +1278,10 @@ class HttpServer2 <: ProtocolService {
                 let removed = streams.remove(id)
                 match (removed) {
                     case None => return
-                    case Some(v) => streamPool?.put(v)
+                    case Some(v) =>
+                        if (!v.handlerActive.load()) {
+                            streamPool?.put(v)
+                        }
                 }
                 recordClosedStreamId(id)
                 if (logger.enabled(LogLevel.DEBUG)) {

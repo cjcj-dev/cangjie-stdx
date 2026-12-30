@@ -24,6 +24,8 @@ import stdx.log.*
  */
 class Encoder {
     private static const FLUSH_THRESHOLD: Int64 = 4096
+    private static const MAX_SENSITIVE_FIELDS: Int64 = 1024
+    private static const MAX_SENSITIVE_FIELDS_BYTES: Int64 = 65536
 
     private let headerTable: HeaderTable
     /**
@@ -38,6 +40,7 @@ class Encoder {
      * Sensitive fields will set by user from decoder.
      */
     private let sensitiveFields = HashSet<String>()
+    private var sensitiveFieldsBytes: Int64 = 0
     private let hasSensitiveFields = AtomicBool(false)
 
     /**
@@ -288,15 +291,25 @@ class Encoder {
     }
 
     func setSensitive(headerField: HeaderField) {
+        let name = headerField[0]
         synchronized(settingsMtx) {
-            sensitiveFields.add(headerField[0])
+            if (sensitiveFields.size >= MAX_SENSITIVE_FIELDS ||
+                sensitiveFieldsBytes + name.size > MAX_SENSITIVE_FIELDS_BYTES) {
+                return
+            }
+            if (sensitiveFields.add(name)) {
+                sensitiveFieldsBytes += name.size
+            }
             hasSensitiveFields.store(true)
         }
     }
 
     func setInsensitive(headerField: HeaderField) {
+        let name = headerField[0]
         synchronized(settingsMtx) {
-            sensitiveFields.remove(headerField[0])
+            if (sensitiveFields.remove(name)) {
+                sensitiveFieldsBytes -= name.size
+            }
             hasSensitiveFields.store(!sensitiveFields.isEmpty())
         }
     }
