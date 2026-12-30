@@ -37,11 +37,14 @@ public class TlsClientSession <: TlsSession & Equatable<TlsClientSession> & ToSt
     }
 
     public override operator func ==(other: TlsClientSession): Bool {
-        id == other.id
+        if (id.isEmpty() && other.id.isEmpty()) {
+            return holder.id == other.holder.id
+        }
+        return id == other.id
     }
 
     public override operator func !=(other: TlsClientSession): Bool {
-        id != other.id
+        !(this == other)
     }
 
     public override func toString(): String {
@@ -49,7 +52,10 @@ public class TlsClientSession <: TlsSession & Equatable<TlsClientSession> & ToSt
     }
 
     public override func hashCode(): Int64 {
-        SessionKey.hashOf(id)
+        if (id.isEmpty()) {
+            return holder.id.hashCode()
+        }
+        return SessionKey.hashOf(id)
     }
 
     private static unsafe func getSessionId(session: CPointer<NativeSession>): Array<Byte> {

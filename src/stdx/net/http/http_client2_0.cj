@@ -495,7 +495,7 @@ class HttpClientEngine2 {
                     stream = match (getStream(frame)) {
                         case Some(v) => Some(v)
                         case None =>
-                            if (frame is RstStreamFrame) {
+                            if (frame is RstStreamFrame && isPushStream(frame.streamId)) {
                                 frame.writeTo(conn.bufferedWriter)
                             }
                             continue

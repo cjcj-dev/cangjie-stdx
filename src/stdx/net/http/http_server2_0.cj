@@ -1339,13 +1339,14 @@ class HttpServer2 <: ProtocolService {
         }
     }
 
-    func closeStreamForTimeout(stream: Stream, expectedGen: UInt64, h2Error: H2Error, message: String): Unit {
+    func closeStreamForTimeout(stream: Stream, id: UInt32, expectedGen: UInt64, h2Error: H2Error, message: String): Unit {
         let pinned = synchronized(streamsMutex) {
-            if (stream.generation.load() != expectedGen || stream.purged || stream.pooled) {
-                false
-            } else {
-                stream.pinCount += 1
-                true
+            match (streams.get(id)) {
+                case Some(cur) where refEq(cur, stream) && stream.generation.load() == expectedGen &&
+                    !stream.purged && !stream.pooled =>
+                    stream.pinCount += 1
+                    true
+                case _ => false
             }
         }
         if (!pinned) {

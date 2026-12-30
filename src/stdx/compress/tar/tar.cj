@@ -8,7 +8,8 @@
 
 package stdx.compress.tar
 
-import std.fs.{Path, File, FileInfo, Directory, SymbolicLink, HardLink, OpenMode, remove, exists, canonicalize}
+import std.collection.ArrayList
+import std.fs.{Path, File, FileInfo, Directory, SymbolicLink, HardLink, OpenMode, FSException, remove, exists, canonicalize}
 import std.io.{InputStream, OutputStream, copy}
 
 public class Tar {
@@ -168,20 +169,94 @@ public class Tar {
         }
     }
 
-    private static func checkSymbolicLinkTarget(linkName: String, linkPath: Path, destDir: Path) {
-        var linkTarget = Path(linkName)
-        if (linkTarget.isRelative()) {
-            let linkParent = linkPath.parent
-            if (!linkParent.isEmpty()) {
-                let resolvedParent = if (exists(linkParent)) {
-                    canonicalize(linkParent)
-                } else {
-                    linkParent
+    private static func appendPathSegments(rawPath: String, out: ArrayList<String>): Unit {
+        var start = 0
+        let bytes = unsafe { rawPath.rawData() }
+        for (i in 0..bytes.size) {
+            if (bytes[i] == b'/' || bytes[i] == b'\\') {
+                if (i > start) {
+                    out.add(rawPath[start..i])
                 }
-                linkTarget = resolvedParent.join(linkTarget).normalize()
+                start = i + 1
             }
         }
-        if (!isPathWithinDirectory(linkTarget, destDir)) {
+        if (start < bytes.size) {
+            out.add(rawPath[start..])
+        }
+    }
+
+    private static func checkSymbolicLinkTarget(linkName: String, linkPath: Path, destDir: Path) {
+        let rawTarget = Path(linkName)
+        var resolvedParent = destDir
+        if (!rawTarget.isAbsolute()) {
+            let linkParent = linkPath.parent
+            if (!linkParent.isEmpty()) {
+                var ancestor = linkParent
+                let missingTail = ArrayList<String>()
+                while (!ancestor.isEmpty() && !exists(ancestor)) {
+                    if (!ancestor.fileName.isEmpty()) {
+                        missingTail.add(ancestor.fileName)
+                    }
+                    let nextAncestor = ancestor.parent
+                    if (nextAncestor == ancestor) {
+                        break
+                    }
+                    ancestor = nextAncestor
+                }
+                resolvedParent = if (!ancestor.isEmpty() && exists(ancestor)) {
+                    canonicalize(ancestor)
+                } else {
+                    ancestor
+                }
+                for (i in missingTail.size - 1..=0 : -1) {
+                    resolvedParent = resolvedParent.join(missingTail[i])
+                }
+            }
+        }
+
+        var cur = if (rawTarget.isAbsolute()) { Path(Path.Separator) } else { resolvedParent }
+        let queue = ArrayList<String>()
+        appendPathSegments(linkName, queue)
+        var hops = 0
+        const MAX_SYMLINK_HOPS = 40
+        while (!queue.isEmpty()) {
+            let seg = queue.remove(at: 0)
+            if (seg.isEmpty() || seg == ".") {
+                continue
+            }
+            if (seg == "..") {
+                let p = cur.parent
+                if (!p.isEmpty()) {
+                    cur = p
+                }
+                continue
+            }
+            let next = cur.join(seg)
+            var isLink = false
+            try {
+                isLink = FileInfo(next).isSymbolicLink()
+            } catch (_: FSException) {
+                isLink = false
+            }
+            if (isLink) {
+                hops += 1
+                if (hops > MAX_SYMLINK_HOPS) {
+                    throw TarException("Symbolic link target resolution exceeded maximum symlink hops.")
+                }
+                let target = SymbolicLink.readFrom(next)
+                if (target.isAbsolute()) {
+                    cur = Path(Path.Separator)
+                }
+                let targetSegs = ArrayList<String>()
+                appendPathSegments(target.toString(), targetSegs)
+                for (i in targetSegs.size - 1..=0 : -1) {
+                    queue.add(targetSegs[i], at: 0)
+                }
+            } else {
+                cur = next
+            }
+        }
+        if (!isPathWithinDirectory(cur, destDir)) {
             throw TarException("Symbolic link target points outside destination directory.")
         }
     }

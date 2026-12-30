@@ -165,7 +165,7 @@ class Stream {
             task: {
                 =>
                     ThreadContext.connId = connId // set connection id for logger
-                    srv.closeStreamForTimeout(this, gen, ProtocolError, "read request headers timeout on stream ${id}")
+                    srv.closeStreamForTimeout(this, id, gen, ProtocolError, "read request headers timeout on stream ${id}")
                     ThreadContext.connId = None // clear connection id
             }
         )
@@ -190,7 +190,7 @@ class Stream {
             task: {
                 =>
                     ThreadContext.connId = connId // set connection id for logger
-                    srv.closeStreamForTimeout(this, gen, ProtocolError, "read request timeout on stream ${id}")
+                    srv.closeStreamForTimeout(this, id, gen, ProtocolError, "read request timeout on stream ${id}")
                     ThreadContext.connId = None // clear connection id
             }
         )
@@ -1226,7 +1226,7 @@ class HttpEngineConn2 <: HttpEngineConn & InputStream {
         let gen = stream.generation.load()
         let id = stream.streamId
         stream.writeTimer = HttpTimer(start: writeTimeout, task: {
-            => srv.closeStreamForTimeout(stream, gen, ProtocolError, "write response timeout on stream ${id}")
+            => srv.closeStreamForTimeout(stream, id, gen, ProtocolError, "write response timeout on stream ${id}")
         })
 
         let fields = FieldsList()
@@ -1254,6 +1254,7 @@ class HttpEngineConn2 <: HttpEngineConn & InputStream {
             return
         }
         let pushStream = stream.server.createPushStream()
+        var promiseSent = false
         var queued = false
         try {
             let fields = FieldsList()
@@ -1289,6 +1290,7 @@ class HttpEngineConn2 <: HttpEngineConn & InputStream {
             if (!responseQueue.send(frame, MESSAGE_PRIORITY)) {
                 throw HttpException("Cannot send push request: connection is closed.")
             }
+            promiseSent = true
 
             if (!stream.server.requestQueue.send(pushStream, pushStream.queuePriority)) {
                 throw HttpException("Cannot send push request: connection is closed.")
@@ -1296,7 +1298,13 @@ class HttpEngineConn2 <: HttpEngineConn & InputStream {
             queued = true
         } finally {
             if (!queued) {
-                pushStream.close(Cancel, "push stream initialization or queueing failed")
+                if (promiseSent) {
+                    pushStream.close(Cancel, "push stream initialization or queueing failed")
+                } else {
+                    pushStream.status = Closed
+                    pushStream.cancelAllTimers()
+                    pushStream.server.purgeStream(pushStream, true, true)
+                }
                 pushStream.server.releaseHandler(pushStream)
             }
         }
@@ -1345,7 +1353,7 @@ class HttpEngineConn2 <: HttpEngineConn & InputStream {
      * Send an empty DATA with streamEnd set instead of RST_STREAM, because RST_STREAM has privilege, it may discard previous DATA.
      */
     func close(): Unit {
-        if (quit.load()) {
+        if (!quit.compareAndSwap(false, true)) {
             return
         }
         // drain unread DATA and restore connection-level flow-control credit, so
@@ -1353,7 +1361,7 @@ class HttpEngineConn2 <: HttpEngineConn & InputStream {
         // streams on the same connection
         stream.cleanDataQueue()
         responseQueue.send(ConnectRstStreamFrame(RstStreamFrame(stream.streamId, NoError.code)), MESSAGE_PRIORITY)
-        quit.store(true)
+        stream.server.releaseHandler(stream)
     }
 }
 
