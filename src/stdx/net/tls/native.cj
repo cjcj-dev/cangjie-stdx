@@ -112,7 +112,6 @@ foreign {
     func CJ_TLS_DYN_SetHostName(
         stream: CPointer<Ssl>,
         name: CString,
-        exception: CPointer<ExceptionData>,
         dynMsgPtr: CPointer<DynMsg>
     ): Int32
 
@@ -136,12 +135,11 @@ func CJ_TLS_CheckPrivateKey(ctx: CPointer<Ctx>): Int32 {
 
 func CJ_TLS_SetHostName(
     stream: CPointer<Ssl>,
-    name: CString,
-    exception: CPointer<ExceptionData>
+    name: CString
 ): Int32 {
     unsafe {
         var dynMsg = DynMsg()
-        let res = CJ_TLS_DYN_SetHostName(stream, name, exception, inout dynMsg)
+        let res = CJ_TLS_DYN_SetHostName(stream, name, inout dynMsg)
         checkDynMsg(dynMsg)
         return res
     }

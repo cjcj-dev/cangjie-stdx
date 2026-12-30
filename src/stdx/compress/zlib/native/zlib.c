@@ -12,7 +12,7 @@
 
 extern z_stream* CJ_CreateZlibStream(void)
 {
-    z_stream* stream = (z_stream*)malloc(sizeof(z_stream));
+    z_stream* stream = (z_stream*)calloc(1, sizeof(z_stream));
     if (stream == NULL) {
         return NULL;
     }

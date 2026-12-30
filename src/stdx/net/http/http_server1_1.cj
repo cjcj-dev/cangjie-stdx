@@ -63,6 +63,7 @@ class HttpServer1 <: ProtocolService {
         // block to read request
         let request = httpConn.readRequest() ?? return ()
         httpConn.responseCommitted = false
+        httpConn.responseClose = false
         // reset keep-alive timer
         keepAliveTimer.cancel()
 
@@ -203,7 +204,7 @@ class HttpServer1 <: ProtocolService {
     }
 
     func keepAlive(request: HttpRequest): Bool {
-        return request.isPersistent
+        return request.isPersistent && !httpConn.responseClose && !httpConn.shouldClose
     }
 
     protected func closeGracefully(): Unit {
@@ -327,6 +328,8 @@ class HttpEngineConn1 <: HttpEngineConn & BodyProviderConn {
     var writeTimer = HttpTimer.empty
     var currentReadTimer = HttpTimer.empty
     var responseCommitted = false
+    var responseClose = false
+    var shouldClose = false
 
     private var internalHeaders: ?HttpHeaders = None
     public prop isReadTimeout: AtomicBool {
@@ -364,7 +367,7 @@ class HttpEngineConn1 <: HttpEngineConn & BodyProviderConn {
     }
 
     public func closeConn(): Unit {
-        ()
+        shouldClose = true
     }
 
     public func returnConn(): Unit {
@@ -1311,6 +1314,20 @@ class HttpEngineConn1 <: HttpEngineConn & BodyProviderConn {
         let provider = (body as HttpExpectBodyProvider)?.realBody ?? body
         match (provider) {
             case _: HttpEmptyBody => return
+            case normal: HttpNormalBodyProvider where normal.failed =>
+                shouldClose = true
+                if (!ctx.responseFlushedByUser) {
+                    ctx.responseBuilder._headers?.del("connection")
+                    ctx.responseBuilder.header("connection", "close")
+                }
+                return
+            case chunks: HttpChunkedBodyProvider where chunks.failed =>
+                shouldClose = true
+                if (!ctx.responseFlushedByUser) {
+                    ctx.responseBuilder._headers?.del("connection")
+                    ctx.responseBuilder.header("connection", "close")
+                }
+                return
             case normal: HttpNormalBodyProvider where normal.eof => return
             case chunks: HttpChunkedBodyProvider where chunks.eof => return
             case _ => ()
@@ -1353,6 +1370,9 @@ class HttpEngineConn1 <: HttpEngineConn & BodyProviderConn {
             headers.writeTo(buf)
             if (status / 100 != 1) {
                 responseCommitted = true
+                if (headers.connectionContains("close")) {
+                    responseClose = true
+                }
             }
             buf.send(conn, body)
         } finally {

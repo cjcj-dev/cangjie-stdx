@@ -115,6 +115,20 @@ class Encoder {
         let neverIndexAll = sensitiveOverflow.load()
         let maxListSize = _maxHeaderListSize.load()
 
+        // Validate total header list size before applying pending table size
+        // updates, inserting entries into the dynamic table, or flushing bytes
+        // so an oversized block never desynchronizes the encoder and peer tables.
+        if (maxListSize != -1) {
+            var totalHeaderListSize: Int64 = 0 // headerSize = name.size + value.size + 32
+            for (field in headerList) {
+                totalHeaderListSize += fieldSize(field)
+                if (totalHeaderListSize > maxListSize) {
+                    throw HpackException(
+                        "Total header list size '${totalHeaderListSize}' exceeds maximum '${maxListSize}'.")
+                }
+            }
+        }
+
         // cjlint-ignore -start !G.OTH.03
         /*
          * Dynamic Table Size Update
@@ -150,19 +164,7 @@ class Encoder {
             }
         }
 
-        var totalHeaderListSize: Int64 = 0 // headerSize = name.size + value.size + 32
-
         for (field in headerList) {
-            // check total header list size
-            if (maxListSize != -1) {
-                totalHeaderListSize += fieldSize(field) // k.size + v.size + 32
-                if (totalHeaderListSize > maxListSize) {
-                    bufPos = 0
-                    throw HpackException(
-                        "Total header list size '${totalHeaderListSize}' exceeds maximum '${maxListSize}'.")
-                }
-            }
-
             if (neverIndexAll || (hasSensitive && isSensitiveKey(field[0]))) {
                 // Literal Header Field Never Indexed (prefix 0001, 4-bit)
                 let index = headerTable.indexOf((field[0], ""))

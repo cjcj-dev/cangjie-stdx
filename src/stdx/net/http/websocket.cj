@@ -47,6 +47,7 @@ public class WebSocket {
     let readMutex = Mutex()
     let isClosed = AtomicBool(false)
     let isSentCloseFrame = AtomicBool(false)
+    var isReceivedCloseFrame = false
     // incremental UTF-8 validation state for fragmented Text messages,
     // as a multi-byte UTF-8 sequence may be split across frame boundaries.
     // RFC 6455 8.1.
@@ -103,6 +104,12 @@ public class WebSocket {
         }
         let frame: WebSocketFrame
         synchronized(readMutex) {
+            if (isClosed.load()) {
+                throw WebSocketException("WebSocket connection is closed.")
+            }
+            if (isReceivedCloseFrame) {
+                throw WebSocketException("Cannot read frames after receiving Close frame.")
+            }
             // read 16 bits
             let bytes = Array<UInt8>(2, repeat: 0)
             readExact(bytes, "frame header")
@@ -166,6 +173,9 @@ public class WebSocket {
             // UTF-8 reason.
             // RFC 6455 5.5.1 / 7.4.
             validateCloseFrame(frame)
+            if (frame.frameType == CloseWebFrame) {
+                isReceivedCloseFrame = true
+            }
         }
         return frame
     }
@@ -183,14 +193,19 @@ public class WebSocket {
         match (frame.payloadLen) {
             // if 126, the following 2 bytes interpreted as a
             // 16-bit unsigned integer are the payload length.
-            // RFC 6455 5.2.
+            // RFC 6455 5.2: the minimal number of bytes MUST be used.
             case 126 =>
                 let extendedPayloadLength = Array<UInt8>(2, repeat: 0)
                 readExact(extendedPayloadLength, "extended payload length")
-                frame.payloadLength = toInt64(extendedPayloadLength)
+                let length = toInt64(extendedPayloadLength)
+                if (length < 126) {
+                    failTheWebSocketConnection(WebSocketStatusCode.PROTOCOL_ERROR,
+                        "extended payload length '${length}' is not minimal for 16-bit encoding")
+                }
+                frame.payloadLength = length
             // if 127, the following 8 bytes interpreted as a
             // 64-bit unsigned integer are the payload length.
-            // RFC 6455 5.2.
+            // RFC 6455 5.2: the minimal number of bytes MUST be used.
             case 127 =>
                 let extendedPayloadLength = Array<UInt8>(8, repeat: 0)
                 readExact(extendedPayloadLength, "extended payload length")
@@ -198,7 +213,12 @@ public class WebSocket {
                     failTheWebSocketConnection(WebSocketStatusCode.PROTOCOL_ERROR,
                         "extended payload length, most significant bit must be 0")
                 }
-                frame.payloadLength = toInt64(extendedPayloadLength)
+                let length = toInt64(extendedPayloadLength)
+                if (length < 65536) {
+                    failTheWebSocketConnection(WebSocketStatusCode.PROTOCOL_ERROR,
+                        "extended payload length '${length}' is not minimal for 64-bit encoding")
+                }
+                frame.payloadLength = length
             case _ => frame.payloadLength = Int64(frame.payloadLen)
         }
     }
@@ -308,8 +328,7 @@ public class WebSocket {
             // 1004 is reserved, 1005, 1006, 1015 are reserved values and must not
             // appear on the wire, 1016-1999 are reserved for extensions and
             // 2000-2999 are reserved for versions of the protocol.
-            if (status < 1000 || status >= 5000 || status == 1004 || status == 1005 || status == 1006 ||
-                status == 1015 || (status >= 1016 && status <= 2999)) {
+            if (!isValidCloseStatusCode(status)) {
                 failTheWebSocketConnection(WebSocketStatusCode.PROTOCOL_ERROR,
                     "invalid close status code '${status}'")
             }
@@ -390,12 +409,12 @@ public class WebSocket {
                     case byteArray.size == 1 => throw WebSocketException("Invalid close frame payload: length is '1'.")
                     case byteArray.size <= 125 =>
                         let status = toUInt16(byteArray[..2])
-                        // valid status code ranges defined in RFC 6455 7.4.2.
-                        // status must between 1000 and 4999, 1005, 1006, 1015 are reserved
-                        // values and must not be set as status code in a Close control
-                        // frame by an endpoint.
-                        if (status >= 5000 || status < 1000 || status == 1005 || status == 1006 || status == 1015) {
+                        // valid status code ranges defined in RFC 6455 7.4.1/7.4.2.
+                        if (!isValidCloseStatusCode(status)) {
                             throw WebSocketException("Invalid close status code '${status}'.")
+                        }
+                        if (byteArray.size > 2 && !isValidUtf8Message(byteArray[2..])) {
+                            throw WebSocketException("Invalid UTF-8 in close frame reason.")
                         }
                         writeFrame(true, CloseWebFrame, byteArray, isClient, markClose: true)
                     case _ => throw WebSocketException(
@@ -470,6 +489,9 @@ public class WebSocket {
             if (isDataWebFrame(frameType) && isSentCloseFrame.load()) {
                 throw WebSocketException("Cannot send data frames after Close frame.")
             }
+            if (markClose && isSentCloseFrame.load()) {
+                return
+            }
             let frameBytesExceptPayload = toWebSocketFrameBytesExceptPayload(fin, frameType, byteArray.size, isClient)
             conn.writeRaw(frameBytesExceptPayload)
             if (!byteArray.isEmpty()) {
@@ -499,6 +521,11 @@ public class WebSocket {
         frameType == TextWebFrame || frameType == BinaryWebFrame || frameType == ContinuationWebFrame
     }
 
+    private func isValidCloseStatusCode(status: UInt16): Bool {
+        return !(status < 1000 || status >= 5000 || status == 1004 || status == 1005 || status == 1006 ||
+            status == 1015 || (status >= 1016 && status <= 2999))
+    }
+
     /**
      * write a close frame
      *
@@ -523,9 +550,8 @@ public class WebSocket {
             case Some(value) => value
         }
 
-        // status must between 1000 and 4999,
-        // 1005, 1006, 1015 are reserved values and must not be set as status code in a Close control frame by an endpoint.
-        if (statusCode >= 5000 || statusCode < 1000 || statusCode == 1005 || statusCode == 1006 || statusCode == 1015) {
+        // valid status code ranges defined in RFC 6455 7.4.1/7.4.2.
+        if (!isValidCloseStatusCode(statusCode)) {
             throw WebSocketException("Invalid close status code '${statusCode}'.")
         }
         // the first two bytes of the body must be 2-byte unsigned integer,
@@ -592,8 +618,10 @@ public class WebSocket {
      */
     private func failTheWebSocketConnection(status: UInt16, message: String) {
         try {
-            // send a Close frame and close connection
-            writeCloseFrame(status: status)
+            // send a Close frame (at most once per connection) and close connection
+            if (!isSentCloseFrame.load()) {
+                writeCloseFrame(status: status)
+            }
             // draining the receive buffer before closing is required: closing
             // a TCP connection with unread data pending makes the kernel send
             // a RST, which discards the Close frame written above, so the peer

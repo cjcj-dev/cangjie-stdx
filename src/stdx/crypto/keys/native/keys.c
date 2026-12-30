@@ -22,6 +22,8 @@
 #define CJKEYS_OK 1
 #define KEY_BUFFER_SIZE 65536
 
+static void WipePrivateKeyData(EVP_PKEY* key, DynMsg* dynMsg);
+
 extern int32_t DYN_CJ_KEYS_OAEPSetting(
     EVP_PKEY_CTX* ctx, const unsigned char* label, int64_t labelLen, const EVP_MD* md, const EVP_MD* mgf, DynMsg* dynMsg)
 {
@@ -78,7 +80,7 @@ static int DYN_CjPemPasswordCb(char* buf, int size, int rwflag, void* userdata)
     if (size > 0 && StdXCopyBytes(buf, (size_t)size, userdata, len)) {
         return (int)len - 1;
     }
-    return 0;
+    return -1;
 }
 
 static BIO* InitBioWithPem(const void* pem, size_t length, ExceptionData* exception, DynMsg* dynMsg)
@@ -120,7 +122,8 @@ static int DecryptKeyImpl(const void* keyBody, size_t keyLength, const EVP_CIPHE
         return 0;
     }
 
-    if (keyLength + (size_t)blockSize > (size_t)bufferLength) {
+    if (bufferLength < 0 || keyLength > SIZE_MAX - (size_t)blockSize ||
+        keyLength + (size_t)blockSize > (size_t)bufferLength) {
         X509HandleError(exception, "Encrypted key is too long for buffer", dynMsg);
         return 0;
     }
@@ -165,6 +168,7 @@ static EVP_PKEY* DecodePrivateKey(const void* keyBody, long keySize, ExceptionDa
         return NULL;
     }
     if (dataptr != (const unsigned char*)keyBody + keySize) {
+        WipePrivateKeyData(pkey, dynMsg);
         DYN_EVP_PKEY_free(pkey, dynMsg);
         X509HandleError(exception,
             "Failed to load private key, it's either corrupted, password is wrong or the format is unsupported",
@@ -226,6 +230,8 @@ static EVP_PKEY* DecryptKey(
     StdXClearSecret((void*)params->password, passwordLength);
     unsigned char* decryptedKeyBuffer = DYN_OPENSSL_secure_malloc(KEY_BUFFER_SIZE, dynMsg);
     if (decryptedKeyBuffer == NULL) {
+        DYN_OPENSSL_cleanse(decryptKey, sizeof(decryptKey), dynMsg);
+        DYN_OPENSSL_cleanse(ivCopy, sizeof(ivCopy), dynMsg);
         X509HandleError(exception, "Failed to allocate buffer for key decryption", dynMsg);
         return NULL;
     }
@@ -616,6 +622,8 @@ extern int32_t CJX509DecryptPrivateKey(const void* keyBody, size_t length, char*
     }
     BIO* buffer = DYN_BIO_new_mem(dynMsg);
     if (buffer == NULL) {
+        X509HandleError(exception, "Failed to create BIO for PEM", dynMsg);
+        WipePrivateKeyData(key, dynMsg);
         DYN_EVP_PKEY_free(key, dynMsg);
         return CJ_FAIL;
     }
@@ -627,9 +635,14 @@ extern int32_t CJX509DecryptPrivateKey(const void* keyBody, size_t length, char*
         long rc = DYN_BIO_get_mem_ptr(buffer, &ptr, dynMsg);
         if (rc == 1 && ptr != NULL && ptr->data != NULL && ptr->length > 0) {
             *resultBody = DYN_OPENSSL_memdup(ptr->data, ptr->length, dynMsg);
-            *resultSize = ptr->length;
+            if (*resultBody == NULL) {
+                X509HandleError(exception, "Failed to allocate memory for decrypted private key", dynMsg);
+                result = 0;
+            } else {
+                *resultSize = ptr->length;
+            }
         }
-        if (description != NULL) {
+        if (result == 1 && description != NULL) {
             *description = X509DescribePrivateKey(key, dynMsg);
         }
     }

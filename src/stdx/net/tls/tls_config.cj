@@ -23,22 +23,21 @@ public enum TlsClientIdentificationMode {
 extend TlsRawSocket {
     func setRequestedHostName(hostname: String): Unit {
         otherNonIO<Unit> {
-            nativeStream, exception => setRequestedHostName(nativeStream, hostname, exception)
+            nativeStream, _ => setRequestedHostName(nativeStream, hostname)
         }
     }
 
     private func setRequestedHostName(
         stream: CPointer<Ssl>,
-        name: String,
-        exception: CPointer<ExceptionData>
+        name: String
     ): Unit {
         unsafe {
             var result: Int32 = 0
             try (cstring = LibC.mallocCString(name).asResource()) {
-                result = CJ_TLS_SetHostName(stream, cstring.value, exception)
+                result = CJ_TLS_SetHostName(stream, cstring.value)
             }
             if (result == 0) {
-                exception.read().throwException(fallback: "Failed to set hostname.")
+                throw TlsException("Failed to set hostname.")
             }
         }
     }

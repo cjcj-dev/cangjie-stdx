@@ -531,7 +531,14 @@ class HttpEngine1 {
             if (isClosed.load()) {
                 throw HttpException("Client is already closed.")
             }
-            if (connPool[index].head.isSome()) {
+            while (let Some(headNode) <- connPool[index].head) {
+                if (headNode.isClosed.load() || headNode.shouldClose.load() ||
+                    headNode.conn.bufferedReader.remainingData != 0) {
+                    let _ = connPool[index].prepop()
+                    idleCount.fetchAdd(-1)
+                    headNode.close()
+                    continue
+                }
                 // no free quota: leave the connection in the pool and let
                 // the caller wait for an active connection to be released
                 if (!tryReserveSlot()) {
@@ -610,7 +617,7 @@ class HttpEngine1 {
             closeConnInUse(connNode)
             return
         }
-        if (connNode.shouldClose.load()) {
+        if (connNode.shouldClose.load() || connNode.conn.bufferedReader.remainingData != 0) {
             closeConnInUse(connNode)
             return
         }
@@ -1069,17 +1076,34 @@ class ConnNode <: BodyProviderConn {
         // wait until 100 continue or final response
         if (expectContinuation.load()) {
             synchronized(continueMonitor) {
-                continueMonitor.wait(timeout: Duration.second)
+                if (expectContinuation.load() && shouldSendBody.load()) {
+                    continueMonitor.wait(timeout: Duration.second)
+                }
             }
+        }
+        let hasDeclaredBody = match (request.contentLength) {
+            case None => true // chunked
+            case Some(len) => len > 0
         }
         // send message body
         if (shouldSendBody.load()) {
             httpLogDebug(logger, "[ConnNode#sendRequestTimeout] Client1.1 send request body")
+            var bodySent = false
             try {
                 sendBody(request)
+                bodySent = true
             } catch (e: SocketException | TlsException) {
+                shouldClose.store(true)
                 httpLogWarn(logger, "[ConnNode#sendRequestTimeout] Client1.1 send body failed, since ${e.message}")
+            } finally {
+                if (!bodySent && hasDeclaredBody) {
+                    shouldClose.store(true)
+                }
             }
+        } else if (hasDeclaredBody) {
+            // A declared request body was skipped (e.g. early final response);
+            // the peer may still expect those bytes, so never pool this connection.
+            shouldClose.store(true)
         }
         writeTimer.cancel()
     }

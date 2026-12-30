@@ -94,14 +94,14 @@ extern void* DYN_CJCreateCert(void* pubKey, void* priKey, void* issuer, void* su
     // set serial number
     ASN1_INTEGER* serial = DYN_ASN1_INTEGER_new(dynMsg);
     BIGNUM* bn = DYN_BN_new(dynMsg);
-    if (DYN_BN_hex2bn(&bn, certInfo->serialNumber, dynMsg) <= 0) {
+    if (serial == NULL || DYN_BN_hex2bn(&bn, certInfo->serialNumber, dynMsg) <= 0) {
         DYN_BN_free(bn, dynMsg);
         DYN_ASN1_INTEGER_free(serial, dynMsg);
         DYN_X509_free(cert, dynMsg);
         return NULL;
     }
-    serial = DYN_BN_to_ASN1_INTEGER(bn, serial, dynMsg);
-    if (DYN_X509_set_serialNumber(cert, serial, dynMsg) <= 0) {
+    ASN1_INTEGER* convertedSerial = DYN_BN_to_ASN1_INTEGER(bn, serial, dynMsg);
+    if (convertedSerial == NULL || DYN_X509_set_serialNumber(cert, convertedSerial, dynMsg) <= 0) {
         DYN_BN_free(bn, dynMsg);
         DYN_ASN1_INTEGER_free(serial, dynMsg);
         DYN_X509_free(cert, dynMsg);
@@ -391,6 +391,35 @@ extern uint16_t DYN_CJGetX509KeyUsage(const unsigned char* derBlob, size_t lengt
 #define CJ_OCSP_SIGNING 5
 #define CJ_TIME_STAMPING 6
 
+static int MapExtKeyUsageNid(int nid, uint16_t* out)
+{
+    switch (nid) {
+        case NID_anyExtendedKeyUsage:
+            *out = CJ_ANY_KEY;
+            return 1;
+        case NID_server_auth:
+            *out = CJ_SERVER_AUTH;
+            return 1;
+        case NID_client_auth:
+            *out = CJ_CLIENT_AUTH;
+            return 1;
+        case NID_email_protect:
+            *out = CJ_EMAIL_PROTECTION;
+            return 1;
+        case NID_code_sign:
+            *out = CJ_CODE_SIGNING;
+            return 1;
+        case NID_OCSP_sign:
+            *out = CJ_OCSP_SIGNING;
+            return 1;
+        case NID_time_stamp:
+            *out = CJ_TIME_STAMPING;
+            return 1;
+        default:
+            return 0;
+    }
+}
+
 static void StoreExtKeyUsageResult(EXTENDED_KEY_USAGE* extusage, struct UInt16Result* result, DynMsg* dynMsg)
 {
     if (extusage == NULL) {
@@ -400,34 +429,26 @@ static void StoreExtKeyUsageResult(EXTENDED_KEY_USAGE* extusage, struct UInt16Re
     if (cnt <= 0) {
         return;
     }
-    size_t size = (size_t)(unsigned int)cnt;
-    result->buffer = (uint16_t*)malloc(sizeof(uint16_t) * size);
+    size_t validCnt = 0;
+    for (int i = 0; i < cnt; i++) {
+        uint16_t mapped = 0;
+        if (MapExtKeyUsageNid(DYN_OBJ_obj2nid(DYN_OPENSSL_sk_value((void*)extusage, i, dynMsg), dynMsg), &mapped)) {
+            validCnt++;
+        }
+    }
+    if (validCnt == 0) {
+        return;
+    }
+    result->buffer = (uint16_t*)malloc(sizeof(uint16_t) * validCnt);
     if (result->buffer == NULL) {
         return;
     }
-    result->size = size;
+    result->size = validCnt;
+    size_t outIdx = 0;
     for (int i = 0; i < cnt; i++) {
-        switch (DYN_OBJ_obj2nid(DYN_OPENSSL_sk_value((void*)extusage, i, dynMsg), dynMsg)) {
-            case NID_server_auth:
-                result->buffer[i] = CJ_SERVER_AUTH;
-                break;
-            case NID_client_auth:
-                result->buffer[i] = CJ_CLIENT_AUTH;
-                break;
-            case NID_email_protect:
-                result->buffer[i] = CJ_EMAIL_PROTECTION;
-                break;
-            case NID_code_sign:
-                result->buffer[i] = CJ_CODE_SIGNING;
-                break;
-            case NID_OCSP_sign:
-                result->buffer[i] = CJ_OCSP_SIGNING;
-                break;
-            case NID_time_stamp:
-                result->buffer[i] = CJ_TIME_STAMPING;
-                break;
-            default:
-                result->buffer[i] = CJ_ANY_KEY;
+        uint16_t mapped = 0;
+        if (MapExtKeyUsageNid(DYN_OBJ_obj2nid(DYN_OPENSSL_sk_value((void*)extusage, i, dynMsg), dynMsg), &mapped)) {
+            result->buffer[outIdx++] = mapped;
         }
     }
 }

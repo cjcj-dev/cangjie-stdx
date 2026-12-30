@@ -154,6 +154,7 @@ class HttpNormalBodyProvider <: SeekableInputStream & Resource {
     var readLen: Int64 = 0
     let conn: BufferedConn
     var eof = false
+    var failed = false
     // Marks that read() has returned the connection to the engine's idle pool
     // after the full body was consumed; close() must then leave it pooled.
     // Contract: a body is single-consumer — the package docs state that the
@@ -180,6 +181,9 @@ class HttpNormalBodyProvider <: SeekableInputStream & Resource {
     }
 
     public func read(buf: Array<Byte>): Int64 {
+        if (failed) {
+            throw HttpException("Request or response body read previously failed.")
+        }
         if (eof) {
             return 0
         }
@@ -190,6 +194,7 @@ class HttpNormalBodyProvider <: SeekableInputStream & Resource {
         try {
             len = conn.read(buf, remainLen)
         } catch (e: Exception) {
+            failed = true
             timer.cancel()
             providerConn.closeConn()
             if (providerConn.isReadTimeout.load()) {
@@ -252,6 +257,7 @@ class HttpNormalBodyProvider <: SeekableInputStream & Resource {
 @When[arch != "wasm32"]
 class HttpChunkedBodyProvider <: InputStream & Resource {
     var eof: Bool = false
+    var failed: Bool = false
     // Marks that getRemainSize() has returned the connection to the engine's
     // idle pool after the last chunk; close() must then leave it pooled.
     // Contract: a body is single-consumer — the package docs state that the
@@ -289,6 +295,12 @@ class HttpChunkedBodyProvider <: InputStream & Resource {
     }
 
     public func read(dst: Array<Byte>): Int64 {
+        if (failed) {
+            if (isReq) {
+                throw HttpStatusException(HttpStatusCode.STATUS_BAD_REQUEST, "Bad request.")
+            }
+            throw HttpException("Invalid chunked data.")
+        }
         if (eof) {
             return 0
         }
@@ -313,6 +325,7 @@ class HttpChunkedBodyProvider <: InputStream & Resource {
                 }
             } while (conn.bufferedReader.remainingData != 0 && dstReadLen != dst.size)
         } catch (e: Exception) {
+            failed = true
             timer.cancel()
             providerConn.closeConn()
             if (providerConn.isReadTimeout.load()) {
@@ -353,8 +366,8 @@ class HttpChunkedBodyProvider <: InputStream & Resource {
             }
             // last-chunk = 1*("0") [ chunk-ext ] CRLF
             if (chunkSize == 0) {
-                eof = true
                 readTrailer()
+                eof = true
                 clearHeader()
                 updateBodySize()
                 timer.cancel()

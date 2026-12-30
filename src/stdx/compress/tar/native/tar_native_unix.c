@@ -167,6 +167,9 @@ extern int32_t CJ_TAR_GetUid(const char *path) {
     if (lstat(path, &st) != 0) {
         return -1;
     }
+    if (st.st_uid > (uid_t)INT32_MAX) {
+        return -1;
+    }
     return (int32_t)st.st_uid;
 }
 
@@ -176,6 +179,9 @@ extern int32_t CJ_TAR_GetGid(const char *path) {
     }
     struct stat st;
     if (lstat(path, &st) != 0) {
+        return -1;
+    }
+    if (st.st_gid > (gid_t)INT32_MAX) {
         return -1;
     }
     return (int32_t)st.st_gid;
@@ -244,7 +250,7 @@ extern int CJ_TAR_SetMode(const char *path, int32_t mode) {
 }
 
 extern int CJ_TAR_SetUid(const char *path, int32_t uid) {
-    if (!path) {
+    if (!path || uid < 0) {
         return -1;
     }
     struct stat st;
@@ -258,7 +264,7 @@ extern int CJ_TAR_SetUid(const char *path, int32_t uid) {
 }
 
 extern int CJ_TAR_SetGid(const char *path, int32_t gid) {
-    if (!path) {
+    if (!path || gid < 0) {
         return -1;
     }
     struct stat st;

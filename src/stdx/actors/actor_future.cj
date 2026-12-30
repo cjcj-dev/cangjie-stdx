@@ -56,17 +56,17 @@ public class ActorFuture<T> {
         synchronized(mtx) {
             while (true) {
                 if (isReady.load()) {
-                    break
+                    return Some(result.getOrThrow())
                 }
                 let timeElapsed = MonoTime.now() - start
                 if (timeElapsed >= timeout) {
-                    break;
+                    return None
                 }
                 let d = timeout - timeElapsed
                 cond.wait(timeout: d)
             }
         }
-        return tryGet()
+        return None
     }
 
     public func tryGet(): Option<T> {
@@ -85,15 +85,18 @@ public class ActorFuture<T> {
 
     func execute(): Unit {
         // assumption: isReady == false
-        synchronized(mtx) {
-            try {
-                this.result = Okay(closure())
-            } catch (e: Exception) {
-                this.result = Exc(e)
-            } catch (e: Error) {
-                this.result = Err(e)
-            }
+        // Evaluate the closure outside mtx so timed waiters in get(timeout)
+        // never block on closure execution or deadlock with the caller.
+        let outcome: FutureResult<T> = try {
+            Okay(closure())
+        } catch (e: Exception) {
+            Exc(e)
+        } catch (e: Error) {
+            Err(e)
+        }
 
+        synchronized(mtx) {
+            this.result = outcome
             isReady.store(true)
             cond.notifyAll()
         }

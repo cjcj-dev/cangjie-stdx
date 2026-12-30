@@ -158,7 +158,7 @@ class HttpServer2 <: ProtocolService {
     private func storeLocalSettings() {
         // SETTINGS_HEADER_TABLE_SIZE
         localSettings.add(SettingsHeaderTableSize.code, server.headerTableSize)
-        decoder.setHeaderTableSizeLimit(Int64(server.headerTableSize))
+        decoder.setPendingHeaderTableSizeLimit(Int64(server.headerTableSize))
         encoder.setHeaderTableSizeLimit(Int64(server.headerTableSize))
         // SETTINGS_MAX_CONCURRENT_STREAMS
         localSettings.add(SettingsMaxConcurrentStreams.code, server.maxConcurrentStreams)
@@ -725,10 +725,12 @@ class HttpServer2 <: ProtocolService {
                 // queued by close() must be written out before the delayed shutdown
                 // closes the queue (1s later), otherwise it would never be delivered
                 close(H2Error.CompressionError, e.message)
+                toWriteFrames.clear()
             } catch (e: Exception) {
                 // see the comment above: keep writing so that the GOAWAY frame is
                 // delivered before the delayed shutdown
                 close(H2Error.InternalError, e.toString())
+                toWriteFrames.clear()
             }
         }
         if (logger.enabled(LogLevel.DEBUG)) {
@@ -774,6 +776,13 @@ class HttpServer2 <: ProtocolService {
 
     private func writeFrame(stream: Box<Stream>, toWriteFrames: ArrayList<Frame>): Bool {
         let frame = responseQueue.receive() ?? return false
+
+        if (errorGoawaySent.load() && !(frame is GoawayFrame)) {
+            if (frame is DataFrame) {
+                frame.recyclePayload(arrayPool)
+            }
+            return true
+        }
 
         if (frame.streamId == 0 && !(frame is UnblockFrame)) {
             postProcessGlobalFrame(frame)
@@ -1137,6 +1146,7 @@ class HttpServer2 <: ProtocolService {
             }
 
             localMaxFrameSize = server.maxFrameSize
+            decoder.ackHeaderTableSizeLimit()
 
             return
         }

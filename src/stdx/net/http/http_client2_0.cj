@@ -400,7 +400,7 @@ class HttpClientEngine2 {
         this.isToProxy = isToProxy
 
         // init SETTINGS_HEADER_TABLE_SIZE by user config
-        decoder.setHeaderTableSizeLimit(Int64(localSettings[SettingsHeaderTableSize.code]))
+        decoder.setPendingHeaderTableSizeLimit(Int64(localSettings[SettingsHeaderTableSize.code]))
         encoder.setHeaderTableSizeLimit(Int64(localSettings[SettingsHeaderTableSize.code]))
         // SETTINGS_MAX_HEADER_LIST_SIZE
         decoder.maxHeaderListSize = Int64(localSettings[SettingsMaxHeaderListSize.code])
@@ -1328,7 +1328,11 @@ class HttpClientEngine2 {
             timer.cancel()
             if (let Some(s) <- setting) {
                 localSettings.add(all: s)
+                if (let Some(sz) <- s.get(SettingsHeaderTableSize.code)) {
+                    decoder.setPendingHeaderTableSizeLimit(Int64(sz))
+                }
             }
+            decoder.ackHeaderTableSizeLimit()
             return
         }
         // non ack (RFC 9113 §6.5.3: process in order before sending ACK)

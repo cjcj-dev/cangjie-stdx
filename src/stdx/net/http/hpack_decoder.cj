@@ -27,11 +27,13 @@ import stdx.log.*
 class Decoder {
     private let headerTable: HeaderTable
     /**
-     * The value of Server.headerTableSize.
-     * The value should be send to peer as SETTINGS_HEADER_TABLE_SIZE.
-     * The value will be used to validate the new maximum table size while decoding 'Dynamic Table Size Update'.
+     * The active limit used to validate 'Dynamic Table Size Update'.
+     * Starts at 4096 (RFC 7541 §4.2) until a local SETTINGS_HEADER_TABLE_SIZE
+     * is acknowledged by the peer.
      */
     private var headerTableSizeLimit: Int64 = 4096
+    private var pendingHeaderTableSizeLimit: ?Int64 = None
+    private var needDynamicTableSizeUpdate: Bool = false
 
     /**
      * For decoder, this value will set by user by using the SETTINGS_MAX_HEADER_LIST_SIZE.
@@ -85,6 +87,24 @@ class Decoder {
         while (pos < end) {
             let b = headerBlock[pos]
             pos += 1
+            if ((b & 0xE0) == 0x20) {
+                // Dynamic Table Size Update (RFC 7541 §6.3)
+                if (!isFirstByte) {
+                    throw HpackException(
+                        "Dynamic table size update must occur at the beginning of the first header block.")
+                }
+                let (size, nextPos) = decodeIntAt(b, 5, headerBlock, pos, end)
+                pos = nextPos
+                updateDynamicTableSize(size)
+                if (trace) {
+                    httpLogTrace(logger, "[${this.name}.Decoder#decode] Max size: ${size}")
+                }
+                continue
+            }
+            if (needDynamicTableSizeUpdate) {
+                throw HpackException(
+                    "Expected dynamic table size update after SETTINGS_HEADER_TABLE_SIZE reduction.")
+            }
             let field: HeaderField = match {
                 // Indexed Header Field Representation (RFC 7541 §6.1)
                 case (b & 0x80) == 0x80 =>
@@ -103,20 +123,6 @@ class Decoder {
                     pos = nextPos
                     headerTable.insert(field)
                     field
-
-                // Dynamic Table Size Update (RFC 7541 §6.3)
-                case (b & 0x20) == 0x20 =>
-                    if (!isFirstByte) {
-                        throw HpackException(
-                            "Dynamic table size update must occur at the beginning of the first header block.")
-                    }
-                    let (size, nextPos) = decodeIntAt(b, 5, headerBlock, pos, end)
-                    pos = nextPos
-                    updateDynamicTableSize(size)
-                    if (trace) {
-                        httpLogTrace(logger, "[${this.name}.Decoder#decode] Max size: ${size}")
-                    }
-                    continue
 
                 // Literal Header Field Never Indexed (RFC 7541 §6.2.3)
                 case (b & 0x10) == 0x10 =>
@@ -190,7 +196,23 @@ class Decoder {
 
     func setHeaderTableSizeLimit(limit: Int64): Unit {
         this.headerTableSizeLimit = limit
-        headerTable.headerTableSize = limit
+        if (limit < headerTable.headerTableSize) {
+            headerTable.headerTableSize = limit
+        }
+    }
+
+    func setPendingHeaderTableSizeLimit(limit: Int64): Unit {
+        pendingHeaderTableSizeLimit = Some(limit)
+    }
+
+    func ackHeaderTableSizeLimit(): Unit {
+        if (let Some(limit) <- pendingHeaderTableSizeLimit) {
+            pendingHeaderTableSizeLimit = None
+            this.headerTableSizeLimit = limit
+            if (limit < headerTable.headerTableSize) {
+                needDynamicTableSizeUpdate = true
+            }
+        }
     }
 
     func updateDynamicTableSize(newMaxSize: Int64): Unit {
@@ -199,6 +221,7 @@ class Decoder {
                 "Dynamic table size '${newMaxSize}' exceeds limit '${headerTableSizeLimit}'.")
         }
         headerTable.headerTableSize = newMaxSize
+        needDynamicTableSizeUpdate = false
     }
 
     private func decodeStringAt(b: Byte, block: Array<UInt8>, startPos: Int64, end: Int64): (String, Int64) {
@@ -211,21 +234,15 @@ class Decoder {
         let nextPos = pos + len
         if ((b & 0x80u8) == 0x80u8) {
             let outLen = decodeHuffmanRange(block, pos, nextPos, maxHeaderListSize)
-            try {
-                return (String.fromUtf8(huffBuf[..outLen]), nextPos)
-            } catch (e: Exception) {
-                throw HpackException("Failed to decode header string: ${e.message}")
-            }
+            // RFC 7541 §5.2: string literals are opaque octets; HTTP field values
+            // may contain obs-text (0x80-0xFF) that is not valid UTF-8.
+            return (unsafe { String.fromUtf8Unchecked(huffBuf[..outLen]) }, nextPos)
         }
         if (maxHeaderListSize != -1 && len > maxHeaderListSize) {
             throw HpackException(
                 "Header string length '${len}' exceeds maximum header list size '${maxHeaderListSize}'.")
         }
-        try {
-            return (String.fromUtf8(block[pos..nextPos]), nextPos)
-        } catch (e: Exception) {
-            throw HpackException("Failed to decode header string: ${e.message}")
-        }
+        return (unsafe { String.fromUtf8Unchecked(block[pos..nextPos]) }, nextPos)
     }
 
     private func decodeHuffmanRange(block: Array<UInt8>, startPos: Int64, endPos: Int64, maxDecodedLen: Int64): Int64 {
