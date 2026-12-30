@@ -10,7 +10,7 @@ package stdx.net.http
 
 import std.collection.*
 import std.collection.concurrent.*
-import std.sync.AtomicBool
+import std.sync.{AtomicBool, Mutex}
 
 extend<K, V> HashMap<K, V> {
     func computeIfAbsent(key: K, genValByKey: (K) -> V): V {
@@ -36,6 +36,7 @@ class ClosableBlockingQueue<E> <: Resource {
     let queue: LinkedBlockingQueue<E>
     let capacity: Int64
     let quit = AtomicBool(false)
+    private let stateMtx = Mutex()
 
     init(capacity: Int64) {
         queue = LinkedBlockingQueue<E>(capacity)
@@ -49,11 +50,28 @@ class ClosableBlockingQueue<E> <: Resource {
     }
 
     func enqueue(element: E): Bool {
+        synchronized(stateMtx) {
+            if (isClosed()) {
+                return false
+            }
+            if (queue.tryAdd(element)) {
+                return true
+            }
+        }
         if (isClosed()) {
             return false
         }
         queue.add(element)
         return true
+    }
+
+    func tryEnqueue(element: E): Bool {
+        synchronized(stateMtx) {
+            if (isClosed()) {
+                return false
+            }
+            return queue.tryAdd(element)
+        }
     }
 
     func dequeue(): Option<E> {
@@ -78,12 +96,25 @@ class ClosableBlockingQueue<E> <: Resource {
     }
 
     func reset(): Unit {
-        while (tryDequeue().isSome()) {}
-        quit.store(false)
+        synchronized(stateMtx) {
+            while (tryDequeue().isSome()) {}
+            quit.store(false)
+        }
+    }
+
+    func closeAndDrain(onDrop: (E) -> Unit): Unit {
+        synchronized(stateMtx) {
+            quit.store(true)
+            while (let Some(v) <- queue.tryRemove()) {
+                onDrop(v)
+            }
+        }
     }
 
     public func close(): Unit {
-        quit.store(true)
+        synchronized(stateMtx) {
+            quit.store(true)
+        }
     }
 
     public func isClosed(): Bool {

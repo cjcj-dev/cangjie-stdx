@@ -11,7 +11,7 @@ package stdx.net.http
 import std.net.*
 import std.io.*
 import std.collection.{ArrayList, HashMap}
-import std.sync.{Monitor, AtomicUInt32, AtomicInt64, AtomicBool, AtomicUInt64, SyncCounter}
+import std.sync.{Monitor, Mutex, AtomicUInt32, AtomicInt64, AtomicBool, AtomicUInt64, SyncCounter}
 import std.convert.Parsable
 import std.time.MonoTime
 import stdx.net.tls.common.TlsConnection
@@ -43,6 +43,14 @@ class Stream {
     // whose lifetime is owned by the upgraded session); prevents purgeStream
     // from returning an in-use Stream to streamPool
     let handlerActive = AtomicBool(false)
+    // true while the connection write thread owns this Stream (frame postProcess,
+    // wire write, and writeTimer cancellation); protected by HttpServer2.streamsMutex
+    let writerActive = AtomicBool(false)
+    // ownership/lifecycle flags protected by HttpServer2.streamsMutex
+    var purged = false
+    var pooled = false
+    var pinCount: Int32 = 0
+    var readTimerStarted = false
 
     // store DATA frames, represent request body
     let dataBBQ = ClosableBlockingQueue<DataFrame>(Int64.Max)
@@ -70,8 +78,10 @@ class Stream {
     var writeTimer = HttpTimer.empty
 
     // the value content-length field should be the same as the body size
+    let bodyLengthMtx = Mutex()
     var reqContentLength: Int64 = -1
     var receivedBodySize = 0
+    var bodyEnded = false
 
     var requestFields = ArrayList<(String, String)>(0)
 
@@ -104,51 +114,83 @@ class Stream {
     }
 
     func reset(server: HttpServer2, id: UInt32): Unit {
+        this.generation.fetchAdd(1)
+        if (let Some(oldServer) <- this._server) {
+            this.dataBBQ.closeAndDrain {
+                frame =>
+                    frame.recyclePayload(oldServer.arrayPool)
+                    oldServer.windowUpdateOnDataConsumed(frame.payloadLen)
+            }
+        }
         this._server = server
         this.streamId = id
         this.status = Idle
-        this.generation.fetchAdd(1)
+        this.purged = false
+        this.pooled = false
+        this.pinCount = 0
+        this.readTimerStarted = false
         this.waitContinuationToPurge = false
         this.dataBBQ.reset()
         this.localWindow.store(server.localSettings[SettingsInitialWindowSize.code])
         this.remoteWindow.store(Int64(server.remoteSettings[SettingsInitialWindowSize.code]))
+        this.queuePriority = MAX_URGENCY - DEFAULT_URGENCY
         this.engineConn?.reset(this)
         this.readHeaderTimer = HttpTimer.empty
         this.readTimer = HttpTimer.empty
         this.writeTimer = HttpTimer.empty
-        this.reqContentLength = -1
-        this.receivedBodySize = 0
+        synchronized(bodyLengthMtx) {
+            this.reqContentLength = -1
+            this.receivedBodySize = 0
+            this.bodyEnded = false
+        }
+        this.requestFields = ArrayList<(String, String)>(0)
         this.ctx.reset()
         this.isRst.store(false)
         this.isRstCounted.store(false)
         this.handlerActive.store(false)
+        this.writerActive.store(false)
     }
 
     func startReadTimer(): Unit {
-        if (server.logger.enabled(LogLevel.DEBUG)) {
-            httpLogDebug(server.logger,
-                "[Stream#startReadTimer] set read header timer, readHeaderTimeout = ${server.readHeaderTimeout}")
+        let srv = server
+        let gen = generation.load()
+        let id = streamId
+        if (srv.logger.enabled(LogLevel.DEBUG)) {
+            httpLogDebug(srv.logger,
+                "[Stream#startReadTimer] set read header timer, readHeaderTimeout = ${srv.readHeaderTimeout}")
         }
         let connId = ThreadContext.connId
         readHeaderTimer = HttpTimer(
-            start: server.readHeaderTimeout,
+            start: srv.readHeaderTimeout,
             task: {
                 =>
                     ThreadContext.connId = connId // set connection id for logger
-                    close(ProtocolError, "read request headers timeout on stream ${streamId}")
+                    srv.closeStreamForTimeout(this, gen, ProtocolError, "read request headers timeout on stream ${id}")
                     ThreadContext.connId = None // clear connection id
             }
         )
-        if (server.logger.enabled(LogLevel.DEBUG)) {
-            httpLogDebug(server.logger,
-                "[Stream#startReadTimer] set read header timer, readTimeout = ${server.readTimeout}")
+        startBodyReadTimer()
+    }
+
+    func startBodyReadTimer(): Unit {
+        if (readTimerStarted) {
+            return
         }
+        readTimerStarted = true
+        let srv = server
+        let gen = generation.load()
+        let id = streamId
+        if (srv.logger.enabled(LogLevel.DEBUG)) {
+            httpLogDebug(srv.logger,
+                "[Stream#startReadTimer] set read timer, readTimeout = ${srv.readTimeout}")
+        }
+        let connId = ThreadContext.connId
         readTimer = HttpTimer(
-            start: server.readTimeout,
+            start: srv.readTimeout,
             task: {
                 =>
                     ThreadContext.connId = connId // set connection id for logger
-                    close(ProtocolError, "read request timeout on stream ${streamId}")
+                    srv.closeStreamForTimeout(this, gen, ProtocolError, "read request timeout on stream ${id}")
                     ThreadContext.connId = None // clear connection id
             }
         )
@@ -174,9 +216,9 @@ class Stream {
                     "Payload length of data frame exceeds window on stream '${streamId}'.")
             }
 
-            receivedBodySize += frame.data.size
-            if (reqContentLength >= 0) {
-                if (receivedBodySize > reqContentLength) {
+            synchronized(bodyLengthMtx) {
+                receivedBodySize += frame.size
+                if (reqContentLength >= 0 && receivedBodySize > reqContentLength) {
                     throw HttpStreamException(ProtocolError, "Body size exceeds content-length '${reqContentLength}'.")
                 }
             }
@@ -213,7 +255,10 @@ class Stream {
             server.windowUpdateOnDataConsumed(frame.payloadLen)
             throw se
         }
-        if (!dataBBQ.enqueue(frame)) {
+        if (frame.size == 0 && !frame.streamEnd) {
+            frame.recyclePayload(server.arrayPool)
+            server.windowUpdateOnDataConsumed(frame.payloadLen)
+        } else if (!dataBBQ.enqueue(frame)) {
             frame.recyclePayload(server.arrayPool)
             server.windowUpdateOnDataConsumed(frame.payloadLen)
         }
@@ -250,6 +295,9 @@ class Stream {
                     dataEnd()
                     HalfClosedRemote
                 } else {
+                    if (!readTimerStarted) {
+                        startBodyReadTimer()
+                    }
                     Open
                 }
                 processHeaders(frame)
@@ -384,8 +432,9 @@ class Stream {
 
     private func dataEnd(): Unit {
         dataBBQ.close()
-        if (reqContentLength >= 0) {
-            if (receivedBodySize < reqContentLength) {
+        synchronized(bodyLengthMtx) {
+            bodyEnded = true
+            if (reqContentLength >= 0 && receivedBodySize < reqContentLength) {
                 throw HttpStreamException(ProtocolError, "Body size is less than content-length '${reqContentLength}'.")
             }
         }
@@ -448,13 +497,11 @@ class Stream {
     }
 
     func cleanDataQueue() {
-        if (!dataBBQ.isClosed()) {
-            dataBBQ.close()
-        }
-        while (let Some(frame) <- dataBBQ.dequeue()) {
-            // recycle buffer and release connection window credit
-            frame.recyclePayload(server.arrayPool)
-            server.windowUpdateOnDataConsumed(frame.payloadLen)
+        dataBBQ.closeAndDrain {
+            frame =>
+                // recycle buffer and release connection window credit
+                frame.recyclePayload(server.arrayPool)
+                server.windowUpdateOnDataConsumed(frame.payloadLen)
         }
     }
 
@@ -599,13 +646,7 @@ class Stream {
         windowMonitor.notifyAll()
         windowMonitor.unlock()
 
-        var needCount = rstCount
-        if (rstCount) {
-            if (!isRstCounted.compareAndSwap(false, true)) {
-                needCount = false
-            }
-        }
-        server.purgeStream(this, purge, needCount)
+        server.purgeStream(this, purge, rstCount)
         return
     }
 
@@ -678,6 +719,7 @@ class HttpEngineConn2 <: HttpEngineConn & InputStream {
         this.maxFrameSize = resetedStream.server.remoteSettings[SettingsMaxFrameSize.code]
         this.streamId = resetedStream.streamId
         this.quit.store(false)
+        this.dataFrameRemained?.recyclePayload(arrayPool)
         this.dataFrameRemained = None
         this.dataFrameIndex = 0
         this.requestAuthority = ""
@@ -897,17 +939,25 @@ class HttpEngineConn2 <: HttpEngineConn & InputStream {
 
         try {
             if (let Some(headers) <- request._headers) {
-                stream.reqContentLength = checkCl(headers) ?? -1
-                checkContentLength()
+                let cl = checkCl(headers) ?? -1
+                synchronized(stream.bodyLengthMtx) {
+                    stream.reqContentLength = cl
+                    checkContentLengthLocked()
+                }
             }
         } catch (e: HttpException) {
             throw HttpStreamException(ProtocolError, "Malformed request: ${e.message}")
         }
     }
 
-    private func checkContentLength() {
-        if (stream.reqContentLength >= 0 && stream.receivedBodySize > stream.reqContentLength) {
-            throw HttpStreamException(ProtocolError, "Body size exceeds content-length '${stream.reqContentLength}'.")
+    private func checkContentLengthLocked() {
+        if (stream.reqContentLength >= 0) {
+            if (stream.receivedBodySize > stream.reqContentLength) {
+                throw HttpStreamException(ProtocolError, "Body size exceeds content-length '${stream.reqContentLength}'.")
+            }
+            if (stream.bodyEnded && stream.receivedBodySize < stream.reqContentLength) {
+                throw HttpStreamException(ProtocolError, "Body size is less than content-length '${stream.reqContentLength}'.")
+            }
         }
     }
 
@@ -931,35 +981,48 @@ class HttpEngineConn2 <: HttpEngineConn & InputStream {
     }
 
     public func read(buf: Array<UInt8>): Int64 {
-        var frameIndex = 0
-        var readLen = 0
-        var frameOp: ?DataFrame = None
-
-        if (dataFrameRemained.isSome()) {
-            frameOp = dataFrameRemained
-            frameIndex = dataFrameIndex
-            dataFrameRemained = None
-        } else {
-            frameOp = dataBBQ.dequeue()
-            // update window
-            stream.server.windowUpdateOnDataConsumed(frameOp?.payloadLen ?? 0)
+        if (buf.size == 0) {
+            return 0
         }
+        while (true) {
+            var frameIndex = 0
+            var frameOp: ?DataFrame = None
 
-        // dataBBQ has been closed && dataBBQ is empty
-        // will return 0, 1. finished receiving body, 2. connection closed with some error, 3. stream closed with some error
-        if (let Some(frame) <- frameOp) {
-            var singleReadLen = min(buf.size, frame.size - frameIndex)
-            frame.data.copyTo(buf, frameIndex, 0, singleReadLen)
-            frameIndex += singleReadLen
-            readLen += singleReadLen
-            if (frameIndex < frame.size) {
-                dataFrameRemained = frame
-                dataFrameIndex = frameIndex
+            if (dataFrameRemained.isSome()) {
+                frameOp = dataFrameRemained
+                frameIndex = dataFrameIndex
+                dataFrameRemained = None
             } else {
-                frame.recyclePayload(arrayPool)
+                frameOp = dataBBQ.dequeue()
+                // update window
+                stream.server.windowUpdateOnDataConsumed(frameOp?.payloadLen ?? 0)
             }
+
+            // dataBBQ has been closed && dataBBQ is empty
+            // will return 0, 1. finished receiving body, 2. connection closed with some error, 3. stream closed with some error
+            if (let Some(frame) <- frameOp) {
+                let remaining = frame.size - frameIndex
+                if (remaining <= 0) {
+                    frame.recyclePayload(arrayPool)
+                    if (frame.streamEnd) {
+                        return 0
+                    }
+                    continue
+                }
+                let singleReadLen = min(buf.size, remaining)
+                frame.data.copyTo(buf, frameIndex, 0, singleReadLen)
+                frameIndex += singleReadLen
+                if (frameIndex < frame.size) {
+                    dataFrameRemained = frame
+                    dataFrameIndex = frameIndex
+                } else {
+                    frame.recyclePayload(arrayPool)
+                }
+                return singleReadLen
+            }
+            return 0
         }
-        return readLen
+        return 0
     }
 
     /********************************************* write response *********************************************/
@@ -1159,8 +1222,11 @@ class HttpEngineConn2 <: HttpEngineConn & InputStream {
         if (logger.enabled(LogLevel.DEBUG)) {
             httpLogDebug(logger, "[Stream#writeHeader] set write timer, writeTimeout = ${writeTimeout}")
         }
+        let srv = stream.server
+        let gen = stream.generation.load()
+        let id = stream.streamId
         stream.writeTimer = HttpTimer(start: writeTimeout, task: {
-            => stream.close(ProtocolError, "write response timeout on stream ${stream.streamId}")
+            => srv.closeStreamForTimeout(stream, gen, ProtocolError, "write response timeout on stream ${id}")
         })
 
         let fields = FieldsList()
@@ -1188,47 +1254,51 @@ class HttpEngineConn2 <: HttpEngineConn & InputStream {
             return
         }
         let pushStream = stream.server.createPushStream()
+        var queued = false
+        try {
+            let fields = FieldsList()
+            if (method.isEmpty()) {
+                fields.add((":method", "GET"))
+            } else {
+                fields.add((":method", method))
+            }
+            fields.add((":scheme", "https"))
+            if (!requestAuthority.isEmpty()) {
+                fields.add((":authority", requestAuthority))
+            }
+            fields.add((":path", path))
+            checkAndSetResponseHeaders(fields, header)
 
-        let fields = FieldsList()
-        if (method.isEmpty()) {
-            fields.add((":method", "GET"))
-        } else {
-            fields.add((":method", method))
-        }
-        fields.add((":scheme", "https"))
-        if (!requestAuthority.isEmpty()) {
-            fields.add((":authority", requestAuthority))
-        }
-        fields.add((":path", path))
-        checkAndSetResponseHeaders(fields, header)
+            let engine = HttpEngineConn2(pushStream)
+            engine.readTimeout = pushStream.server.readTimeout
+            engine.writeTimeout = pushStream.server.writeTimeout
+            engine.readHeaderTimeout = pushStream.server.readHeaderTimeout
+            engine.maxRequestHeaderSize = pushStream.server.maxRequestHeaderSize
+            engine.maxRequestBodySize = pushStream.server.maxRequestBodySize
+            engine.request = pushStream.ctx.request
 
-        let engine = HttpEngineConn2(pushStream)
-        engine.readTimeout = pushStream.server.readTimeout
-        engine.writeTimeout = pushStream.server.writeTimeout
-        engine.readHeaderTimeout = pushStream.server.readHeaderTimeout
-        engine.maxRequestHeaderSize = pushStream.server.maxRequestHeaderSize
-        engine.maxRequestBodySize = pushStream.server.maxRequestBodySize
-        engine.request = pushStream.ctx.request
+            pushStream.engineConn = engine
+            pushStream.ctx.httpConn = engine
+            pushStream.requestFields = fields
 
-        pushStream.engineConn = engine
-        pushStream.ctx.httpConn = engine
-        pushStream.requestFields = fields
+            if (let Some(vs) <- header.getInternal("priority")) {
+                pushStream.queuePriority = MAX_URGENCY - parsePriority(vs.toString())
+            }
 
-        let frame = FieldsFrame(stream.streamId, fields, pushId: pushStream.streamId)
-        if (!responseQueue.send(frame, MESSAGE_PRIORITY)) {
-            throw HttpException("Cannot send push request: connection is closed.")
-        }
+            let frame = FieldsFrame(stream.streamId, fields, pushId: pushStream.streamId)
+            if (!responseQueue.send(frame, MESSAGE_PRIORITY)) {
+                throw HttpException("Cannot send push request: connection is closed.")
+            }
 
-        pushStream.status = ReservedLocal
-
-        if (let Some(vs) <- header.getInternal("priority")) {
-            pushStream.queuePriority = MAX_URGENCY - parsePriority(vs.toString())
-        }
-
-        pushStream.handlerActive.store(true)
-        if (!stream.server.requestQueue.send(pushStream, pushStream.queuePriority)) {
-            pushStream.handlerActive.store(false)
-            throw HttpException("Cannot send push request: connection is closed.")
+            if (!stream.server.requestQueue.send(pushStream, pushStream.queuePriority)) {
+                throw HttpException("Cannot send push request: connection is closed.")
+            }
+            queued = true
+        } finally {
+            if (!queued) {
+                pushStream.close(Cancel, "push stream initialization or queueing failed")
+                pushStream.server.releaseHandler(pushStream)
+            }
         }
     }
 

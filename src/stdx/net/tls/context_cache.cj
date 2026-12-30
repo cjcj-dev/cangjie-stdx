@@ -216,10 +216,9 @@ class ContextCache {
                 }
             }
         }
-        // Client authentication needs the full peer chain in SessionStore.
-        // Mixed-version contexts must also preserve TLS 1.2 session IDs.
-        let tickets = share && key.session.isSome() && key.sameRole(Disabled) &&
-            key.versions.contains(V1_3) && !key.versions.contains(V1_2)
+        // Keep server sessions in the shared TlsServerSession store so TLS 1.3
+        // resumption survives cached SSL_CTX expiry and eviction.
+        let tickets = false
         let ctx = TlsContext(server: key.identity.isSome(), enableKeylog: key.keylog, tickets: tickets)
         var cached = false
         try {

@@ -20,6 +20,8 @@ public class HttpContext {
     var responseFlushedByUser: Bool = false
     // response flushed by user and with chunked
     var responseFlushedWithChunked: Bool = false
+    // remaining declared content-length bytes for fixed-length streaming writes (-1 if unset)
+    var responseRemainingLength: Int64 = -1
 
     // such as upgraded to websocket
     var upgraded: Bool = false
@@ -52,6 +54,7 @@ public class HttpContext {
     func reset(): Unit {
         responseFlushedByUser = false
         responseFlushedWithChunked = false
+        responseRemainingLength = -1
         upgraded = false
         responded = false
         _request.reset()

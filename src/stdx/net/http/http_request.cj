@@ -460,11 +460,17 @@ public class HttpRequest <: ToString {
     func reset(): Unit {
         _method = "GET"
         _url = None
+        _version = http20
         _headers?.reset()
         _body = HttpEmptyBody.INSTANCE
         _trailers?.reset()
         _bodySize = 0
+        contentLength = None
+        expectContinuation = false
         priorityValue = ""
+        _form = None
+        formRead = false
+        requestLine = None
         _remoteAddr = None
         _readTimeout = None
         _writeTimeout = None

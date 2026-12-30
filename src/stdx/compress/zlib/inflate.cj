@@ -26,7 +26,15 @@ class Inflate {
 
     private var availIn: Int64 = 0
 
+    private var lastConsumedIn: Int64 = 0
+
     private var finished: Bool = false
+
+    prop lastInputConsumed: Int64 {
+        get() {
+            lastConsumedIn
+        }
+    }
 
     /**
      * initialize Inflate based on decompression parameters.
@@ -136,8 +144,10 @@ class Inflate {
                 throw ZlibException(ret)
             }
             let remainingIn: Int64 = Int64(nextAvailIn)
-            inBufOffset += availIn - remainingIn
+            let consumed = availIn - remainingIn
+            inBufOffset += consumed
             availIn = remainingIn
+            lastConsumedIn = consumed
             finished = ret == ZLIB_STREAM_END
             return outLen - Int64(nextAvailOut)
         }

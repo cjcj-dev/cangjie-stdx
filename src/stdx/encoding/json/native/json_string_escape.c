@@ -6,12 +6,53 @@
  * See https://cangjie-lang.cn/pages/LICENSE for license information.
  */
 
+#if defined(__unix__) || defined(__APPLE__)
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
+#include <locale.h>
+#elif defined(_WIN32)
+#include <locale.h>
+#endif
+
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "json_string_escape.h"
+
+#if defined(__unix__) || defined(__APPLE__)
+static locale_t g_c_numeric_locale = (locale_t)0;
+
+static locale_t get_c_numeric_locale(void)
+{
+    locale_t loc = __atomic_load_n(&g_c_numeric_locale, __ATOMIC_ACQUIRE);
+    if (loc != (locale_t)0) {
+        return loc;
+    }
+    locale_t created = newlocale(LC_NUMERIC_MASK, "C", (locale_t)0);
+    if (created == (locale_t)0) {
+        return (locale_t)0;
+    }
+    locale_t expected = (locale_t)0;
+    if (!__atomic_compare_exchange_n(&g_c_numeric_locale, &expected, created,
+                                     0, __ATOMIC_RELEASE, __ATOMIC_ACQUIRE)) {
+        freelocale(created);
+        return expected;
+    }
+    return created;
+}
+#elif defined(_WIN32)
+static _locale_t get_c_numeric_locale(void)
+{
+    static _locale_t c_loc = NULL;
+    if (c_loc == NULL) {
+        c_loc = _create_locale(LC_NUMERIC, "C");
+    }
+    return c_loc;
+}
+#endif
 
 // Zero means a clean byte. The remaining codes are the bytes that
 // follow a backslash. The DOM's HTML-safe mode additionally escapes '&'.
@@ -59,20 +100,51 @@ int64_t CJ_JSON_ReplaceEscapeChar(const uint8_t* input, int64_t inputlen, uint8_
 }
 
 // Format a finite double with full round-trip precision without rounding small
-// values like 1e-7 to 0. Try %.15g first for clean decimal spelling, falling
-// back to %.17g whenever strtod does not reproduce the exact IEEE-754 value.
+// values like 1e-7 to 0, independent of process LC_NUMERIC. Try %.15g first for
+// clean decimal spelling, falling back to %.17g whenever round-trip parsing does
+// not reproduce the exact IEEE-754 value.
 int64_t CJ_JSON_WriteBufferAppendFloat(uint8_t* buffer, int64_t capacity, double num)
 {
     char tmp[32];
-    int len = snprintf(tmp, sizeof(tmp), "%.15g", num);
+    int len;
+#if defined(__unix__) || defined(__APPLE__)
+    locale_t c_loc = get_c_numeric_locale();
+    locale_t prev = (c_loc != (locale_t)0) ? uselocale(c_loc) : (locale_t)0;
+    len = snprintf(tmp, sizeof(tmp), "%.15g", num);
+    if (len > 0 && (size_t)len < sizeof(tmp)) {
+        char* endptr = NULL;
+        double parsed = strtod(tmp, &endptr);
+        if (memcmp(&parsed, &num, sizeof(double)) != 0 || endptr != tmp + len) {
+            len = snprintf(tmp, sizeof(tmp), "%.17g", num);
+        }
+    }
+    if (prev != (locale_t)0) {
+        uselocale(prev);
+    }
+#elif defined(_WIN32)
+    _locale_t c_loc = get_c_numeric_locale();
+    len = (c_loc != NULL) ? _snprintf_l(tmp, sizeof(tmp), "%.15g", c_loc, num)
+                          : snprintf(tmp, sizeof(tmp), "%.15g", num);
+    if (len > 0 && (size_t)len < sizeof(tmp)) {
+        char* endptr = NULL;
+        double parsed = (c_loc != NULL) ? _strtod_l(tmp, &endptr, c_loc) : strtod(tmp, &endptr);
+        if (parsed != num || endptr != tmp + len) {
+            len = (c_loc != NULL) ? _snprintf_l(tmp, sizeof(tmp), "%.17g", c_loc, num)
+                                  : snprintf(tmp, sizeof(tmp), "%.17g", num);
+        }
+    }
+#else
+    len = snprintf(tmp, sizeof(tmp), "%.15g", num);
+    if (len > 0 && (size_t)len < sizeof(tmp)) {
+        char* endptr = NULL;
+        double parsed = strtod(tmp, &endptr);
+        if (memcmp(&parsed, &num, sizeof(double)) != 0 || endptr != tmp + len) {
+            len = snprintf(tmp, sizeof(tmp), "%.17g", num);
+        }
+    }
+#endif
     if (len <= 0 || (size_t)len >= sizeof(tmp)) {
         return -1;
-    }
-    if (strtod(tmp, NULL) != num) {
-        len = snprintf(tmp, sizeof(tmp), "%.17g", num);
-        if (len <= 0 || (size_t)len >= sizeof(tmp)) {
-            return -1;
-        }
     }
     if ((int64_t)len <= capacity) {
         memcpy(buffer, tmp, (size_t)len);
@@ -172,7 +244,24 @@ double CJ_JSON_ParseFloat64(const uint8_t* data, int64_t start, int64_t end)
 
     memcpy(temp, data + start, (size_t)len);
     temp[len] = '\0';
-    double result = strtod(temp, NULL);
+    char* endptr = NULL;
+    double result;
+#if defined(__unix__) || defined(__APPLE__)
+    locale_t c_loc = get_c_numeric_locale();
+    locale_t prev = (c_loc != (locale_t)0) ? uselocale(c_loc) : (locale_t)0;
+    result = strtod(temp, &endptr);
+    if (prev != (locale_t)0) {
+        uselocale(prev);
+    }
+#elif defined(_WIN32)
+    _locale_t c_loc = get_c_numeric_locale();
+    result = (c_loc != NULL) ? _strtod_l(temp, &endptr, c_loc) : strtod(temp, &endptr);
+#else
+    result = strtod(temp, &endptr);
+#endif
+    if (endptr != temp + len) {
+        result = HUGE_VAL;
+    }
     if (temp != stackTemp) {
         free(temp);
     }

@@ -1322,6 +1322,8 @@ class ConnNode <: BodyProviderConn {
 
             if (!value.isEmpty()) {
                 header.add(name, value)
+            } else if (name == Str("content-length") || name == Str("transfer-encoding")) {
+                throw HttpException("Invalid empty '${name}' header.")
             }
             line = readLine()
         }

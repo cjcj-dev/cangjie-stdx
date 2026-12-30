@@ -6,12 +6,53 @@
  * See https://cangjie-lang.cn/pages/LICENSE for license information.
  */
 
+#if defined(__unix__) || defined(__APPLE__)
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
+#include <locale.h>
+#elif defined(_WIN32)
+#include <locale.h>
+#endif
+
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #define JSON_CONTROL_CHARACTER (-2)
+
+#if defined(__unix__) || defined(__APPLE__)
+static locale_t g_c_numeric_locale = (locale_t)0;
+
+static locale_t get_c_numeric_locale(void)
+{
+    locale_t loc = __atomic_load_n(&g_c_numeric_locale, __ATOMIC_ACQUIRE);
+    if (loc != (locale_t)0) {
+        return loc;
+    }
+    locale_t created = newlocale(LC_NUMERIC_MASK, "C", (locale_t)0);
+    if (created == (locale_t)0) {
+        return (locale_t)0;
+    }
+    locale_t expected = (locale_t)0;
+    if (!__atomic_compare_exchange_n(&g_c_numeric_locale, &expected, created,
+                                     0, __ATOMIC_RELEASE, __ATOMIC_ACQUIRE)) {
+        freelocale(created);
+        return expected;
+    }
+    return created;
+}
+#elif defined(_WIN32)
+static _locale_t get_c_numeric_locale(void)
+{
+    static _locale_t c_loc = NULL;
+    if (c_loc == NULL) {
+        c_loc = _create_locale(LC_NUMERIC, "C");
+    }
+    return c_loc;
+}
+#endif
 
 extern int64_t CJ_ReadString(const uint8_t* str, int64_t left, int64_t right)
 {
@@ -80,18 +121,49 @@ extern int64_t CJ_JSON_FloatPrint(const double num, uint8_t* dest, const int64_t
         return -1;
     }
 
-    // Format a finite double with shortest round-trip precision so small values
-    // like 1e-7 / 1e-308 are preserved and large values like 1e308 fit in <= 24 bytes.
+    // Format a finite double with shortest round-trip precision independent of
+    // process LC_NUMERIC so small values like 1e-7 / 1e-308 are preserved and
+    // large values like 1e308 fit in <= 24 bytes.
     char tmp[32];
-    int printed = snprintf(tmp, sizeof(tmp), "%.15g", num);
+    int printed;
+#if defined(__unix__) || defined(__APPLE__)
+    locale_t c_loc = get_c_numeric_locale();
+    locale_t prev = (c_loc != (locale_t)0) ? uselocale(c_loc) : (locale_t)0;
+    printed = snprintf(tmp, sizeof(tmp), "%.15g", num);
+    if (printed > 0 && (size_t)printed < sizeof(tmp)) {
+        char* endptr = NULL;
+        double parsed = strtod(tmp, &endptr);
+        if (memcmp(&parsed, &num, sizeof(double)) != 0 || endptr != tmp + printed) {
+            printed = snprintf(tmp, sizeof(tmp), "%.17g", num);
+        }
+    }
+    if (prev != (locale_t)0) {
+        uselocale(prev);
+    }
+#elif defined(_WIN32)
+    _locale_t c_loc = get_c_numeric_locale();
+    printed = (c_loc != NULL) ? _snprintf_l(tmp, sizeof(tmp), "%.15g", c_loc, num)
+                              : snprintf(tmp, sizeof(tmp), "%.15g", num);
+    if (printed > 0 && (size_t)printed < sizeof(tmp)) {
+        char* endptr = NULL;
+        double parsed = (c_loc != NULL) ? _strtod_l(tmp, &endptr, c_loc) : strtod(tmp, &endptr);
+        if (parsed != num || endptr != tmp + printed) {
+            printed = (c_loc != NULL) ? _snprintf_l(tmp, sizeof(tmp), "%.17g", c_loc, num)
+                                      : snprintf(tmp, sizeof(tmp), "%.17g", num);
+        }
+    }
+#else
+    printed = snprintf(tmp, sizeof(tmp), "%.15g", num);
+    if (printed > 0 && (size_t)printed < sizeof(tmp)) {
+        char* endptr = NULL;
+        double parsed = strtod(tmp, &endptr);
+        if (memcmp(&parsed, &num, sizeof(double)) != 0 || endptr != tmp + printed) {
+            printed = snprintf(tmp, sizeof(tmp), "%.17g", num);
+        }
+    }
+#endif
     if (printed <= 0 || (size_t)printed >= sizeof(tmp)) {
         return -1;
-    }
-    if (strtod(tmp, NULL) != num) {
-        printed = snprintf(tmp, sizeof(tmp), "%.17g", num);
-        if (printed <= 0 || (size_t)printed >= sizeof(tmp)) {
-            return -1;
-        }
     }
     if ((int64_t)printed > destSize) {
         return -1;

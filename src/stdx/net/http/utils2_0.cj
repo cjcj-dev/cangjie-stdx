@@ -527,6 +527,15 @@ class FieldsWriter {
         bufferIdx = 0
     }
 
+    func ensureBlockSize(size: Int64): Unit {
+        if (blockSize != size) {
+            buffer = Array<Byte>(size, repeat: 0)
+            blockSize = size
+            bufferIdx = 0
+            firstFrame = true
+        }
+    }
+
     func write(input: Byte): Unit {
         if (bufferIdx == blockSize) {
             flush(false)

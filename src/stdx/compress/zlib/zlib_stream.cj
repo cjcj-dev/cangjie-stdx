@@ -391,6 +391,7 @@ public class DecompressInputStream <: InputStream {
             }
             var singleOutLen = min(outBuf.size - outBufCursor, MAX_BUFFER_LENGTH_OUT)
             let produced = inflater.inflate(outBuf, outBufCursor, singleOutLen, NoFlush)
+            totalInputBytes += inflater.lastInputConsumed
             onOutputProduced(produced)
             if (readEnd && produced == 0) {
                 break
@@ -415,8 +416,6 @@ public class DecompressInputStream <: InputStream {
                 inBufCursor = 0
                 inBufEnd = 0
                 return true
-            } else {
-                totalInputBytes += readRet
             }
             readStarted = true
             inBufCursor = 0
@@ -517,7 +516,6 @@ public class DecompressOutputStream <: OutputStream {
         var inBufCursor = 0
         var singleInLen = min(inBuf.size, MAX_BUFFER_LENGTH_IN)
         while (singleInLen > 0) {
-            totalInputBytes += singleInLen
             inflater.addInputBytes(inBuf, inBufCursor, singleInLen)
             inBufCursor += singleInLen
             while (!inflater.needsInput() && !inflater.isFinished()) {
@@ -532,6 +530,7 @@ public class DecompressOutputStream <: OutputStream {
                     errorOccurred = true
                     throw e
                 }
+                totalInputBytes += inflater.lastInputConsumed
                 onOutputProduced(produced)
                 outBufCursor += produced
             }
@@ -598,6 +597,7 @@ public class DecompressOutputStream <: OutputStream {
             }
             var singleOutLen = min(outBuf.size - outBufCursor, MAX_BUFFER_LENGTH_OUT)
             let produced = inflater.inflate(outBuf, outBufCursor, singleOutLen, NoFlush)
+            totalInputBytes += inflater.lastInputConsumed
             onOutputProduced(produced)
             // No progress while input is exhausted and the stream is not finished: compressed data is incomplete
             if (produced == 0) {

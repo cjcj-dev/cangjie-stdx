@@ -122,9 +122,14 @@ int NewSessionCallback(SSL* ssl, SSL_SESSION* session) // (SSL *ssl, SSL_SESSION
         return 0;
     }
 
+    int isServer = DYN_SSL_is_server(ssl, NULL);
     unsigned int idLength = 0;
     const unsigned char* sessionId = DYN_SSL_SESSION_get_id(session, &idLength, NULL);
-    if (sessionId == NULL || idLength == 0 || idLength > MAX_SESSION_ID_LENGTH) {
+    if (isServer != 0) {
+        if (sessionId == NULL || idLength == 0 || idLength > MAX_SESSION_ID_LENGTH) {
+            return 0;
+        }
+    } else if (idLength > MAX_SESSION_ID_LENGTH) {
         return 0;
     }
 

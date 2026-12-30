@@ -908,6 +908,14 @@ func parseUpgradeRequest1(ctx: HttpContext): String {
         responseAndThrows(ctx, HttpStatusCode.STATUS_BAD_REQUEST, "upgrade request must use GET method")
     }
 
+    // Reject upgrade requests carrying a non-empty or chunked HTTP body before switching protocols.
+    if (ctx.request.headers.slot(HDR_TRANSFER_ENCODING).isSome()) {
+        responseAndThrows(ctx, HttpStatusCode.STATUS_BAD_REQUEST, "upgrade request must not contain Transfer-Encoding")
+    }
+    if (let Some(bodySize) <- ctx.request.bodySize && bodySize > 0) {
+        responseAndThrows(ctx, HttpStatusCode.STATUS_BAD_REQUEST, "upgrade request must not contain a message body")
+    }
+
     // Host header is checked when read request.
 
     // an Upgrade header field containing the value "websocket", case-insensitive.

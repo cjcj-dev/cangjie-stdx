@@ -126,28 +126,48 @@ class Worker {
     }
 
     // run until TaskQueue closed - receive None from TaskQueue
+    private func runTask(task: Task): Unit {
+        synchronized(taskMutex) {
+            runningTask = task
+        }
+        pool.actives.fetchAdd(1)
+        try {
+            task.run()
+        } finally {
+            pool.actives.fetchSub(1)
+            synchronized(taskMutex) {
+                runningTask = None
+            }
+        }
+    }
+
     private func run(): Unit {
         while (!pool.isClosed()) {
             if (let Some(task) <- taskQueue.dequeue(Duration.second * 5)) {
-                synchronized(taskMutex) {
-                    runningTask = task
-                }
-                pool.actives.fetchAdd(1)
-                try {
-                    task.run()
-                } finally {
-                    pool.actives.fetchSub(1)
-                    synchronized(taskMutex) {
-                        runningTask = None
-                    }
-                }
+                runTask(task)
             } else {
-                synchronized(pool.workersMutex) {
-                    if (let Some(v) <- selfNode) {
-                        pool.workers.remove(v)
-                        selfNode = None
-                        pool.workerCount.fetchSub(1)
+                let maybeTask: ?Task = synchronized(pool.workersMutex) {
+                    if (pool.isClosed()) {
+                        if (let Some(v) <- selfNode) {
+                            pool.workers.remove(v)
+                            selfNode = None
+                            pool.workerCount.fetchSub(1)
+                        }
+                        None
+                    } else if (let Some(t) <- taskQueue.tryDequeue()) {
+                        Some(t)
+                    } else {
+                        if (let Some(v) <- selfNode) {
+                            pool.workers.remove(v)
+                            selfNode = None
+                            pool.workerCount.fetchSub(1)
+                        }
+                        None
                     }
+                }
+                if (let Some(task) <- maybeTask) {
+                    runTask(task)
+                    continue
                 }
                 return
             }
@@ -245,44 +265,66 @@ class CoroutinePool {
         // no idle worker && task queue is full && worker.size < capacity    ==> create new worker
         // no idle worker && task queue is full && worker.size >= capacity   ==> !!!reject!!!
 
-        match {
-            case workerIsFree() => // add to queue
-                taskEnqueue(task, "worker is free")
-
-            case workerCount.load() < capacity => // create new worker
-                if (logger.enabled(LogLevel.TRACE)) {
-                    httpLogTrace(logger, "[CoroutinePool#submit] Create new worker")
-                }
-                let worker = Worker(task, this)
-                synchronized(workersMutex) {
-                    if (isClosed()) {
-                        throw ConcurrentException("Failed to execute task: coroutine pool is closed.")
+        var workerToStart: ?Worker = None
+        var needBlockingEnqueue = false
+        synchronized(workersMutex) {
+            if (isClosed() || taskQueue.isClosed()) {
+                throw ConcurrentException("Failed to execute task: coroutine pool is closed.")
+            }
+            match {
+                case workerIsFree() =>
+                    if (!taskQueue.tryEnqueue(task)) {
+                        needBlockingEnqueue = true
                     }
+                case workerCount.load() < capacity =>
+                    if (logger.enabled(LogLevel.TRACE)) {
+                        httpLogTrace(logger, "[CoroutinePool#submit] Create new worker")
+                    }
+                    let worker = Worker(task, this)
                     worker.selfNode = workers.addLast(worker)
                     workerCount.fetchAdd(1)
-                }
-                worker.start()
-                if (logger.enabled(LogLevel.TRACE)) {
-                    httpLogTrace(logger,
-                        "[CoroutinePool#submit] Created new worker, current size/capacity: ${workerCount.load()}/${capacity}")
-                }
-
-            case taskQueue.isFull() => // !!!reject!!!
-                let policy = rejectPolicy ?? this.rejectPolicy
-                match (policy) {
-                    case Reject => throw CoroutinePoolRejectException("Coroutine pool is busy.")
-                    case Block => taskEnqueue(task, "pool is busy, waiting...")
-                    case Discard =>
-                        if (logger.enabled(LogLevel.TRACE)) {
-                            httpLogTrace(logger, "[CoroutinePool#submit] Pool is busy, discard task")
-                        }
-                        return DummyFutureTask<T>()
-                }
-
-            case _ => // add to queue
-                taskEnqueue(task, "worker is full")
+                    workerToStart = Some(worker)
+                case taskQueue.isFull() =>
+                    let policy = rejectPolicy ?? this.rejectPolicy
+                    match (policy) {
+                        case Reject => throw CoroutinePoolRejectException("Coroutine pool is busy.")
+                        case Block => needBlockingEnqueue = true
+                        case Discard =>
+                            if (logger.enabled(LogLevel.TRACE)) {
+                                httpLogTrace(logger, "[CoroutinePool#submit] Pool is busy, discard task")
+                            }
+                            return DummyFutureTask<T>()
+                    }
+                case _ =>
+                    if (!taskQueue.tryEnqueue(task)) {
+                        needBlockingEnqueue = true
+                    }
+            }
+        }
+        if (let Some(worker) <- workerToStart) {
+            worker.start()
+            if (logger.enabled(LogLevel.TRACE)) {
+                httpLogTrace(logger,
+                    "[CoroutinePool#submit] Created new worker, current size/capacity: ${workerCount.load()}/${capacity}")
+            }
+        } else if (needBlockingEnqueue) {
+            taskEnqueue(task, "pool is busy, waiting...")
+            ensureWorkerForQueuedTask()
         }
         return task
+    }
+
+    private func ensureWorkerForQueuedTask(): Unit {
+        var workerToStart: ?Worker = None
+        synchronized(workersMutex) {
+            if (!isClosed() && workerCount.load() == 0 && taskQueue.size > 0) {
+                let worker = Worker(this)
+                worker.selfNode = workers.addLast(worker)
+                workerCount.fetchAdd(1)
+                workerToStart = Some(worker)
+            }
+        }
+        workerToStart?.start()
     }
 
     func close(): Unit {

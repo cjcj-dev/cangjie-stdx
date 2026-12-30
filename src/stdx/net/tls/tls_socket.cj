@@ -521,18 +521,6 @@ public class TlsSocket <: TlsConnection & Equatable<TlsSocket> & Hashable {
                 }
 
                 stream.handshake()
-
-                if (negotiatedSession.isNone()) {
-                    // In TLS 1.3 sessions are negotiated after the handshake
-                    // and could be signifincantly delayed
-                    // or even not sent at all
-                    // so here is a warkaround for this - this is not exactly correct
-                    // but we keep it for now before get the proper TLS 1.3
-                    //  implementation for sessions and session tickets
-                    if (let Some(session) <- session) {
-                        negotiatedSession = session
-                    }
-                }
             } catch (e: Exception) {
                 Bridge.remove(bridge)
                 stream.close()

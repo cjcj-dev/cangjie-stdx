@@ -216,7 +216,7 @@ class DataFrame <: Frame {
                 throw HttpConnectionException(ProtocolError, "Data frame padding length '${padLen}' exceeds payload length '${payloadLen64}'.")
             }
             // padding cannot have non zero byte
-            if (!checkPad(payload[payloadLen64 - Int64(padLen)..])) {
+            if (!checkPad(payload[payloadLen64 - Int64(padLen)..payloadLen64])) {
                 throw HttpConnectionException(ProtocolError, "Data frame padding contains non-zero bytes.")
             }
         }
@@ -266,19 +266,27 @@ class DataFrame <: Frame {
 
     prop size: Int64 {
         get() {
-            Int64(payloadLen) - Int64(padLen)
+            if (padded) {
+                Int64(payloadLen) - Int64(padLen) - 1
+            } else {
+                Int64(payloadLen)
+            }
         }
     }
 
     prop data: Array<Byte> {
         get() {
-            payloadWrapper.data
+            if (padded) {
+                payloadWrapper.data[1..Int64(payloadLen) - Int64(padLen)]
+            } else {
+                payloadWrapper.data[..Int64(payloadLen)]
+            }
         }
     }
 
     public func writeTo(conn: BufferedWriter): Unit {
         writeHead(conn, Data, streamId, flags, payloadLen)
-        conn.write(data[..Int64(payloadLen)])
+        conn.write(payloadWrapper.data[..Int64(payloadLen)])
         conn.flush()
     }
 
@@ -489,6 +497,7 @@ class RstStreamFrame <: Frame {
 class SettingsFrame <: Frame {
     var ack: Bool = false
     var settings: Map<UInt16, UInt32> = HashMap<UInt16, UInt32>()
+    let orderedSettings = ArrayList<(UInt16, UInt32)>()
 
     // for read
     init(id: UInt32, flag: UInt8, payloadWrapper: ArrayWrapper, payloadLen64: Int64) {
@@ -549,6 +558,7 @@ class SettingsFrame <: Frame {
         for (i in 0..payload.size : 6) {
             var key = readUInt16(tmp[i..i + 2])
             var value = readUInt32(tmp[i + 2..i + 6])
+            this.orderedSettings.add((key, value))
             this.settings.add(key, value)
         }
         return

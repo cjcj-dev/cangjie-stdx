@@ -42,6 +42,10 @@ class Encoder {
     private let sensitiveFields = HashSet<String>()
     private var sensitiveFieldsBytes: Int64 = 0
     private let hasSensitiveFields = AtomicBool(false)
+    // Once the sensitive-field tracking budget is exhausted, enter conservative
+    // never-indexing mode so discarded never-indexed headers are never silently
+    // promoted to incremental indexing (RFC 7541 §6.2.3).
+    private let sensitiveOverflow = AtomicBool(false)
 
     /**
      * For encoder, this value will set by peer by using the SETTINGS_MAX_HEADER_LIST_SIZE.
@@ -108,6 +112,7 @@ class Encoder {
         bufPos = 0
         let trace = logger.enabled(LogLevel.TRACE)
         let hasSensitive = hasSensitiveFields.load()
+        let neverIndexAll = sensitiveOverflow.load()
         let maxListSize = _maxHeaderListSize.load()
 
         // cjlint-ignore -start !G.OTH.03
@@ -158,7 +163,7 @@ class Encoder {
                 }
             }
 
-            if (hasSensitive && isSensitiveKey(field[0])) {
+            if (neverIndexAll || (hasSensitive && isSensitiveKey(field[0]))) {
                 // Literal Header Field Never Indexed (prefix 0001, 4-bit)
                 let index = headerTable.indexOf((field[0], ""))
                 match (index) {
@@ -262,7 +267,9 @@ class Encoder {
     func setHeaderTableSizeLimit(limit: Int64): Unit {
         synchronized(settingsMtx) {
             this.headerTableSizeLimit = limit
-            headerTable.headerTableSize = limit
+            // RFC 9113 §4.3 / §6.5.2: peer's initial header table capacity is 4096
+            // until a peer SETTINGS_HEADER_TABLE_SIZE frame advertises otherwise.
+            headerTable.headerTableSize = min(limit, 4096)
             if (hasPendingTableSize.load()) {
                 if (pendingMinTableSize > limit) {
                     pendingMinTableSize = limit
@@ -293,8 +300,14 @@ class Encoder {
     func setSensitive(headerField: HeaderField) {
         let name = headerField[0]
         synchronized(settingsMtx) {
+            if (sensitiveFields.contains(name)) {
+                hasSensitiveFields.store(true)
+                return
+            }
             if (sensitiveFields.size >= MAX_SENSITIVE_FIELDS ||
                 sensitiveFieldsBytes + name.size > MAX_SENSITIVE_FIELDS_BYTES) {
+                sensitiveOverflow.store(true)
+                hasSensitiveFields.store(true)
                 return
             }
             if (sensitiveFields.add(name)) {
@@ -310,8 +323,12 @@ class Encoder {
             if (sensitiveFields.remove(name)) {
                 sensitiveFieldsBytes -= name.size
             }
-            hasSensitiveFields.store(!sensitiveFields.isEmpty())
+            hasSensitiveFields.store(sensitiveOverflow.load() || !sensitiveFields.isEmpty())
         }
+    }
+
+    func isSensitiveOverflow(): Bool {
+        return sensitiveOverflow.load()
     }
 
     func isSensitiveKey(key: String): Bool {

@@ -8,7 +8,7 @@
 
 package stdx.net.http
 
-import std.sync.{Timer, Mutex, AtomicUInt32, AtomicBool, AtomicUInt8, AtomicUInt64}
+import std.sync.{Timer, Mutex, AtomicUInt32, AtomicBool, AtomicUInt8, AtomicUInt64, AtomicInt64}
 import std.net.{SocketAddress, StreamingSocket, SocketException, SocketTimeoutException}
 import std.collection.{ArrayList, HashMap, HashSet}
 import stdx.log.LogLevel
@@ -63,6 +63,8 @@ class HttpServer2 <: ProtocolService {
 
     // closing means service is in graceful closing, and it will refuse new requests
     private var closing = false
+    // freezes last-stream-id advertised in graceful GOAWAY so late streams don't raise it
+    private var closingLastStreamId: ?UInt32 = None
 
     // quit means underlying tls connection is closed
     private var quit = AtomicBool(false)
@@ -89,6 +91,7 @@ class HttpServer2 <: ProtocolService {
     let encoder = Encoder(name: "HttpServer2")
     let decoder = Decoder(encoder, name: "HttpServer2")
     let fieldsWriter: FieldsWriter
+    private let pendingFieldsBlockSize = AtomicInt64(Int64(MIN_FRAME_SIZE))
 
     // default value is 16384, will be reset when receiving ack to initialSettings
     var localMaxFrameSize = MIN_FRAME_SIZE
@@ -651,18 +654,20 @@ class HttpServer2 <: ProtocolService {
         }
         let reqCount = AtomicUInt64(0)
         while (!quit.load()) {
-            let stream = requestQueue.receive() ?? continue
+            let stream = requestQueue.receive() ?? break
             let connId = ThreadContext.connId
             spawn {
                 ThreadContext.connId = connId
                 reqCount.fetchAdd(1)
                 try {
                     stream.handle()
+                } catch (se: HttpStreamException) {
+                    stream.close(se.h2Error, se.message)
                 } catch (e: Exception) {
                     stream.close(H2Error.InternalError, e.message)
                 } finally {
                     if (!(stream.engineConn?.connectUpgraded ?? false)) {
-                        stream.handlerActive.store(false)
+                        releaseHandler(stream)
                     }
                     reqCount.fetchSub(1)
                 }
@@ -742,14 +747,22 @@ class HttpServer2 <: ProtocolService {
     private func writeStreamControlFrame(frame: Frame, stream: Box<Stream>): Bool {
         let (streamOp, takenGeneration) = synchronized(streamsMutex) { // cjlint-ignore !G.VAR.02 : tuple destructure
             match (streams.get(frame.streamId)) {
-                case Some(s) => (Some(s), s.generation.load())
+                case Some(s) =>
+                    s.writerActive.store(true)
+                    (Some(s), s.generation.load())
                 case None => (Option<Stream>.None, 0u64)
             }
         }
         if (let Some(s) <- streamOp) {
-            if (s.generation.load() == takenGeneration) {
-                stream.value = s
-                s.postProcess(frame)
+            try {
+                if (s.generation.load() == takenGeneration) {
+                    stream.value = s
+                    s.postProcess(frame)
+                }
+            } catch (e: HttpStreamException) {
+                s.close(e.h2Error, e.message)
+            } finally {
+                releaseWriter(s)
             }
         }
         if (logger.enabled(LogLevel.DEBUG)) {
@@ -798,56 +811,66 @@ class HttpServer2 <: ProtocolService {
             // window is exhausted, the UnblockFrame triggered by a later connection-level
             // WINDOW_UPDATE can retry writing it
             let waitingFrame = toWriteFrames[index]
-            // take the reference and its generation under the mutex: the object may be
-            // purged and reused for another logical stream before postProcess runs
-            // outside the mutex (see the generation comment in writeStreamControlFrame)
+            // take the reference, pin writer ownership, and snapshot generation under
+            // streamsMutex so the Stream cannot be returned to streamPool until frame
+            // transmission and writeTimer cancellation finish
             let (waitingStreamOp, takenGeneration) = synchronized(streamsMutex) {
                 match (streams.get(waitingFrame.streamId)) {
-                    case Some(s) => (Some(s), s.generation.load())
+                    case Some(s) =>
+                        s.writerActive.store(true)
+                        (Some(s), s.generation.load())
                     case None => (Option<Stream>.None, 0u64)
                 }
             }
-            stream.value = match (waitingStreamOp) {
+            let waitingStream = match (waitingStreamOp) {
                 case Some(v) => v
                 case None =>
                     toWriteFrames.remove(at: index)
                     continue
             }
-            // the object has been purged and reused for another logical stream between
-            // taking the reference and here: discard the frame of the dead stream
-            if (stream.value.generation.load() != takenGeneration) {
+            stream.value = waitingStream
+            try {
+                // the object has been purged and reused for another logical stream between
+                // taking the reference and here: discard the frame of the dead stream
+                if (waitingStream.generation.load() != takenGeneration) {
+                    toWriteFrames.remove(at: index)
+                    continue
+                }
+                // when stream is closed, but hasn't been purged yet, for example, write timeout,
+                // queued data and fields frames should be discarded, in order to avoid blocking due to connection flow control
+                if (waitingStream.isClosed()) {
+                    toWriteFrames.remove(at: index)
+                    continue
+                }
+                // PUSH_PROMISE frames (FieldsFrame with a non-zero pushId) carry the parent
+                // stream's ID but are not part of the parent stream's response sequence: they
+                // must be written before the promised stream's response frames regardless of
+                // the parent's flow-control state, otherwise the client receives response
+                // HEADERS on an unreserved stream, which is a connection error (PROTOCOL_ERROR)
+                let isPushPromise = match (waitingFrame) {
+                    case f: FieldsFrame => f.pushId != 0
+                    case _ => false
+                }
+                if (!isPushPromise && blockedStreams.contains(waitingFrame.streamId)) {
+                    // keep frames of a flow-control blocked stream queued behind its blocked
+                    // DATA frame to preserve per-stream frame ordering
+                    index++
+                    continue
+                }
+                if (!writeFrame(waitingFrame, waitingStream)) {
+                    // not enough window on connection level: keep the frame queued and wait for
+                    // the next UnblockFrame triggered by a connection-level WINDOW_UPDATE
+                    blockedStreams.add(waitingFrame.streamId)
+                    index++
+                    continue
+                }
                 toWriteFrames.remove(at: index)
-                continue
-            }
-            // when stream is closed, but hasn't been purged yet, for example, write timeout,
-            // queued data and fields frames should be discarded, in order to avoid blocking due to connection flow control
-            if (stream.value.isClosed()) {
+            } catch (e: HttpStreamException) {
+                waitingStream.close(e.h2Error, e.message)
                 toWriteFrames.remove(at: index)
-                continue
+            } finally {
+                releaseWriter(waitingStream)
             }
-            // PUSH_PROMISE frames (FieldsFrame with a non-zero pushId) carry the parent
-            // stream's ID but are not part of the parent stream's response sequence: they
-            // must be written before the promised stream's response frames regardless of
-            // the parent's flow-control state, otherwise the client receives response
-            // HEADERS on an unreserved stream, which is a connection error (PROTOCOL_ERROR)
-            let isPushPromise = match (waitingFrame) {
-                case f: FieldsFrame => f.pushId != 0
-                case _ => false
-            }
-            if (!isPushPromise && blockedStreams.contains(waitingFrame.streamId)) {
-                // keep frames of a flow-control blocked stream queued behind its blocked
-                // DATA frame to preserve per-stream frame ordering
-                index++
-                continue
-            }
-            if (!writeFrame(waitingFrame, stream.value)) {
-                // not enough window on connection level: keep the frame queued and wait for
-                // the next UnblockFrame triggered by a connection-level WINDOW_UPDATE
-                blockedStreams.add(waitingFrame.streamId)
-                index++
-                continue
-            }
-            toWriteFrames.remove(at: index)
         }
         return true
     }
@@ -901,6 +924,7 @@ class HttpServer2 <: ProtocolService {
     }
 
     private func writeFieldsFrame(frame: FieldsFrame) {
+        fieldsWriter.ensureBlockSize(pendingFieldsBlockSize.load())
         fieldsWriter.streamId = frame.streamId
         fieldsWriter.streamEnd = frame.streamEnd
         fieldsWriter.pushId = frame.pushId
@@ -954,27 +978,29 @@ class HttpServer2 <: ProtocolService {
      * @throws HttpConnectionException to exit read thread, if streamId is invalid
      */
     private func createClientStream(streamId: UInt32, startReadTimer!: Bool): ?Stream {
-        if (closing) {
-            synchronized(streamsMutex) {
-                verifyClientStreamId(streamId)
-            }
-            return None
-        }
-
-        var stream: Stream
+        var streamOp: ?Stream = None
         synchronized(streamsMutex) {
             verifyClientStreamId(streamId)
-            stream = match (streamPool) {
+            if (closing) {
+                // RFC 9113 §6.8: ignore streams above GOAWAY last_stream_id; record as
+                // closed/seen so follow-up DATA/WINDOW_UPDATE/RST do not raise PROTOCOL_ERROR.
+                lastClientStreamId = streamId
+                recordClosedStreamId(streamId)
+                return None
+            }
+            let s = match (streamPool) {
                 case None => Stream(this, streamId)
                 case Some(pool) => (pool.get() as Stream) ?? throw Exception(
                     "Internal error: pool returned non-Stream object.")
             }
-            stream.reset(this, streamId)
-            streams.add(streamId, stream)
+            s.reset(this, streamId)
+            streams.add(streamId, s)
+            lastClientStreamId = streamId
+            streamOp = Some(s)
         }
+        let stream = streamOp.getOrThrow()
 
-        // update stream id records
-        lastClientStreamId = streamId
+        // update stream count
         activeClientStreamNum.fetchAdd(1)
 
         // close the stream immediately, if num of client streams exceeds SettingsMaxConcurrentStreams
@@ -1011,6 +1037,8 @@ class HttpServer2 <: ProtocolService {
             verifyPushStreamId(lastPushStreamId)
 
             let stream = Stream(this, lastPushStreamId)
+            stream.status = ReservedLocal
+            stream.handlerActive.store(true)
             synchronized(streamsMutex) {
                 streams.add(lastPushStreamId, stream)
             }
@@ -1113,8 +1141,8 @@ class HttpServer2 <: ProtocolService {
             return
         }
 
-        // non ack settings
-        for ((k, v) in frame.settings) {
+        // non ack settings (RFC 9113 §6.5.3: process in order, preserving duplicates)
+        for ((k, v) in frame.orderedSettings) {
             match (getSettingByCode(k)) {
                 case SettingsHeaderTableSize =>
                     // receive SETTINGS_HEADER_TABLE_SIZE by peer Decoder
@@ -1143,10 +1171,7 @@ class HttpServer2 <: ProtocolService {
         }
 
         let fieldsBlockSize = Int64(remoteSettings[SettingsMaxFrameSize.code])
-        if (fieldsWriter.blockSize != fieldsBlockSize) {
-            fieldsWriter.buffer = Array<Byte>(fieldsBlockSize, repeat: 0)
-            fieldsWriter.blockSize = fieldsBlockSize
-        }
+        pendingFieldsBlockSize.store(fieldsBlockSize)
 
         sendSettings(ack: true)
     }
@@ -1271,38 +1296,97 @@ class HttpServer2 <: ProtocolService {
     }
 
     /***************************************************** closing *****************************************************/
-    func purgeStream(stream: Stream, purge: Bool, rstCount: Bool): Unit {
-        let id = stream.streamId
-        if (purge) {
-            synchronized(streamsMutex) {
-                let removed = streams.remove(id)
-                match (removed) {
-                    case None => return
-                    case Some(v) =>
-                        if (!v.handlerActive.load()) {
-                            streamPool?.put(v)
-                        }
+    private func tryReturnStreamToPoolLocked(stream: Stream): Unit {
+        if (stream.purged && !stream.pooled && !stream.handlerActive.load() && !stream.writerActive.load() &&
+            stream.pinCount == 0) {
+            stream.pooled = true
+            streamPool?.put(stream)
+        }
+    }
+
+    private func settleStreamRstCount(id: UInt32, stream: Stream): Unit {
+        if (!stream.isRstCounted.compareAndSwap(false, true)) {
+            return
+        }
+        match ((isPushStream(id), stream.isRst.load())) {
+            case (true, true) =>
+                if (stream.isRst.compareAndSwap(true, false)) {
+                    activePushRstStreamNum.fetchSub(1)
                 }
-                recordClosedStreamId(id)
-                if (logger.enabled(LogLevel.DEBUG)) {
-                    httpLogDebug(logger,
-                        "[HttpServer2#purgeStream] purgeStream, stream id: ${id}, size of streams: ${streams.size}")
+            case (true, false) => activePushStreamNum.fetchSub(1)
+            case (false, true) =>
+                if (stream.isRst.compareAndSwap(true, false)) {
+                    activeClientRstStreamNum.fetchSub(1)
                 }
+            case (false, false) => activeClientStreamNum.fetchSub(1)
+        }
+    }
+
+    func releaseHandler(stream: Stream): Unit {
+        synchronized(streamsMutex) {
+            stream.handlerActive.store(false)
+            if (stream.isRst.load()) {
+                settleStreamRstCount(stream.streamId, stream)
+            }
+            tryReturnStreamToPoolLocked(stream)
+        }
+    }
+
+    private func releaseWriter(stream: Stream): Unit {
+        synchronized(streamsMutex) {
+            stream.writerActive.store(false)
+            tryReturnStreamToPoolLocked(stream)
+        }
+    }
+
+    func closeStreamForTimeout(stream: Stream, expectedGen: UInt64, h2Error: H2Error, message: String): Unit {
+        let pinned = synchronized(streamsMutex) {
+            if (stream.generation.load() != expectedGen || stream.purged || stream.pooled) {
+                false
+            } else {
+                stream.pinCount += 1
+                true
             }
         }
+        if (!pinned) {
+            return
+        }
+        try {
+            stream.close(h2Error, message)
+        } finally {
+            synchronized(streamsMutex) {
+                stream.pinCount -= 1
+                tryReturnStreamToPoolLocked(stream)
+            }
+        }
+    }
 
-        if (rstCount) {
-            match ((isPushStream(id), stream.isRst.load())) {
-                case (true, true) =>
-                    if (stream.isRst.compareAndSwap(true, false)) {
-                        activePushRstStreamNum.fetchSub(1)
-                    }
-                case (true, false) => activePushStreamNum.fetchSub(1)
-                case (false, true) =>
-                    if (stream.isRst.compareAndSwap(true, false)) {
-                        activeClientRstStreamNum.fetchSub(1)
-                    }
-                case (false, false) => activeClientStreamNum.fetchSub(1)
+    func purgeStream(stream: Stream, purge: Bool, rstCount: Bool): Unit {
+        let id = stream.streamId
+        var removedFromMap = false
+        var shouldSettle = rstCount
+        synchronized(streamsMutex) {
+            if (purge) {
+                match (streams.remove(id)) {
+                    case None => return
+                    case Some(_) =>
+                        removedFromMap = true
+                        stream.purged = true
+                        recordClosedStreamId(id)
+                        if (logger.enabled(LogLevel.DEBUG)) {
+                            httpLogDebug(logger,
+                                "[HttpServer2#purgeStream] purgeStream, stream id: ${id}, size of streams: ${streams.size}")
+                        }
+                }
+            }
+            if (!shouldSettle && !stream.handlerActive.load() && stream.isRst.load()) {
+                shouldSettle = true
+            }
+            if (shouldSettle) {
+                settleStreamRstCount(id, stream)
+            }
+            if (removedFromMap) {
+                tryReturnStreamToPoolLocked(stream)
             }
         }
 
@@ -1340,8 +1424,12 @@ class HttpServer2 <: ProtocolService {
 
     private func waitStreamInflight() {
         sleep(Duration.second) // wait for 1s to allow client receiving goaway frame
-        sendGoaway(NoError, lastClientStreamId, "server closing gracefully")
-        closing = true
+        let goawayId = synchronized(streamsMutex) {
+            closing = true
+            closingLastStreamId = Some(lastClientStreamId)
+            lastClientStreamId
+        }
+        sendGoaway(NoError, goawayId, "server closing gracefully")
         waitStreamComplete()
     }
 
@@ -1396,7 +1484,10 @@ class HttpServer2 <: ProtocolService {
         // nor repeat the warning log
         if (errorGoawaySent.compareAndSwap(false, true)) {
             httpLogWarn(logger, "[HttpServer2#close] connection closing, ${debugMsg}")
-            sendGoaway(h2Error, this.lastClientStreamId, debugMsg)
+            let goawayId = synchronized(streamsMutex) {
+                closingLastStreamId ?? this.lastClientStreamId
+            }
+            sendGoaway(h2Error, goawayId, debugMsg)
         }
         shutdown()
     }

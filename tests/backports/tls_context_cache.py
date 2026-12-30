@@ -29,7 +29,8 @@ def main():
                     # Same scope, distinct same-name scope, disabled twice, then
                     # in-place ALPN mutations that eventually evict the first context.
                     with connect(ctx, port, disabled if i == 4 else ticket) as sock:
-                        assert sock.session_reused == (i == 1), i
+                        # Same TlsServerSession (i == 1 and i >= 5) resumes even across SSL_CTX eviction.
+                        assert sock.session_reused == (i == 1 or i >= 5), i
                         assert sock.selected_alpn_protocol() == ("h2" if i < 5 else f"p{i}")
                         if i == 3:
                             disabled = sock.session

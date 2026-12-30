@@ -62,6 +62,7 @@ class HttpServer1 <: ProtocolService {
     func process(httpConn: HttpEngineConn1): Unit {
         // block to read request
         let request = httpConn.readRequest() ?? return ()
+        httpConn.responseCommitted = false
         // reset keep-alive timer
         keepAliveTimer.cancel()
 
@@ -100,7 +101,7 @@ class HttpServer1 <: ProtocolService {
             return quitAndClose()
         } catch (http: HttpStatusException) {
             httpLogWarn(logger, "[HttpServer1#process] Exception due to read request body or trailer: ${http.message}")
-            if (!context.responseFlushedByUser) {
+            if (!context.responseFlushedByUser && !httpConn.responseCommitted) {
                 context.responseBuilder.status(http.statusCode).header("connection", "close")
                 httpConn.writeResponse(context)
                 // wait for client to finish sending data in flight, and receive response
@@ -110,7 +111,7 @@ class HttpServer1 <: ProtocolService {
         } catch (e: Exception) {
             httpLogWarn(logger, "[HttpServer1#process] Exception during process: ${e}")
 
-            if (!context.upgraded && !context.responseFlushedByUser) { // websocket && chunked
+            if (!context.upgraded && !context.responseFlushedByUser && !httpConn.responseCommitted) { // websocket && chunked
                 let headers = HttpHeaders()
                 headers.addKnown(HDR_CONTENT_TYPE, "text/plain; charset=utf-8")
                 headers.addKnown(HDR_CONNECTION, "close")
@@ -151,18 +152,20 @@ class HttpServer1 <: ProtocolService {
         } catch (e: HttpException) {
             httpLogWarn(logger, "[HttpServer1#consumeRequestAndWriteResponse] failed: ${e}")
 
-            let headers = HttpHeaders()
-            headers.addKnown(HDR_CONTENT_TYPE, "text/plain; charset=utf-8")
-            headers.addKnown(HDR_CONNECTION, "close")
-            context
-                .responseBuilder
-                .status(HttpStatusCode.STATUS_INTERNAL_SERVER_ERROR)
-                .setHeaders(headers)
-                .body("Internal Server Error")
-            synchronized(context.writerMtx) {
-                if (!context.upgraded) {
-                    context.responded = true
-                    httpConn.writeResponse(context.responseBuilder.build()) // 500 Internal Server Error
+            if (!context.upgraded && !context.responseFlushedByUser && !httpConn.responseCommitted) {
+                let headers = HttpHeaders()
+                headers.addKnown(HDR_CONTENT_TYPE, "text/plain; charset=utf-8")
+                headers.addKnown(HDR_CONNECTION, "close")
+                context
+                    .responseBuilder
+                    .status(HttpStatusCode.STATUS_INTERNAL_SERVER_ERROR)
+                    .setHeaders(headers)
+                    .body("Internal Server Error")
+                synchronized(context.writerMtx) {
+                    if (!context.upgraded && !context.responseFlushedByUser && !httpConn.responseCommitted) {
+                        context.responded = true
+                        httpConn.writeResponse(context.responseBuilder.build()) // 500 Internal Server Error
+                    }
                 }
             }
 
@@ -322,6 +325,8 @@ class HttpEngineConn1 <: HttpEngineConn & BodyProviderConn {
     let _isReadTimeout = AtomicBool(false)
 
     var writeTimer = HttpTimer.empty
+    var currentReadTimer = HttpTimer.empty
+    var responseCommitted = false
 
     private var internalHeaders: ?HttpHeaders = None
     public prop isReadTimeout: AtomicBool {
@@ -347,6 +352,8 @@ class HttpEngineConn1 <: HttpEngineConn & BodyProviderConn {
     }
 
     func detachForUpgrade(): BufferedConn {
+        currentReadTimer.cancel()
+        currentReadTimer = HttpTimer.empty
         writeTimer.cancel()
         conn.detachServerWindows(upgrading: true)
         return conn
@@ -394,6 +401,7 @@ class HttpEngineConn1 <: HttpEngineConn & BodyProviderConn {
             // arm the read timer before reading the request line
             if (readTimeout != Duration.Max) {
                 readTimer = setReadTimout()
+                currentReadTimer = readTimer
             }
             conn.waitForRequest()
             // 1. read request line
@@ -438,6 +446,7 @@ class HttpEngineConn1 <: HttpEngineConn & BodyProviderConn {
                         HttpNormalBodyProvider(this, contentLength, readTimer)
                     case None =>
                         readTimer.cancel()
+                        currentReadTimer = HttpTimer.empty
                         HttpEmptyBody.INSTANCE
                 }
             }
@@ -467,6 +476,7 @@ class HttpEngineConn1 <: HttpEngineConn & BodyProviderConn {
     func logExceptionAndCancelTimer(e: Exception, readTimer: HttpTimer, readHeaderTimer: HttpTimer): Unit {
         httpLogWarn(logger, "[HttpEngineConn1#readRequest] exception: ${e}")
         readTimer.cancel()
+        currentReadTimer = HttpTimer.empty
         readHeaderTimer.cancel()
     }
 
@@ -476,6 +486,12 @@ class HttpEngineConn1 <: HttpEngineConn & BodyProviderConn {
     func checkHeaderFields(headers: HttpHeaders, version: Protocol): (?Int64, Bool) {
         // check field-name: Host in request Header
         checkHost(headers, version)
+
+        // RFC 9112 §6.1: Transfer-Encoding is not defined for HTTP/1.0
+        if (isHttp10(version) && headers.slot(HDR_TRANSFER_ENCODING).isSome()) {
+            throw HttpStatusException(HttpStatusCode.STATUS_BAD_REQUEST,
+                "Transfer-Encoding is not supported in HTTP/1.0.")
+        }
 
         // check content-length and chunked
         let (contentLength, chunked) = try {
@@ -1036,12 +1052,15 @@ class HttpEngineConn1 <: HttpEngineConn & BodyProviderConn {
             checkTrailerInHeader(headers, false)
         }
 
-        if (isHttp10(response.version)) {
-            httpLogWarn(logger, "[HttpEngineConn1#checkResponse] HTTP/1.0 response is not supported")
+        let reqIsHttp10 = if (let Some(req) <- response.request) { isHttp10(req.version) } else { false }
+        if (isHttp10(response.version) || reqIsHttp10) {
             if (chunked) {
                 throw HttpException("Chunked transfer encoding is not supported in HTTP/1.0.")
             }
-            response._version = http11
+            if (isHttp10(response.version)) {
+                httpLogWarn(logger, "[HttpEngineConn1#checkResponse] HTTP/1.0 response is not supported")
+                response._version = http11
+            }
         }
 
         // Any response to a HEAD request and any response with a 1xx (Informational), 204 (No Content), or 304 (Not Modified) status code
@@ -1091,6 +1110,12 @@ class HttpEngineConn1 <: HttpEngineConn & BodyProviderConn {
                 logResponse("[HttpEngineConn1#writeResponse] response: ", response)
                 if (!ctx.responseFlushedWithChunked || ctx.request.method == "HEAD") {
                     writeTimer.cancel()
+                    if (!ctx.responseFlushedWithChunked && ctx.responseRemainingLength > 0) {
+                        close()
+                        throw ConnectionException(
+                            "Response body shorter than declared content-length: '${ctx.responseRemainingLength}' bytes remaining."
+                        )
+                    }
                     return
                 }
                 // 1. write last-chunk
@@ -1183,6 +1208,13 @@ class HttpEngineConn1 <: HttpEngineConn & BodyProviderConn {
                 throw HttpException("Response requires Content-Length header or chunked encoding.")
             }
 
+            let noBody = request.method == "HEAD" || forbidsBody(response.status, response.request)
+            let declaredLen = if (!chunked && !noBody) { cl ?? 0 } else { -1 }
+            if (declaredLen >= 0 && bodyData.size > declaredLen) {
+                throw HttpException(
+                    "Response body length '${bodyData.size}' exceeds declared content-length '${declaredLen}'.")
+            }
+
             if (writeTimeout != Duration.Max) {
                 let connId = ThreadContext.connId
                 writeTimer = HttpTimer(
@@ -1197,13 +1229,15 @@ class HttpEngineConn1 <: HttpEngineConn & BodyProviderConn {
                 )
             }
 
-            let combine = !chunked && request.method != "HEAD" && cl == bodyData.size
+            let combine = !chunked && !noBody && declaredLen == bodyData.size
             writeResponseHead(response, body: if (combine) { Str(bodyData) } else { Str.empty })
             ctx.responseFlushedByUser = true
             ctx.responseFlushedWithChunked = chunked
             if (combine) {
+                ctx.responseRemainingLength = 0
                 return
             }
+            ctx.responseRemainingLength = if (declaredLen >= 0) { declaredLen } else { -1 }
         }
         if (bodyData.size == 0 || request.method == "HEAD" || forbidsBody(response.status, response.request)) {
             return
@@ -1212,8 +1246,16 @@ class HttpEngineConn1 <: HttpEngineConn & BodyProviderConn {
         if (ctx.responseFlushedWithChunked) {
             this.writeBodyByChunk(HttpRawBody(bodyData))
         } else {
+            if (ctx.responseRemainingLength >= 0 && bodyData.size > ctx.responseRemainingLength) {
+                throw HttpException(
+                    "Response body length '${bodyData.size}' exceeds remaining content-length '${ctx.responseRemainingLength}'."
+                )
+            }
             // write body directly
             this.conn.write(bodyData)
+            if (ctx.responseRemainingLength >= 0) {
+                ctx.responseRemainingLength -= bodyData.size
+            }
         }
         return
     }
@@ -1309,6 +1351,9 @@ class HttpEngineConn1 <: HttpEngineConn & BodyProviderConn {
         try {
             buf.statusLine(version, status)
             headers.writeTo(buf)
+            if (status / 100 != 1) {
+                responseCommitted = true
+            }
             buf.send(conn, body)
         } finally {
             buf.reset()

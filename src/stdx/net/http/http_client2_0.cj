@@ -361,6 +361,7 @@ class HttpClientEngine2 {
     let encoder: Encoder
     let decoder: Decoder
     let fieldsWriter: FieldsWriter
+    private let pendingFieldsBlockSize = AtomicInt64(Int64(MIN_FRAME_SIZE))
 
     // headers & continuation will be in FieldsFrame
     let outputQueue: SPMCLevelQueue<Frame> = SPMCLevelQueue<Frame>(2)
@@ -488,9 +489,17 @@ class HttpClientEngine2 {
                     frame.writeTo(conn.bufferedWriter)
                     continue
                 }
-                // if stream is None, then it`s already purged
+                // if stream is None, then it's already purged (or a refused push stream);
+                // still transmit RST_STREAM so the peer receives REFUSED_STREAM/CANCEL.
                 try {
-                    stream = getStream(frame) ?? continue
+                    stream = match (getStream(frame)) {
+                        case Some(v) => Some(v)
+                        case None =>
+                            if (frame is RstStreamFrame) {
+                                frame.writeTo(conn.bufferedWriter)
+                            }
+                            continue
+                    }
                 } catch (e: HttpConnectionException) {
                     continue
                 }
@@ -577,6 +586,7 @@ class HttpClientEngine2 {
                     if (!stream.preProcess(frame)) {
                         return true
                     }
+                    fieldsWriter.ensureBlockSize(pendingFieldsBlockSize.load())
                     fieldsWriter.streamId = frame.streamId
                     fieldsWriter.streamEnd = frame.streamEnd
                     frame.writeTo(fieldsWriter, encoder)
@@ -591,6 +601,7 @@ class HttpClientEngine2 {
                     if (!stream.preProcess(frame)) {
                         return true
                     }
+                    fieldsWriter.ensureBlockSize(pendingFieldsBlockSize.load())
                     fieldsWriter.streamId = frame.streamId
                     fieldsWriter.streamEnd = frame.streamEnd
                     frame.writeTo(fieldsWriter, encoder)
@@ -813,14 +824,15 @@ class HttpClientEngine2 {
         if (pushId <= lastPPStreamId.load()) {
             throw HttpConnectionException(ProtocolError, "Push stream identifier '${pushId}' is not greater than previous.")
         }
-        if (activePPStreamNum.load() >= remoteSettings[SettingsMaxConcurrentStreams.code]) {
-            return
-        }
         let stream = match (getStream(frame)) {
             case Some(v) => v
             case None => throw HttpConnectionException(ProtocolError, "Received push from unknown stream '${frame}'.")
         }
         lastPPStreamId.store(pushId)
+        if (activePPStreamNum.load() >= localSettings[SettingsMaxConcurrentStreams.code]) {
+            outputQueue.send(RstStreamFrame(pushId, RefusedStream.code), CONTROL_PRIORITY)
+            return
+        }
         activePPStreamNum.fetchAdd(1)
         let pushStream = ClientStream(pushId, this)
         synchronized(streamsLock) {
@@ -1259,10 +1271,9 @@ class HttpClientEngine2 {
             }
             return
         }
-        // non ack
-        sendSettings(true)
+        // non ack (RFC 9113 §6.5.3: process in order before sending ACK)
         var seenServerMaxStreamsSetting = false
-        for ((k, v) in frame.settings) {
+        for ((k, v) in frame.orderedSettings) {
             validSetting(k, v)
             if (k == SettingsHeaderTableSize.code) {
                 // receive SETTINGS_HEADER_TABLE_SIZE by peer Decoder
@@ -1284,13 +1295,10 @@ class HttpClientEngine2 {
             remoteSettings.add(SettingsMaxConcurrentStreams.code, DEFAULT_MAX_CONCURRENT_STREAMS)
         }
 
-        // set fieldsWriter buffer
-        // ensure send first request after receiving first settings frame
+        // update fieldsWriter block size safely on the writer thread
         let fieldsBlockSize = Int64(remoteSettings[SettingsMaxFrameSize.code])
-        if (fieldsWriter.blockSize != fieldsBlockSize) {
-            fieldsWriter.buffer = Array<Byte>(fieldsBlockSize, repeat: 0)
-            fieldsWriter.blockSize = fieldsBlockSize
-        }
+        pendingFieldsBlockSize.store(fieldsBlockSize)
+        sendSettings(true)
     }
 
     private func sendSettings(ack: Bool, settings!: ?Map<UInt16, UInt32> = None): Unit {
