@@ -298,6 +298,7 @@ CANGJIE_PRAGMA_WEAK(EVP_PKEY_CTX_set1_id)
 CANGJIE_PRAGMA_WEAK(GENERAL_NAME_free)
 CANGJIE_PRAGMA_WEAK(X509_EXTENSION_free)
 CANGJIE_PRAGMA_WEAK(X509_free)
+CANGJIE_PRAGMA_WEAK(ASN1_OBJECT_free)
 
 /* Weak-mark all OpenSSL APIs referenced through defineFunction.inc. */
 #undef DEFINEFUNCTION
@@ -481,14 +482,14 @@ static void* FindDlopenedFunction(const char* name)
         if (g_singletonHandleSsl != NULL) {
             func = dlsym(g_singletonHandleSsl, name);
         }
-        if (func == NULL && g_singletonHandleSsl == g_singletonHandle && g_singletonHandle != NULL) {
+        if (func == NULL && g_singletonHandleSsl != g_singletonHandle && g_singletonHandle != NULL) {
             func = dlsym(g_singletonHandle, name);
         }
     } else {
         if (g_singletonHandle != NULL) {
             func = dlsym(g_singletonHandle, name);
         }
-        if (func == NULL && g_singletonHandle == g_singletonHandleSsl && g_singletonHandleSsl != NULL) {
+        if (func == NULL && g_singletonHandle != g_singletonHandleSsl && g_singletonHandleSsl != NULL) {
             func = dlsym(g_singletonHandleSsl, name);
         }
     }
@@ -765,6 +766,9 @@ static void* ResolveDynPopFreeFunction(const char* funcName)
     }
     if (strcmp(funcName, "X509_free") == 0) {
         return (void*)X509_free;
+    }
+    if (strcmp(funcName, "ASN1_OBJECT_free") == 0) {
+        return (void*)ASN1_OBJECT_free;
     }
     return NULL;
 }

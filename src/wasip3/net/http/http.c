@@ -387,6 +387,18 @@ static void FreeErrorCode(ErrorCode *error)
     }
 }
 
+static void ReleaseSendResult(SendResult *out)
+{
+    if (!out) {
+        return;
+    }
+    if (out->is_err) {
+        FreeErrorCode(&out->val.err);
+    } else if (out->val.ok != 0) {
+        cjw_http_response_drop(out->val.ok);
+    }
+}
+
 static int HttpError(ErrorCode *error)
 {
     uint8_t tag = error->tag;
@@ -630,15 +642,19 @@ static void LeaveUploadRace(void *data, bool unwinding)
     cjw_wasip3_stream_u8_close_writable(race->bodyTx);
     if (unwinding) {
         FinishTrailersFutureWrite(race->trailersTx);
+        bool hasResult = race->sendDone;
         if (race->hasSendSub) {
             if (race->sendDone) {
                 cjw_p3_import_subtask_drop(race->sendSub);
-            } else {
-                (void)cjw_wasip3_subtask_cancel(race->sendSub);
+            } else if (cjw_wasip3_subtask_cancel(race->sendSub) == CJW_P3_SUBTASK_RETURNED) {
+                hasResult = true;
             }
             race->hasSendSub = false;
         }
         cjw_http_io_future_drop_readable(race->ioFutureRx);
+        if (hasResult) {
+            ReleaseSendResult(race->sendOut);
+        }
         free(race->sendOut);
         race->sendOut = NULL;
     }
@@ -676,10 +692,11 @@ static int UploadRequestBody(const Request *input, uint32_t bodyTx, uint32_t sen
     cjw_call_with_cleanup(RunUploadRace, &race, LeaveUploadRace);
 
     if (race.timedOut && !race.sendDone) {
+        bool completed = false;
         if (race.hasSendSub) {
-            (void)cjw_wasip3_subtask_cancel(race.sendSub);
+            completed = cjw_wasip3_subtask_cancel(race.sendSub) == CJW_P3_SUBTASK_RETURNED;
         }
-        *outSendDone = false;
+        *outSendDone = completed;
         return TIMEOUT;
     }
     if (race.sendDone && race.hasSendSub) {
@@ -874,6 +891,9 @@ int32_t CJ_WasiHttpSend(Request *input, int32_t https, uint64_t readNs, uint64_t
         if (uploadStatus != OK) {
             FinishTrailersFutureWrite(trailersTx);
             cjw_http_io_future_drop_readable(reqOut.io_future_rx);
+            if (sendDone) {
+                ReleaseSendResult(sendOut);
+            }
             free(sendOut);
             return uploadStatus;
         }

@@ -10,7 +10,7 @@ package stdx.logger
 
 import std.collection.ArrayList
 import std.io.OutputStream
-import std.sync.{AtomicBool, Mutex}
+import std.sync.{AtomicBool, AtomicReference, Mutex}
 import stdx.log.*
 
 enum LogStyle {
@@ -19,12 +19,20 @@ enum LogStyle {
     | JSON
 }
 
+class LogLevelBox {
+    let value: LogLevel
+    init(value: LogLevel) {
+        this.value = value
+    }
+}
+
 class CommonLoggerState {
     let mode: LogStyle
     let output: OutputStream
     let ioLock = Mutex()
     // Accessed only while holding ioLock, including through withAttrs children.
     let timestamp = LogTimestamp()
+    let closed = AtomicBool(false)
 
     init(output: OutputStream, mode: LogStyle) {
         this.output = output
@@ -34,26 +42,26 @@ class CommonLoggerState {
 
 class CommonLogger <: Logger {
     let _attrs = ArrayList<Attr>()
-    var _level = LogLevel.INFO
+    let _level: AtomicReference<LogLevelBox>
     let _state: CommonLoggerState
-    let _closed = AtomicBool(false)
 
     init(output: OutputStream, mode: LogStyle) {
         _state = CommonLoggerState(output, mode)
+        _level = AtomicReference<LogLevelBox>(LogLevelBox(LogLevel.INFO))
     }
 
     private init(state: CommonLoggerState, level: LogLevel, attrs: Array<Attr>) {
         _state = state
-        _level = level
+        _level = AtomicReference<LogLevelBox>(LogLevelBox(level))
         _attrs.add(all: attrs)
     }
 
     public mut prop level: LogLevel {
         get() {
-            _level
+            _level.load().value
         }
         set(v) {
-            _level = v
+            _level.store(LogLevelBox(v))
         }
     }
 
@@ -64,6 +72,9 @@ class CommonLogger <: Logger {
     }
 
     public func log(record: LogRecord): Unit {
+        if (isClosed()) {
+            return
+        }
         // Snapshot the caller's mutable attributes before invoking any LogValue.
         let localRecord = if (_attrs.isEmpty()) {
             record.clone()
@@ -73,6 +84,9 @@ class CommonLogger <: Logger {
             LogRecord(record.time, record.level, record.message, attrs.toArray())
         }
         synchronized(_state.ioLock) {
+            if (_state.closed.load()) {
+                return
+            }
             match (_state.mode) {
                 case LogStyle.SIMPLE => logSimple(localRecord, _state.output, _state.timestamp)
                 case LogStyle.TEXT => logText(localRecord, _state.output, _state.timestamp)
@@ -82,7 +96,7 @@ class CommonLogger <: Logger {
     }
 
     public func isClosed(): Bool {
-        _closed.load()
+        _state.closed.load()
     }
 
     public func close(): Unit {
@@ -90,14 +104,14 @@ class CommonLogger <: Logger {
             return
         }
         synchronized(_state.ioLock) {
-            if (_closed.compareAndSwap(false, true)) {
+            if (_state.closed.compareAndSwap(false, true)) {
                 _state.output.flush()
             }
         }
     }
 
     func clone(): CommonLogger {
-        CommonLogger(_state, _level, _attrs.toArray())
+        CommonLogger(_state, _level.load().value, _attrs.toArray())
     }
 }
 

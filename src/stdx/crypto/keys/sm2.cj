@@ -56,7 +56,10 @@ public class SM2PrivateKey <: PrivateKey {
     }
 
     public func encodeToPem(password!: ?String): PemEntry {
-        PemEntry(PemEntry.LABEL_EC_PRIVATE_KEY, encodeToDer(password: password))
+        match (password) {
+            case Some(password) => PemEntry(PemEntry.LABEL_ENCRYPTED_PRIVATE_KEY, encodeToDer(password: password))
+            case None => encodeToPem()
+        }
     }
 
     public static func decodeDer(blob: DerBlob): SM2PrivateKey {
@@ -92,13 +95,15 @@ public class SM2PrivateKey <: PrivateKey {
     }
 
     public func sign(data: Array<Byte>): Array<Byte> {
+        let res = signSM2(pkey, data, defaultUid)
         keepAlive(this)
-        return signSM2(pkey, data, defaultUid)
+        return res
     }
 
     public func decrypt(input: Array<Byte>): Array<Byte> {
+        let res = decryptSM2(pkey, input)
         keepAlive(this)
-        return decryptSM2(pkey, input)
+        return res
     }
 
     public override func toString(): String {
@@ -154,13 +159,15 @@ public class SM2PublicKey <: PublicKey {
     }
 
     public func verify(data: Array<Byte>, sig: Array<Byte>): Bool {
+        let res = verifySM2(pkey, data, sig, defaultUid)
         keepAlive(this)
-        return verifySM2(pkey, data, sig, defaultUid)
+        return res
     }
 
     public func encrypt(input: Array<Byte>): Array<Byte> {
+        let res = encryptSM2(pkey, input)
         keepAlive(this)
-        return encryptSM2(pkey, input)
+        return res
     }
 
     public override func toString(): String {
@@ -207,8 +214,11 @@ unsafe func generateSM2Key() {
 
 func getSM2PrivateKeyDer(pkey: CPointer<UInt64>) {
     unsafe {
-        var keySize = getSize(pkey)
-        var readPrivateKeyBuf = Array<Byte>(Int64(keySize * 8), repeat: 0)
+        let expectedLen = privateKey2d(pkey, CPointer<CPointer<Byte>>())
+        if (expectedLen < 0) {
+            throw CryptoException("Failed to load private key.")
+        }
+        var readPrivateKeyBuf = Array<Byte>(Int64(expectedLen), repeat: 0)
         let readPrivateKey: CPointerHandle<Byte> = acquireArrayRawData(readPrivateKeyBuf)
         var readPriLen: Int32
         var readPriPtr = LibC.malloc<CPointer<Byte>>()
@@ -232,8 +242,11 @@ func getSM2PrivateKeyDer(pkey: CPointer<UInt64>) {
 
 func getSM2PublicKeyDer(pkey: CPointer<UInt64>) {
     unsafe {
-        var keySize = getSize(pkey)
-        var readBufPublicKey = Array<Byte>(Int64(keySize * 8), repeat: 0)
+        let expectedLen = pubKey2d(pkey, CPointer<CPointer<Byte>>())
+        if (expectedLen < 0) {
+            throw CryptoException("Failed to load public key.")
+        }
+        var readBufPublicKey = Array<Byte>(Int64(expectedLen), repeat: 0)
         let read: CPointerHandle<Byte> = acquireArrayRawData(readBufPublicKey)
         var readLen: Int32
         var readPtr = LibC.malloc<CPointer<Byte>>()
@@ -264,9 +277,8 @@ func encryptSM2(pkey: CPointer<UInt64>, input: Array<Byte>) {
         if (ctx.isNull()) {
             throw CryptoException("Failed to encrypt: failed to create key context.")
         }
-        var output = Array<Byte>(input.size + 256, repeat: 0)
         var inputBlock: CPointerHandle<Byte> = acquireArrayRawData(input)
-        var outputBlock: CPointerHandle<Byte> = acquireArrayRawData(output)
+        var output = Array<Byte>()
         var outlenSize = 0
         try (outlenPtr = LibC.malloc<UIntNative>().asResource()) {
             if (outlenPtr.value.isNull()) {
@@ -279,13 +291,25 @@ func encryptSM2(pkey: CPointer<UInt64>, input: Array<Byte>) {
             if (encrypt(ctx, CPointer<Byte>(), outlenPtr.value, inputBlock.pointer, UIntNative(input.size)) != 1) {
                 throw CryptoException("Failed to prepare encryption.")
             }
-            if (encrypt(ctx, outputBlock.pointer, outlenPtr.value, inputBlock.pointer, UIntNative(input.size)) != 1) {
-                throw CryptoException("Failed to encrypt data.")
+            let reqLen = Int64(outlenPtr.value.read())
+            if (reqLen <= 0) {
+                throw CryptoException("Failed to prepare encryption.")
             }
-            outlenSize = Int64(outlenPtr.value.read())
+            output = Array<Byte>(reqLen, repeat: 0)
+            let outputBlock: CPointerHandle<Byte> = acquireArrayRawData(output)
+            try {
+                if (encrypt(ctx, outputBlock.pointer, outlenPtr.value, inputBlock.pointer, UIntNative(input.size)) != 1) {
+                    throw CryptoException("Failed to encrypt data.")
+                }
+                outlenSize = Int64(outlenPtr.value.read())
+                if (outlenSize < 0 || outlenSize > output.size) {
+                    throw CryptoException("Failed to encrypt data.")
+                }
+            } finally {
+                releaseArrayRawData(outputBlock)
+            }
         } finally {
             releaseArrayRawData(inputBlock)
-            releaseArrayRawData(outputBlock)
             keyCtxFree(ctx)
         }
         output[..outlenSize]
@@ -301,9 +325,8 @@ func decryptSM2(pkey: CPointer<UInt64>, input: Array<Byte>) {
         if (ctx.isNull()) {
             throw CryptoException("Failed to decrypt: failed to create key context.")
         }
-        var output = Array<Byte>(input.size, repeat: 0)
         var inputBlock: CPointerHandle<Byte> = acquireArrayRawData(input)
-        var outputBlock: CPointerHandle<Byte> = acquireArrayRawData(output)
+        var output = Array<Byte>()
         var reSize = 0
         try (outlenPtr = LibC.malloc<UIntNative>().asResource()) {
             if (outlenPtr.value.isNull()) {
@@ -316,13 +339,25 @@ func decryptSM2(pkey: CPointer<UInt64>, input: Array<Byte>) {
             if (decrypt(ctx, CPointer<Byte>(), outlenPtr.value, inputBlock.pointer, UIntNative(input.size)) != 1) {
                 throw CryptoException("Failed to prepare decryption.")
             }
-            if (decrypt(ctx, outputBlock.pointer, outlenPtr.value, inputBlock.pointer, UIntNative(input.size)) != 1) {
-                throw CryptoException("Failed to decrypt data.")
+            let reqLen = Int64(outlenPtr.value.read())
+            if (reqLen < 0) {
+                throw CryptoException("Failed to prepare decryption.")
             }
-            reSize = Int64(outlenPtr.value.read())
+            output = Array<Byte>(reqLen, repeat: 0)
+            let outputBlock: CPointerHandle<Byte> = acquireArrayRawData(output)
+            try {
+                if (decrypt(ctx, outputBlock.pointer, outlenPtr.value, inputBlock.pointer, UIntNative(input.size)) != 1) {
+                    throw CryptoException("Failed to decrypt data.")
+                }
+                reSize = Int64(outlenPtr.value.read())
+                if (reSize < 0 || reSize > output.size) {
+                    throw CryptoException("Failed to decrypt data.")
+                }
+            } finally {
+                releaseArrayRawData(outputBlock)
+            }
         } finally {
             releaseArrayRawData(inputBlock)
-            releaseArrayRawData(outputBlock)
             keyCtxFree(ctx)
         }
         output[..reSize]
@@ -332,9 +367,8 @@ func decryptSM2(pkey: CPointer<UInt64>, input: Array<Byte>) {
 func signSM2(pkey: CPointer<UInt64>, data: Array<Byte>, uid: Array<Byte>) {
     unsafe {
         let pData: CPointerHandle<Byte> = acquireArrayRawData(data)
-        var buffSize = 128
-        var sig: Array<UInt8> = Array<UInt8>(Int64(buffSize), repeat: 0)
-        let sigHandle: CPointerHandle<Byte> = acquireArrayRawData(sig)
+        var buffSize = 0
+        var sig: Array<UInt8> = Array<UInt8>()
         var ctx = CPointer<UInt64>()
         var mdctx = CPointer<UInt64>()
         try (sizePtr = LibC.malloc<Int64>().asResource()) {
@@ -354,13 +388,25 @@ func signSM2(pkey: CPointer<UInt64>, data: Array<Byte>, uid: Array<Byte>) {
             if (digestSignFinal(mdctx, CPointer<Byte>(), sizePtr.value) != 1) {
                 throw CryptoException("Failed to prepare signing.")
             }
-            if (digestSignFinal(mdctx, sigHandle.pointer, sizePtr.value) != 1) {
-                throw CryptoException("Failed to sign data.")
+            let reqSize = sizePtr.value.read()
+            if (reqSize <= 0) {
+                throw CryptoException("Failed to prepare signing.")
             }
-            buffSize = sizePtr.value.read()
+            sig = Array<UInt8>(reqSize, repeat: 0)
+            let sigHandle: CPointerHandle<Byte> = acquireArrayRawData(sig)
+            try {
+                if (digestSignFinal(mdctx, sigHandle.pointer, sizePtr.value) != 1) {
+                    throw CryptoException("Failed to sign data.")
+                }
+                buffSize = sizePtr.value.read()
+                if (buffSize < 0 || buffSize > sig.size) {
+                    throw CryptoException("Failed to sign data.")
+                }
+            } finally {
+                releaseArrayRawData(sigHandle)
+            }
         } finally {
             releaseArrayRawData(pData)
-            releaseArrayRawData(sigHandle)
             freeData(ctx, mdctx)
         }
         sig[0..buffSize]

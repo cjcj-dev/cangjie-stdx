@@ -208,7 +208,12 @@ class CollectAspects {
         if (funcExplicitParamSize(f) == 0) {
             return true
         }
-        var rightParenthesisIndex = wovenFuncTypeStr.lastIndexOf(")").getOrThrow()
+        var rightParenthesisIndex = match (wovenFuncTypeStr.lastIndexOf(")")) {
+            case Some(idx) => idx
+            case None =>
+                printError("Function '${f.srcCodeName}' annotated with @InsertAtEntry/@InsertAtExit has invalid funcTypeStr '${wovenFuncTypeStr}'.")
+                return false
+        }
         let funcType1 = wovenFuncTypeStr[0..rightParenthesisIndex + 1]  // remove return type
         var paramTypes = f.funcType.paramTypes
         if (f.isInstanceMemberMethod()) {

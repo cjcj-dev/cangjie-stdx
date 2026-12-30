@@ -323,6 +323,8 @@ static bool IsEncryptedPkcs8Key(const void* keyBody, size_t length, ExceptionDat
     if (p8 != NULL) {
         encrypted = IsEncryptedPkcs8(p8, dynMsg);
         DYN_X509_SIG_free(p8, dynMsg);
+    } else {
+        (void)DYN_ERR_clear_error(dynMsg);
     }
     DYN_BIO_vfree(mem, dynMsg);
     return encrypted;

@@ -189,8 +189,8 @@ class TarHeader {
     }
 
     private func readPosixFields(buffer: TarHeaderBuffer): Unit {
-        uName = String.fromUtf8(buffer[FieldLocation.U_NAME])
-        gName = String.fromUtf8(buffer[FieldLocation.G_NAME])
+        uName = parseString(buffer[FieldLocation.U_NAME])
+        gName = parseString(buffer[FieldLocation.G_NAME])
 
         if (entryType == TarEntryType.CharDevice || entryType == TarEntryType.BlockDevice) {
             devMajor = Int32.parseNumeric(buffer[FieldLocation.DEV_MAJOR])

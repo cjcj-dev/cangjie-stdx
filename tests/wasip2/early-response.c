@@ -53,6 +53,7 @@ static bool receiveError;
 #define wasi_http_types_method_incoming_response_status(...) 413
 #define wasi_http_types_incoming_response_drop_own(...) ((void)0)
 #define wasi_http_types_error_code_free(...) ((void)0)
+#define wasi_http_types_header_error_free(...) ((void)0)
 #define wasi_io_poll_borrow_pollable(p) ((wasi_io_poll_borrow_pollable_t){(p).__handle})
 #define cjcj_network_list_u32_free(...) ((void)0)
 #define cjcj_network_list_tuple2_field_key_field_value_free(...) ((void)0)

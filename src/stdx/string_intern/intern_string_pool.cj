@@ -11,11 +11,11 @@ package stdx.string_intern
 class InternStringPool {
     private let empty: Unit = ()
     private let _maxLength: Int64
-    private let _cache: Cache<Int64, String>
+    private let _cache: Cache<String, String>
 
     init(capacity: Int64, maxLength: Int64) {
         this._maxLength = maxLength
-        this._cache = CacheProxy<Int64, String>(
+        this._cache = CacheProxy<String, String>(
                 cacheConfig: DefaultCacheConfig(
                         maxObjects: capacity,
                         evictionType: CacheEvictionType.LRU,
@@ -32,11 +32,10 @@ class InternStringPool {
             return value
         }
 
-        let hashcode = value.hashCode()
-        match (_cache.getObject(hashcode)) {
+        match (_cache.getObject(value)) {
             case Some(v) => return v
             case None =>
-            _cache.putObject(hashcode, value)
+            _cache.putObject(value, value)
             return value
         }
     }
@@ -52,12 +51,11 @@ class InternStringPool {
         if (value.size > _maxLength) {
             return tmp.clone()
         }
-        let hashcode = tmp.hashCode()
-        match (_cache.getObject(hashcode)) {
+        match (_cache.getObject(tmp)) {
             case Some(v) => return v
             case None =>
             let str = tmp.clone()
-            _cache.putObject(hashcode, str)
+            _cache.putObject(str, str)
             return str
         }
     }

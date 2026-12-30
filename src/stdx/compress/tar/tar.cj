@@ -173,7 +173,12 @@ public class Tar {
         if (linkTarget.isRelative()) {
             let linkParent = linkPath.parent
             if (!linkParent.isEmpty()) {
-                linkTarget = linkParent.join(linkTarget).normalize()
+                let resolvedParent = if (exists(linkParent)) {
+                    canonicalize(linkParent)
+                } else {
+                    linkParent
+                }
+                linkTarget = resolvedParent.join(linkTarget).normalize()
             }
         }
         if (!isPathWithinDirectory(linkTarget, destDir)) {

@@ -277,6 +277,7 @@ int32_t CJ_WasiHttpSend(Request *input, int32_t https, uint64_t readNs, uint64_t
     wasi_http_types_own_fields_t fields;
     wasi_http_types_header_error_t fieldError;
     if (!wasi_http_types_static_fields_from_list(&input->headers, &fields, &fieldError)) {
+        wasi_http_types_header_error_free(&fieldError);
         return INVALID;
     }
     wasi_http_types_own_outgoing_request_t request = wasi_http_types_constructor_outgoing_request(fields);

@@ -20,11 +20,14 @@ public func setGlobalLogger(logger: Logger): Unit {
 
 public func getGlobalLogger(attrs: Array<Attr>): Logger {
     let h = defaultHolder.load()
+    if (let Some(l) <- h.getLogger()) {
+        if (attrs.size > 0) {
+            return l.withAttrs(attrs)
+        }
+        return l
+    }
     if (attrs.size > 0) {
         return h.withAttrs(attrs)
-    }
-    if (let Some(l) <- h.holder) {
-        return l
     }
     return h
 }

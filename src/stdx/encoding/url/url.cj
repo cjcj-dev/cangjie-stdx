@@ -33,10 +33,10 @@ public class URL <: ToString {
     private var _port = String.empty
     private var _path = String.empty
     private var _rawPath = String.empty
-    private var _query = String.empty
-    private var _rawQuery = String.empty
-    private var _fragment = String.empty
-    private var _rawFragment = String.empty
+    private var _query: ?String = None
+    private var _rawQuery: ?String = None
+    private var _fragment: ?String = None
+    private var _rawFragment: ?String = None
     /* variables used when parsing raw url */
     private var _rawUrl = String.empty
     private var _portEnd: ?Int64 = None
@@ -115,53 +115,44 @@ public class URL <: ToString {
 
     public prop query: ?String {
         get() {
-            match {
-                case _query.isEmpty() && !_rawQuery.isEmpty() =>
-                    if (_rawQuery == "?") {
-                        _query = "?"
-                        return ""
+            match (_query) {
+                case Some(q) => Some(q)
+                case None =>
+                    if (let Some(rq) <- _rawQuery) {
+                        let decoded = if (rq.isEmpty()) {
+                            String.empty
+                        } else {
+                            checkAndDecode(VALID_QUERY, rq)
+                        }
+                        _query = Some(decoded)
+                        return Some(decoded)
                     }
-                    _query = checkAndDecode(VALID_QUERY, _rawQuery)
-                    return _query
-                case !_query.isEmpty() => if (_query == "?") {
-                    return ""
-                } else {
-                    return _query
-                }
-                case _ => return None
+                    return None
             }
         }
     }
 
     public prop rawQuery: ?String {
         get() {
-            getQueryOrFrag(_rawQuery, "?")
+            _rawQuery
         }
     }
 
     public prop fragment: ?String {
         get() {
-            getQueryOrFrag(_fragment, "#")
+            _fragment
         }
     }
 
     public prop rawFragment: ?String {
         get() {
-            getQueryOrFrag(_rawFragment, "#")
+            _rawFragment
         }
     }
 
     public prop queryForm: Form {
         get() {
             getQueryForm()
-        }
-    }
-
-    private func getQueryOrFrag(content: String, flag: String): ?String {
-        match {
-            case content.size == 0 => None
-            case content == flag => ""
-            case _ => content
         }
     }
 
@@ -576,12 +567,12 @@ public class URL <: ToString {
      * @return The normalized path
      */
     private static func normalizePath(path: String): String {
-        // Common absolute paths have neither empty nor dot segments.
+        // Common absolute paths have no dot segments.
         let raw = unsafe { path.rawData() }
         var i = 1
         while (i < raw.size) {
-            if ((raw[i] == b'/' || raw[i] == b'.') && raw[i - 1] == b'/') {
-                return mergePaths("", path)
+            if (raw[i] == b'.' && raw[i - 1] == b'/') {
+                return removeDotSegments(path)
             }
             i++
         }
@@ -609,11 +600,11 @@ public class URL <: ToString {
     }
 
     private func parseQuery(start: Int64, end: Int64): Unit {
-        _rawQuery = if (start == end) {
-            "?"
+        _rawQuery = Some(if (start == end) {
+            String.empty
         } else {
             _rawUrl[start..end]
-        }
+        })
     }
 
     /*
@@ -621,11 +612,11 @@ public class URL <: ToString {
      */
     private func parseFragment(raw: String): Unit {
         if (raw.size != 0) {
-            _fragment = checkAndDecode(VALID_FRAGMENT, raw)
-            _rawFragment = raw
+            _fragment = Some(checkAndDecode(VALID_FRAGMENT, raw))
+            _rawFragment = Some(raw)
         } else {
-            _fragment = "#"
-            _rawFragment = "#"
+            _fragment = Some(String.empty)
+            _rawFragment = Some(String.empty)
         }
     }
 
@@ -784,21 +775,21 @@ public class URL <: ToString {
 
     private func replaceQuery(newUrl: URL, query: String) {
         if (query.isEmpty()) {
-            newUrl._rawQuery = "?"
-            newUrl._query = "?"
+            newUrl._rawQuery = Some(String.empty)
+            newUrl._query = Some(String.empty)
         } else {
-            newUrl._rawQuery = encode(query, QUERY)
-            newUrl._query = query
+            newUrl._rawQuery = Some(encode(query, QUERY))
+            newUrl._query = Some(query)
         }
     }
 
     private func replaceFragment(newUrl: URL, fragment: String) {
         if (fragment.isEmpty()) {
-            newUrl._rawFragment = "#"
-            newUrl._fragment = "#"
+            newUrl._rawFragment = Some(String.empty)
+            newUrl._fragment = Some(String.empty)
         } else {
-            newUrl._fragment = fragment
-            newUrl._rawFragment = encode(fragment, FRAGMENT)
+            newUrl._fragment = Some(fragment)
+            newUrl._rawFragment = Some(encode(fragment, FRAGMENT))
         }
     }
 
@@ -821,7 +812,9 @@ public class URL <: ToString {
         }
         if (let Some(v) <- hostName) {
             if (v.contains(":")) {
-                checkIPv6(v)
+                newUrl.checkIPv6(v)
+            } else {
+                newUrl._host.hostType = Host.DOMAIN
             }
             newUrl._host.hostname = v.ensureAsciiLower()
         }
@@ -836,7 +829,7 @@ public class URL <: ToString {
         }
         var noUserInfo = true
         if (let Some(v) <- newUrl._userInfo) {
-            if (!v.username().isEmpty()) {
+            if (!v.username().isEmpty() || (v.password().isSome() && !(v.password().getOrThrow().isEmpty()))) {
                 noUserInfo = false
             }
         }
@@ -882,9 +875,9 @@ public class URL <: ToString {
      * @since 0.19.3
      */
     private func getQueryForm(): Form {
-        return match {
-            case _rawQuery.size == 0 || _rawQuery == "?" => Form()
-            case _ => Form(_rawQuery)
+        return match (_rawQuery) {
+            case Some(rq) where !rq.isEmpty() => Form(rq)
+            case _ => Form()
         }
     }
 
@@ -931,11 +924,13 @@ public class URL <: ToString {
         }
         if (!ref.scheme.isEmpty()) {
             result._rawPath = toAbsolutePath(mergePaths(ref.rawPath, ""))
+            result._path = decode(result._rawPath)
         } else {
-            if (ref.hostName.isEmpty() && ref.userInfo.username().isEmpty()) {
+            let refHasAuthority = !ref.hostName.isEmpty() || !ref.port.isEmpty() || ref.hasRawUserInfo()
+            if (!refHasAuthority) {
                 result._rawPath = toAbsolutePath(mergePaths(_rawPath, ref.rawPath))
-                result._path = decode(result.rawPath)
-                if (ref.rawPath.isEmpty() && ref._rawQuery.isEmpty() && !_rawQuery.isEmpty()) {
+                result._path = decode(result._rawPath)
+                if (ref.rawPath.isEmpty() && ref._rawQuery.isNone() && _rawQuery.isSome()) {
                     result._rawQuery = _rawQuery
                     result._query = _query
                 }
@@ -943,6 +938,9 @@ public class URL <: ToString {
                 result._rawUserInfo = _rawUserInfo
                 result._host = _host
                 result._port = _port
+            } else {
+                result._rawPath = toAbsolutePath(mergePaths(ref.rawPath, ""))
+                result._path = decode(result._rawPath)
             }
             result._scheme = _scheme
         }
@@ -977,23 +975,19 @@ public class URL <: ToString {
                 case None => refPath
             }
         }
-        let resultPath = StringBuilder()
-        let variablePaths = ArrayList<String>()
-        var theEndNeedSlashForced = false
-        if (!absPath.isEmpty()) {
-            let paths = absPath.lazySplit("/")
-            theEndNeedSlashForced = isEndSlashNeeded(paths, variablePaths)
-            // If the absPath path starts with a slash (/), the result still starts with a slash (/).
-            if (absPath[0] == b'/') {
-                resultPath.append("/")
+        return removeDotSegments(absPath)
+    }
+
+    private func hasRawUserInfo(): Bool {
+        if (let Some(v) <- _rawUserInfo) {
+            if (!v.username().isEmpty()) {
+                return true
+            }
+            if (let Some(p) <- v.password() && !p.isEmpty()) {
+                return true
             }
         }
-        resultPath.append(String.join(variablePaths.toArray(), delimiter: "/"))
-        // If absPath ends with /, the result still ends with /.
-        if ((variablePaths.size != 0 && (absPath[absPath.size - 1] == b'/' || theEndNeedSlashForced))) {
-            resultPath.append("/")
-        }
-        return resultPath.toString()
+        return false
     }
 
     /**
@@ -1005,7 +999,8 @@ public class URL <: ToString {
      */
     public func toString(): String {
         /* host should be encoded, the max size of encoded hostName is _host.size * 3, 7 is the num of delimiters*/
-        var size = _scheme.size + _opaque.size + _host.hostname.size * 3 + _port.size + _rawPath.size + _rawQuery.size + _rawFragment.size + 7
+        var size = _scheme.size + _opaque.size + _host.hostname.size * 3 + _port.size + _rawPath.size +
+            (_rawQuery?.size ?? 0) + (_rawFragment?.size ?? 0) + 7
         if (let Some(v) <- _rawUserInfo) {
             size += v.username().size + (v.password()?.size ?? 0)
         }
@@ -1019,32 +1014,24 @@ public class URL <: ToString {
         } else {
             writeUserHostPath(result)
         }
-        if (!_rawQuery.isEmpty()) {
-            if (_rawQuery != "?") {
-                result.append(r'?')
-            }
-            result.append(_rawQuery)
+        if (let Some(rq) <- _rawQuery) {
+            result.append(r'?')
+            result.append(rq)
         }
-        if (!_rawFragment.isEmpty()) {
-            if (_rawFragment != "#") {
-                result.append(r'#')
-            }
-            result.append(_rawFragment)
+        if (let Some(rf) <- _rawFragment) {
+            result.append(r'#')
+            result.append(rf)
         }
         return result.toString()
     }
 
     private func writeUserHostPath(result: StringBuilder): Unit {
-        if (!_scheme.isEmpty()) {
-            if (!_host.hostname.isEmpty() || !_port.isEmpty() || !_rawPath.isEmpty()) {
-                result.append("//")
-            } else if (let Some(v) <- _rawUserInfo) {
-                if (!v.username().isEmpty()) {
-                    result.append("//")
-                }
-            }
-            if (let Some(v) <- _rawUserInfo) {
-                if (!v.username().isEmpty()) {
+        let hasUserInfo = hasRawUserInfo()
+        let hasAuthority = hasUserInfo || !_host.hostname.isEmpty() || !_port.isEmpty()
+        if (hasAuthority || (!_scheme.isEmpty() && !_rawPath.isEmpty())) {
+            result.append("//")
+            if (hasUserInfo) {
+                if (let Some(v) <- _rawUserInfo) {
                     result.append(v.toString())
                     result.append(r'@')
                 }
@@ -1061,24 +1048,26 @@ public class URL <: ToString {
                 result.append(_port)
             }
         }
-        writePath(result)
+        writePath(result, hasAuthority)
     }
 
     /* If the path is set to "this:that", "this" will be parsed into a scheme during re-parsing.
         Therefore, "/" is added before the path according to the protocol.
         Absolute UR requires an absolute path. */
-    private func writePath(result: StringBuilder): Unit {
+    private func writePath(result: StringBuilder, hasAuthority: Bool): Unit {
         if (!_rawPath.isEmpty()) {
-            if (!_scheme.isEmpty() && _rawPath[0] != b'/') {
+            if ((!_scheme.isEmpty() || hasAuthority) && _rawPath[0] != b'/') {
                 result.append(r'/')
             }
-            for (i in 0.._rawPath.size) {
-                if (_rawPath[i] == b'/') {
-                    break
-                }
-                if (_rawPath[i] == b':') {
-                    result.append(r'/')
-                    break
+            if (_scheme.isEmpty() && !hasAuthority) {
+                for (i in 0.._rawPath.size) {
+                    if (_rawPath[i] == b'/') {
+                        break
+                    }
+                    if (_rawPath[i] == b':') {
+                        result.append(r'/')
+                        break
+                    }
                 }
             }
             result.append(_rawPath)

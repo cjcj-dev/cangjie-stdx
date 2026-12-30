@@ -9,7 +9,7 @@
 package stdx.log
 
 import std.collection.ArrayList
-import std.sync.{AtomicUInt64, AtomicReference, Mutex}
+import std.sync.{AtomicUInt64, AtomicReference, AtomicOptionReference, Mutex}
 
 let loggerHolderList = ArrayList<LoggerHolder>()
 let globalMtx = Mutex()
@@ -18,27 +18,30 @@ class LoggerHolder <: Logger {
     static let id = AtomicUInt64(0)
     let objId: UInt64
     let _attrs = ArrayList<Attr>()
-    var holder: ?Logger = None
+    let holderRef = AtomicOptionReference<Logger>()
     let mtx = Mutex()
 
     init() {
-        id.fetchAdd(1)
-        objId = id.load()
+        objId = id.fetchAdd(1) + 1
+    }
+
+    func getLogger(): ?Logger {
+        holderRef.load()
     }
 
     func setLogger(l: Logger): Unit {
-        holder = l.withAttrs(_attrs.toArray())
+        holderRef.store(Some(l.withAttrs(_attrs.toArray())))
     }
 
     public mut prop level: LogLevel {
         get() {
-            match (holder) {
+            match (holderRef.load()) {
                 case Some(l) => l.level
                 case _ => LogLevel.OFF
             }
         }
         set(v) {
-            match (holder) {
+            match (holderRef.load()) {
                 case Some(l) => l.level = v
                 case _ => ()
             }
@@ -46,15 +49,18 @@ class LoggerHolder <: Logger {
     }
 
     public func log(record: LogRecord): Unit {
-        match (holder) {
+        match (holderRef.load()) {
             case Some(l) => l.log(record)
             case _ => ()
         }
     }
 
     public func withAttrs(attrs: Array<Attr>): Logger {
+        if (let Some(l) <- holderRef.load()) {
+            return l.withAttrs(attrs)
+        }
         synchronized(globalMtx) {
-            match (holder) {
+            match (holderRef.load()) {
                 case Some(l) => l.withAttrs(attrs)
                 case _ =>
                     if (attrs.size > 0) {
@@ -70,14 +76,14 @@ class LoggerHolder <: Logger {
     }
 
     public func isClosed(): Bool {
-        match (holder) {
+        match (holderRef.load()) {
             case Some(l) => l.isClosed()
             case _ => return false
         }
     }
 
     public func close(): Unit {
-        match (holder) {
+        match (holderRef.load()) {
             case Some(l) => l.close()
             case _ => ()
         }

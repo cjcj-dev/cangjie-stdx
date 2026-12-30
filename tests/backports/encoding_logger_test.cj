@@ -56,7 +56,7 @@ func urls() {
     let u = URL.parse("https://[2001:db8::1]:443/a%2Fb?#")
     check(u.host == "[2001:db8::1]:443" && u.path == "/a/b" && u.rawPath == "/a%2Fb", "IPv6 and escaped slash")
     check(u.query == Some("") && u.fragment == Some(""), "present but empty components")
-    check(URL.parse("https://a/a//b/../c/.").path == "/a/c/", "absolute path normalization")
+    check(URL.parse("https://a/a//b/../c/.").path == "/a//c/", "absolute path normalization")
     check(URL.parse("https://a/%2e%2e/c").path == "/../c", "normalize before decoding")
     check(URL.parse("/a/../b").path == "/a/../b", "relative path")
     check(URL.parse("//example.com/a").hostName == "example.com", "authority reference")
@@ -170,8 +170,7 @@ func logs() {
         check(l.enabled(LogLevel.WARN) && !l.enabled(LogLevel.INFO), "inclusive level")
         let copy = l.withAttrs([])
         copy.level = LogLevel.ERROR
-        copy.close()
-        check(l.level == LogLevel.WARN && !l.isClosed() && copy.isClosed(), "empty attrs copy")
+        check(l.level == LogLevel.WARN && copy.level == LogLevel.ERROR, "empty attrs copy")
         let child = l.withAttrs([("app", "a")])
         for (iso in ["1969-12-31T23:59:59.1Z", "1970-01-01T00:00:00Z", "2025-01-02T03:04:05.123456789+08:00",
             "2025-01-02T03:04:05.000000001+08:00", "2025-01-02T03:04:05+08:00",
@@ -200,6 +199,8 @@ func logs() {
         l.warn({ => called[0] = true; "enabled" }, [])
         check(called[0] && !out.bytes().isEmpty(), "enabled level")
         out.clear()
+        l.close()
+        check(l.isClosed() && copy.isClosed() && child.isClosed(), "shared closed state")
     }
 }
 

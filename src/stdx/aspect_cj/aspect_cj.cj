@@ -12,7 +12,7 @@ import std.collection.*
 import stdx.chir.*
 
 protected const ANNO_INFO_FILE_SUFFIX = ".annoinfo"
-protected const PACKAGE_NAME_CONNECTOR = "-"
+protected const PACKAGE_NAME_CONNECTOR = "@"
 protected const INSERT_AT_ENTRY_ANNO_CLASS_NAME = "InsertAtEntry"
 protected const INSERT_AT_EXIT_ANNO_CLASS_NAME = "InsertAtExit"
 protected const REPLACE_FUNC_BODY_ANNO_CLASS_NAME = "ReplaceFuncBody"

@@ -61,12 +61,15 @@ static int AddExt(X509* cert, int type, const char* value, DynMsg* dynMsg)
     if (strlen(value) == 0) {
         return 1;
     }
-    X509V3_CTX ctx;
+    X509V3_CTX ctx = {0};
     ctx.db = NULL;
     if (dynMsg && dynMsg->found == false) {
         return 0;
     }
     X509_EXTENSION* ex = DYN_X509V3_EXT_conf_nid(NULL, &ctx, type, value, dynMsg);
+    if (ex == NULL) {
+        return 0;
+    }
     int ret = DYN_X509_add_ext(cert, ex, -1, dynMsg);
     if (ret <= 0) {
         DYN_X509_EXTENSION_free(ex, dynMsg);
@@ -447,7 +450,7 @@ extern void DYN_CJGetX509ExtKeyUsage(
     }
     StoreExtKeyUsageResult(extusage, result, dynMsg);
     if (extusage != NULL) {
-        DYN_OPENSSL_sk_free((void*)extusage, dynMsg);
+        DynPopFree(extusage, "ASN1_OBJECT_free", dynMsg);
     }
     DYN_X509_free(cert, dynMsg);
 }
@@ -466,7 +469,7 @@ static int X509StoreRawCert(X509_STORE* chains, const unsigned char** raw, size_
 
 // Certificate Der Blob
 extern int DYN_CJVerifyX509Cert(struct RawX509Cert* rawCert, struct RawX509CertArray* rawRoots,
-    struct RawX509CertArray* rawIntermediates, DynMsg* dynMsg)
+    struct RawX509CertArray* rawIntermediates, int64_t verifyTime, DynMsg* dynMsg)
 {
     // The rawCert, rawRoots and rawIntermediates is not null guard by cangjie side.
     X509* cert = DYN_d2i_X509(NULL, &rawCert->content, (long)rawCert->size, dynMsg);
@@ -520,6 +523,17 @@ extern int DYN_CJVerifyX509Cert(struct RawX509Cert* rawCert, struct RawX509CertA
     if (status != -1) {
         if (DYN_X509_STORE_CTX_init(ctx, chains, cert, untrustedChain, dynMsg) != 1) {
             status = -1;
+        }
+    }
+    if (status != -1) {
+        X509_VERIFY_PARAM* param = DYN_X509_STORE_CTX_get0_param(ctx, dynMsg);
+        if (param == NULL || (dynMsg && dynMsg->found == false)) {
+            status = -1;
+        } else {
+            DYN_X509_VERIFY_PARAM_set_time(param, (time_t)verifyTime, dynMsg);
+            if (dynMsg && dynMsg->found == false) {
+                status = -1;
+            }
         }
     }
     if (status != -1) {
@@ -620,15 +634,31 @@ extern void DYN_CJNameStackFree(void* names, DynMsg* dynMsg)
 extern int DYN_CJAddName(void* names, int nid, char* value, DynMsg* dynMsg)
 {
     GENERAL_NAME* n = DYN_a2i_GENERAL_NAME(NULL, NULL, NULL, nid, value, 0, dynMsg);
-    return DYN_OPENSSL_sk_push((STACK_OF(GENERAL_NAME)*)names, n, dynMsg);
+    if (n == NULL) {
+        return 0;
+    }
+    int ret = DYN_OPENSSL_sk_push((STACK_OF(GENERAL_NAME)*)names, n, dynMsg);
+    if (ret <= 0) {
+        DYN_GENERAL_NAME_free(n, dynMsg);
+    }
+    return ret;
 }
 
 extern int DYN_CJReqAddExtension(void* req, void* names, DynMsg* dynMsg)
 {
     X509_EXTENSION* ex = DYN_X509V3_EXT_i2d(NID_subject_alt_name, 0, (STACK_OF(GENERAL_NAME)*)names, dynMsg);
+    if (ex == NULL) {
+        return 0;
+    }
     STACK_OF(X509_EXTENSION)* exts = (STACK_OF(X509_EXTENSION)*)DYN_OPENSSL_sk_new_null(dynMsg);
+    if (exts == NULL) {
+        DYN_X509_EXTENSION_free(ex, dynMsg);
+        return 0;
+    }
     int status = DYN_OPENSSL_sk_push(exts, ex, dynMsg);
     if (status <= 0) {
+        DYN_X509_EXTENSION_free(ex, dynMsg);
+        DYN_OPENSSL_sk_free((void*)exts, dynMsg);
         return status;
     }
     status = DYN_X509_REQ_add_extensions(req, exts, dynMsg);

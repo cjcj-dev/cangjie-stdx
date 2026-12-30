@@ -100,6 +100,9 @@ struct DerParser {
             checkOutOfIndex()
             let next = body[offset]
             offset++
+            if (result > (UInt64.Max >> 7)) {
+                throw X509Exception("Failed to parse DER: Base-128 integer overflow.")
+            }
             result = (result << 7) | UInt64(next & 0x7fu8)
             if ((next & 0x80u8) == 0) { // leading bit of 0 means the last octet
                 break

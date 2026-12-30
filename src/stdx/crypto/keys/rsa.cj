@@ -316,8 +316,11 @@ unsafe func generateRSA(bits: Int32, e: BigInt) {
 
 func getPrivateKeyDer(pkey: CPointer<UInt64>) {
     unsafe {
-        var keySize = getSize(pkey)
-        var readBuf = Array<Byte>(Int64(keySize * 8), repeat: 0)
+        let expectedLen = privateKey2d(pkey, CPointer<CPointer<Byte>>())
+        if (expectedLen < 0) {
+            throw CryptoException("Failed to load private key.")
+        }
+        var readBuf = Array<Byte>(Int64(expectedLen), repeat: 0)
         let read: CPointerHandle<Byte> = acquireArrayRawData(readBuf)
         var readLen: Int32
         var readPtr = LibC.malloc<CPointer<Byte>>()
@@ -341,8 +344,11 @@ func getPrivateKeyDer(pkey: CPointer<UInt64>) {
 
 func getPublicKeyDer(pkey: CPointer<UInt64>) {
     unsafe {
-        var keySize = getSize(pkey)
-        var readBuf = Array<Byte>(Int64(keySize * 2), repeat: 0)
+        let expectedLen = pubKey2d(pkey, CPointer<CPointer<Byte>>())
+        if (expectedLen < 0) {
+            throw CryptoException("Failed to load public key.")
+        }
+        var readBuf = Array<Byte>(Int64(expectedLen), repeat: 0)
         let read: CPointerHandle<Byte> = acquireArrayRawData(readBuf)
         var readLen: Int32
         var readPtr = LibC.malloc<CPointer<Byte>>()
@@ -662,6 +668,18 @@ unsafe func encryptOAEP(
     }
 }
 
+func readFullBlock(input: InputStream, buf: Array<Byte>): Int64 {
+    var total = 0
+    while (total < buf.size) {
+        let n = input.read(buf[total..])
+        if (n <= 0) {
+            break
+        }
+        total += n
+    }
+    return total
+}
+
 unsafe func decryptPKCS1(ctx: EVPKEYCTX, pkey: CPointer<UInt64>, input: InputStream, output: OutputStream) {
     var keySize = getSize(pkey)
     var blockSize = Int64(keySize)
@@ -682,7 +700,7 @@ unsafe func decryptPKCS1(ctx: EVPKEYCTX, pkey: CPointer<UInt64>, input: InputStr
             throw CryptoException("Failed to set RSA padding.")
         }
 
-        var inLen = UIntNative(input.read(readbuff))
+        var inLen = UIntNative(readFullBlock(input, readbuff))
         while (inLen > 0) {
             outlenPtr.value.write(UIntNative(keySize))
             let ret = decrypt(ctx.ptr, outBlock.pointer, outlenPtr.value, inBlock.pointer, inLen)
@@ -690,7 +708,7 @@ unsafe func decryptPKCS1(ctx: EVPKEYCTX, pkey: CPointer<UInt64>, input: InputStr
                 throw CryptoException("Failed to decrypt data.")
             }
             output.write(writebuff[..Int64(outlenPtr.value.read())])
-            inLen = UIntNative(input.read(readbuff))
+            inLen = UIntNative(readFullBlock(input, readbuff))
         }
     } finally {
         releaseArrayRawData(outBlock)
@@ -730,7 +748,7 @@ unsafe func decryptOAEP(
         if (ret == -1) {
             throw CryptoException("Failed to set RSA OAEP options.")
         }
-        var inLen = UIntNative(input.read(readbuff))
+        var inLen = UIntNative(readFullBlock(input, readbuff))
         while (inLen > 0) {
             outlenPtr.value.write(UIntNative(keySize))
             ret = decrypt(ctx.ptr, outBlock.pointer, outlenPtr.value, inBlock.pointer, inLen)
@@ -738,7 +756,7 @@ unsafe func decryptOAEP(
                 throw CryptoException("Failed to decrypt data.")
             }
             output.write(writebuff[..Int64(outlenPtr.value.read())])
-            inLen = UIntNative(input.read(readbuff))
+            inLen = UIntNative(readFullBlock(input, readbuff))
         }
     } finally {
         releaseArrayRawData(inBlock)

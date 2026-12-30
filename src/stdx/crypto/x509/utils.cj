@@ -157,6 +157,7 @@ let KEY_USAGE_STRINGS: Array<(String, String)> = [
     ("DecipherOnly", "Decipher Only")
 ]
 let EXT_KEY_USAGE_STRINGS: Array<(String, String)> = [
+    ("AnyKey", "anyExtendedKeyUsage"),
     ("ServerAuth", "TLS Web Server Authentication"),
     ("ClientAuth", "TLS Web Client Authentication"),
     ("EmailProtection", "E-mail Protection"),
@@ -175,7 +176,16 @@ func setTimeString(strBuilder: StringBuilder, timeString: String) {
 func getTimeString(data: DateTime): String {
     let zData = data.inUTC()
     let strBuilder = StringBuilder()
-    strBuilder.append(zData.year.toString())
+    let year = zData.year
+    if (year >= 1950 && year <= 2049) {
+        setTimeString(strBuilder, (year % 100).toString())
+    } else {
+        let yearStr = year.toString()
+        for (_ in 0..(4 - yearStr.size)) {
+            strBuilder.append("0")
+        }
+        strBuilder.append(yearStr)
+    }
     setTimeString(strBuilder, zData.month.toInteger().toString())
     setTimeString(strBuilder, zData.dayOfMonth.toString())
     setTimeString(strBuilder, zData.hour.toString())
@@ -271,6 +281,11 @@ func x509MallocOrThrow<T>(count!: Int64 = 1): CPointer<T> where T <: CType {
     let result: CPointer<T> = LibC.malloc<T>(count: count)
     if (result.isNull()) {
         throw X509Exception("Failed to allocate memory.")
+    }
+    unsafe {
+        for (i in 0..count) {
+            result.write(i, zeroValue<T>())
+        }
     }
     result
 }
@@ -381,6 +396,7 @@ foreign {
         cert: CPointer<RawX509Cert>,
         roots: CPointer<RawX509CertArray>,
         intermediates: CPointer<RawX509CertArray>,
+        verifyTime: Int64,
         msg: CPointer<DynMsg>
     ): Int32
 
@@ -595,10 +611,11 @@ func getX509CsrIpAddresses(derBlob: CPointer<Byte>, length: UIntNative, result: 
 func verifyX509Cert(
     cert: CPointer<RawX509Cert>,
     roots: CPointer<RawX509CertArray>,
-    intermediates: CPointer<RawX509CertArray>
+    intermediates: CPointer<RawX509CertArray>,
+    verifyTime: Int64
 ): Int32 {
     var dynMsg = DynMsg()
-    let res = unsafe { DYN_CJVerifyX509Cert(cert, roots, intermediates, inout dynMsg) }
+    let res = unsafe { DYN_CJVerifyX509Cert(cert, roots, intermediates, verifyTime, inout dynMsg) }
     checkDynMsg(dynMsg)
     return res
 }

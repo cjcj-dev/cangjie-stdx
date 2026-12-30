@@ -129,12 +129,22 @@ public open class FuzzDataProvider {
         let buf = this.consumeBytesInner(byteCount)
         unsafe {
             let srcHandler = acquireArrayRawData(buf)
-            if (byteCount > 0 && byteCount <= Int64(Int32.Max) && byteCount <= buf.size &&
+            if (byteCount > 0 && byteCount <= buf.size &&
                 !dstPointer.isNull() && !srcHandler.pointer.isNull()) {
                 memcpy(dstPointer, srcHandler.pointer, UIntNative(byteCount))
             }
             releaseArrayRawData(srcHandler)
         }
+    }
+
+    func validateIntegerArrayCount(count: Int64, elemSize: Int64): Int64 {
+        if (count < 0) {
+            throw IllegalArgumentException("Invalid argument 'count': expected a non-negative value, got ${count}.")
+        }
+        if (count > remainingBytes / elemSize) {
+            throw ExhaustedException("Remaining data is not enough: need ${count} items (${elemSize} bytes each), but remaining ${remainingBytes} bytes.")
+        }
+        return count * elemSize
     }
 
     /**
@@ -210,13 +220,13 @@ public open class FuzzDataProvider {
     /**
      * Return an UInt16 Array with `count` items.
      */
-    @OverflowWrapping
     public open func consumeUInt16s(count: Int64): Array<UInt16> {
+        let byteCount = validateIntegerArrayCount(count, Int64(sizeOf<UInt16>()))
         let ret = Array<UInt16>(count, repeat: 0)
         unsafe {
             let dstHandler = acquireArrayRawData(ret)
             try {
-                consumeIntegerArray(CPointer<UInt8>(dstHandler.pointer), Int64(sizeOf<Int16>()) * count)
+                consumeIntegerArray(CPointer<UInt8>(dstHandler.pointer), byteCount)
             } finally {
                 releaseArrayRawData(dstHandler)
             }
@@ -227,13 +237,13 @@ public open class FuzzDataProvider {
     /**
      * Return an UInt32 Array with `count` items.
      */
-    @OverflowWrapping
     public open func consumeUInt32s(count: Int64): Array<UInt32> {
+        let byteCount = validateIntegerArrayCount(count, Int64(sizeOf<UInt32>()))
         let ret = Array<UInt32>(count, repeat: 0)
         unsafe {
             let dstHandler = acquireArrayRawData(ret)
             try {
-                consumeIntegerArray(CPointer<UInt8>(dstHandler.pointer), Int64(sizeOf<Int32>()) * count)
+                consumeIntegerArray(CPointer<UInt8>(dstHandler.pointer), byteCount)
             } finally {
                 releaseArrayRawData(dstHandler)
             }
@@ -244,13 +254,13 @@ public open class FuzzDataProvider {
     /**
      * Return an UInt64 Array with `count` items.
      */
-    @OverflowWrapping
     public open func consumeUInt64s(count: Int64): Array<UInt64> {
+        let byteCount = validateIntegerArrayCount(count, Int64(sizeOf<UInt64>()))
         let ret = Array<UInt64>(count, repeat: 0)
         unsafe {
             let dstHandler = acquireArrayRawData(ret)
             try {
-                consumeIntegerArray(CPointer<UInt8>(dstHandler.pointer), Int64(sizeOf<Int64>()) * count)
+                consumeIntegerArray(CPointer<UInt8>(dstHandler.pointer), byteCount)
             } finally {
                 releaseArrayRawData(dstHandler)
             }
@@ -262,11 +272,12 @@ public open class FuzzDataProvider {
      * Return an Int8 Array with `count` items.
      */
     public open func consumeInt8s(count: Int64): Array<Int8> {
+        let byteCount = validateIntegerArrayCount(count, Int64(sizeOf<Int8>()))
         let ret = Array<Int8>(count, repeat: 0)
         unsafe {
             let dstHandler = acquireArrayRawData(ret)
             try {
-                consumeIntegerArray(CPointer<UInt8>(dstHandler.pointer), count)
+                consumeIntegerArray(CPointer<UInt8>(dstHandler.pointer), byteCount)
             } finally {
                 releaseArrayRawData(dstHandler)
             }
@@ -277,13 +288,13 @@ public open class FuzzDataProvider {
     /**
      * Return an Int16 Array with `count` items.
      */
-    @OverflowWrapping
     public open func consumeInt16s(count: Int64): Array<Int16> {
+        let byteCount = validateIntegerArrayCount(count, Int64(sizeOf<Int16>()))
         let ret = Array<Int16>(count, repeat: 0)
         unsafe {
             let dstHandler = acquireArrayRawData(ret)
             try {
-                consumeIntegerArray(CPointer<UInt8>(dstHandler.pointer), Int64(sizeOf<Int16>()) * count)
+                consumeIntegerArray(CPointer<UInt8>(dstHandler.pointer), byteCount)
             } finally {
                 releaseArrayRawData(dstHandler)
             }
@@ -294,13 +305,13 @@ public open class FuzzDataProvider {
     /**
      * Return an Int32 Array with `count` items.
      */
-    @OverflowWrapping
     public open func consumeInt32s(count: Int64): Array<Int32> {
+        let byteCount = validateIntegerArrayCount(count, Int64(sizeOf<Int32>()))
         let ret = Array<Int32>(count, repeat: 0)
         unsafe {
             let dstHandler = acquireArrayRawData(ret)
             try {
-                consumeIntegerArray(CPointer<UInt8>(dstHandler.pointer), Int64(sizeOf<Int32>()) * count)
+                consumeIntegerArray(CPointer<UInt8>(dstHandler.pointer), byteCount)
             } finally {
                 releaseArrayRawData(dstHandler)
             }
@@ -311,13 +322,13 @@ public open class FuzzDataProvider {
     /**
      * Return an Int64 Array with `count` items.
      */
-    @OverflowWrapping
     public open func consumeInt64s(count: Int64): Array<Int64> {
+        let byteCount = validateIntegerArrayCount(count, Int64(sizeOf<Int64>()))
         let ret = Array<Int64>(count, repeat: 0)
         unsafe {
             let dstHandler = acquireArrayRawData(ret)
             try {
-                consumeIntegerArray(CPointer<UInt8>(dstHandler.pointer), Int64(sizeOf<Int64>()) * count)
+                consumeIntegerArray(CPointer<UInt8>(dstHandler.pointer), byteCount)
             } finally {
                 releaseArrayRawData(dstHandler)
             }
@@ -372,7 +383,7 @@ public open class FuzzDataProvider {
         } else {
             maxLength
         }
-        let ret = this.consumeBytesInner(consumeCount)
+        let ret = this.consumeBytesInner(consumeCount).clone()
         for (i in 0..consumeCount) {
             ret[i] &= 0x7F
         }
@@ -424,8 +435,8 @@ public open class FuzzDataProvider {
      */
     @OverflowWrapping
     public open func consumeAllAsAscii(): String {
-        let ret = this.consumeBytesInner(this.remainingBytes)
-        for (i in 0..remainingBytes) {
+        let ret = this.consumeBytesInner(this.remainingBytes).clone()
+        for (i in 0..ret.size) {
             ret[i] &= 0x7F
         }
         return unsafe { String.fromUtf8Unchecked(ret) }
@@ -436,7 +447,7 @@ public open class FuzzDataProvider {
      */
     @OverflowWrapping
     public open func consumeAllAsString(): String {
-        let ret = this.consumeBytesInner(this.remainingBytes)
+        let ret = this.data[offset..offset + remainingBytes].clone()
         var consumeCount = 0
         unsafe {
             let handler = acquireArrayRawData(ret)

@@ -13,9 +13,6 @@ package stdx.encoding.url
 
 import std.collection.*
 
-let HOST_ESCAPE = strToCharSet("\u{0000}")
-let ZONE_ESCAPE = strToCharSet("\u{0001}")
-let CAN_ASCII = strToCharSet("\u{0002}")
 let HEX_BYTE_ARR = "0123456789ABCDEF".toArray()
 
 func buildUrlHexDecodeTable(): Array<UInt8> {
@@ -93,7 +90,7 @@ let IPV4 = mergeCharSet([DIGIT, strToCharSet(".:")])
 /*
  * ZoneID = 1*( unreserved / pct-encoded )
  */
-let ZONE = mergeCharSet([UNRESERVED, ENCODED, ZONE_ESCAPE])
+let ZONE = mergeCharSet([UNRESERVED, ENCODED])
 
 /*
  * IPv6addrz = IPv6address "%25" Zone
@@ -107,7 +104,7 @@ let IPV6 = mergeCharSet([IPV4, strToCharSet("[]ABCDEFabcdef")])
 /*
  * reg-name    = *( unreserved / pct-encoded / sub-delims )
  */
-let REG_NAME = mergeCharSet([UNRESERVED, SUB_DELIMS, ENCODED, strToCharSet(":"), HOST_ESCAPE, CAN_ASCII])
+let REG_NAME = mergeCharSet([UNRESERVED, SUB_DELIMS, ENCODED, strToCharSet(":")])
 
 /*
  * host = IP-literal / IPv4address / reg-name
@@ -118,7 +115,7 @@ let HOST = mergeCharSet([IPV4, IPV6, REG_NAME, ZONE])
  * pchar = unreserved / pct-encoded / sub-delims / ":" / "@"
  */
 let PCHAR = mergeCharSet([UNRESERVED, SUB_DELIMS, ENCODED, strToCharSet(":@")])
-let PATH = mergeCharSet([PCHAR, strToCharSet("/"), CAN_ASCII])
+let PATH = mergeCharSet([PCHAR, strToCharSet("/")])
 
 /*
  * query = *( pchar / "/" / "?" )
@@ -433,25 +430,66 @@ extend<T> ArrayList<T> {
     }
 }
 
-func isEndSlashNeeded(paths: Iterator<String>, variablePaths: ArrayList<String>): Bool {
-    var retValue = false
-    for (i in paths) {
-        match (i) {
-            case "" => ()
-            case "." => retValue = true // if the path ends with r'.' add r'/' at the end of the path.
-            case ".." =>
-                if (!variablePaths.isEmpty()) {
-                    variablePaths.remove(at: variablePaths.size - 1)
-                }
-                // if the path ends with ".." add / at the end of the path.
-                retValue = true
-            case _ =>
-                variablePaths.add(i)
-                // the end is not .. or . Do not need to forcibly add a slash (/).
-                retValue = false
+/**
+ * RFC 3986 Section 5.2.4 remove_dot_segments, preserving empty segments.
+ */
+func removeDotSegments(input: String): String {
+    if (input.isEmpty()) {
+        return String.empty
+    }
+    let output = ArrayList<String>()
+    var pos = 0
+    let n = input.size
+    let bytes = unsafe { input.rawData() }
+    while (pos < n) {
+        let rem = n - pos
+        // A: If input begins with "../" or "./", remove that prefix.
+        if (rem >= 3 && bytes[pos] == b'.' && bytes[pos + 1] == b'.' && bytes[pos + 2] == b'/') {
+            pos += 3
+        } else if (rem >= 2 && bytes[pos] == b'.' && bytes[pos + 1] == b'/') {
+            pos += 2
+        // B: If input begins with "/./" or is "/.", replace with "/".
+        } else if (rem >= 3 && bytes[pos] == b'/' && bytes[pos + 1] == b'.' && bytes[pos + 2] == b'/') {
+            pos += 2
+        } else if (rem == 2 && bytes[pos] == b'/' && bytes[pos + 1] == b'.') {
+            // Remaining becomes "/"
+            output.add("/")
+            pos = n
+        // C: If input begins with "/../" or is "/..", replace with "/" and pop last output segment.
+        } else if (rem >= 4 && bytes[pos] == b'/' && bytes[pos + 1] == b'.' && bytes[pos + 2] == b'.' && bytes[pos + 3] == b'/') {
+            if (!output.isEmpty()) {
+                output.remove(at: output.size - 1)
+            }
+            pos += 3
+        } else if (rem == 3 && bytes[pos] == b'/' && bytes[pos + 1] == b'.' && bytes[pos + 2] == b'.') {
+            if (!output.isEmpty()) {
+                output.remove(at: output.size - 1)
+            }
+            output.add("/")
+            pos = n
+        // D: If input is "." or "..", remove it.
+        } else if ((rem == 1 && bytes[pos] == b'.') || (rem == 2 && bytes[pos] == b'.' && bytes[pos + 1] == b'.')) {
+            pos = n
+        // E: Move first path segment (including initial '/' if any) up to next '/' or end.
+        } else {
+            let start = pos
+            if (bytes[pos] == b'/') {
+                pos++
+            }
+            while (pos < n && bytes[pos] != b'/') {
+                pos++
+            }
+            output.add(input[start..pos])
         }
     }
-    return retValue
+    if (output.isEmpty()) {
+        return String.empty
+    }
+    let sb = StringBuilder(n)
+    for (seg in output) {
+        sb.append(seg)
+    }
+    return sb.toString()
 }
 
 const SOCK_ADDR_IPV4_LEN = 4
@@ -532,6 +570,9 @@ func parseIPv6(src: String): (Array<UInt8>, String, Bool) {
         case _ => ()
     }
 
+    if (s.size < 2) {
+        throw UrlSyntaxException(src, "Invalid IPv6 address.")
+    }
     if (s[0] == b':' && s[1] != b':') {
         throw UrlSyntaxException(src, "Each colon-separated field must have at least one digit.", s[offset..])
     }
@@ -608,12 +649,16 @@ func innerParseIPv6(s: String, src: String, begin: Int64, e: ?Int64) {
             break
         }
         match (s[offset]) {
-            case ':' => offset += 1
+            case ':' =>
+                if (offset + 1 == s.size) {
+                    throw UrlSyntaxException(src, "Trailing colon in IPv6 address.", s[offset..])
+                }
+                offset += 1
             case '.' =>
-                if (ellipsis.isNone() && i != 12) {
+                if (ellipsis.isNone() && i != 14) {
                     throw UrlSyntaxException(src, "Embedded IPv4 address must replace the final 2 fields.", s[offset..])
                 }
-                if (i + 4 > 16) {
+                if (i + 2 > 16) {
                     throw UrlSyntaxException(src, "Too many hex fields to fit an embedded IPv4.", s[offset..])
                 }
                 var (arr, err) = parseIPv4(s[(offset - bytes_read)..])

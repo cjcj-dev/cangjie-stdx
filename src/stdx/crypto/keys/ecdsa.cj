@@ -116,8 +116,9 @@ public class ECDSAPrivateKey <: PrivateKey {
 
     public func sign(digest: Array<Byte>): Array<Byte> {
         let ctx = EVPKEYCTX(pkey)
+        let res = sign(ctx, pkey, digest)
         keepAlive(this)
-        sign(ctx, pkey, digest)
+        return res
     }
 
     public override func toString(): String {

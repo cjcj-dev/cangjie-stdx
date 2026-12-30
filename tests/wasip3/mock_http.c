@@ -99,7 +99,10 @@ enum {
     MODE_TRAILERS_TRUNCATED,
     MODE_TRAILERS_READ_TIMEOUT,
     MODE_WITH_TRAILERS_FIELDS,
-    MODE_UNWIND_MID_UPLOAD
+    MODE_UNWIND_MID_UPLOAD,
+    MODE_UPLOAD_TIMEOUT_SEND_RETURNED_OK,
+    MODE_UPLOAD_TIMEOUT_SEND_RETURNED_ERR,
+    MODE_UNWIND_SEND_RETURNED_OK
 };
 
 static jmp_buf outerUnwindEnv;
@@ -215,13 +218,14 @@ uint32_t cjw_p3_import_ws_wait(uint32_t ws, CjwAbiPtr payload)
         ev[1] = CJW_P3_SUBTASK_RETURNED;
         return CJW_P3_EVENT_SUBTASK;
     }
-    if (mode == MODE_UPLOAD_WRITE_TIMEOUT) {
+    if (mode == MODE_UPLOAD_WRITE_TIMEOUT || mode == MODE_UPLOAD_TIMEOUT_SEND_RETURNED_OK ||
+        mode == MODE_UPLOAD_TIMEOUT_SEND_RETURNED_ERR) {
         assert(liveTimerSubtasks == 1);
         ev[0] = 88;
         ev[1] = CJW_P3_SUBTASK_RETURNED;
         return CJW_P3_EVENT_SUBTASK;
     }
-    if (mode == MODE_UNWIND_MID_UPLOAD) {
+    if (mode == MODE_UNWIND_MID_UPLOAD || mode == MODE_UNWIND_SEND_RETURNED_OK) {
         longjmp(innerUnwindEnv, 1);
     }
     abort();
@@ -250,7 +254,25 @@ void cjw_p3_import_subtask_drop(uint32_t subtask)
 uint32_t cjw_wasip3_subtask_cancel(uint32_t subtask)
 {
     cjw_p3_import_subtask_drop(subtask);
-    return CJW_P3_CANCELLED;
+    if (subtask == 77 && pendingSendSlot != NULL) {
+        if (mode == MODE_UPLOAD_TIMEOUT_SEND_RETURNED_OK || mode == MODE_UNWIND_SEND_RETURNED_OK) {
+            pendingSendSlot->is_err = false;
+            pendingSendSlot->val.ok = 40;
+            ++liveResponses;
+            return CJW_P3_SUBTASK_RETURNED;
+        }
+        if (mode == MODE_UPLOAD_TIMEOUT_SEND_RETURNED_ERR) {
+            pendingSendSlot->is_err = true;
+            pendingSendSlot->val.err.tag = ERR_INTERNAL_ERROR;
+            pendingSendSlot->val.err.val.internal_error.is_some = true;
+            pendingSendSlot->val.err.val.internal_error.val.ptr =
+                DupStr("race-error", &pendingSendSlot->val.err.val.internal_error.val.len);
+            return CJW_P3_SUBTASK_RETURNED;
+        }
+    }
+    // Component Model subtask cancel returns START_CANCELLED (3) / RETURN_CANCELLED (4),
+    // distinct from CJW_P3_SUBTASK_RETURNED (2).
+    return 4u;
 }
 
 uint32_t cjw_p3_import_stream_u8_write(uint32_t tx, CjwAbiPtr ptr, uint32_t len)
@@ -258,7 +280,8 @@ uint32_t cjw_p3_import_stream_u8_write(uint32_t tx, CjwAbiPtr ptr, uint32_t len)
     (void)ptr;
     assert(tx == 52 && liveStreamTx == 1 && releasedEnds == 1);
     if (mode == MODE_OK_EARLY_413_BACKPRESSURED || mode == MODE_UPLOAD_WRITE_TIMEOUT ||
-        mode == MODE_UNWIND_MID_UPLOAD) {
+        mode == MODE_UNWIND_MID_UPLOAD || mode == MODE_UPLOAD_TIMEOUT_SEND_RETURNED_OK ||
+        mode == MODE_UPLOAD_TIMEOUT_SEND_RETURNED_ERR || mode == MODE_UNWIND_SEND_RETURNED_OK) {
         ++inFlightWrites;
         return CJW_P3_BLOCKED;
     }
@@ -605,12 +628,14 @@ int main(void)
     RunCase(MODE_BAD_AUTHORITY, 1000, 1000, INVALID, NULL);
     RunCase(MODE_SEND_TIMEOUT, 1000, 1000, TIMEOUT, NULL);
     RunCase(MODE_UPLOAD_WRITE_TIMEOUT, 1000, 1000, TIMEOUT, NULL);
+    RunCase(MODE_UPLOAD_TIMEOUT_SEND_RETURNED_OK, 1000, 1000, TIMEOUT, NULL);
+    RunCase(MODE_UPLOAD_TIMEOUT_SEND_RETURNED_ERR, 1000, 1000, TIMEOUT, NULL);
     RunCase(MODE_TRAILERS_TRUNCATED, 1000, 1000, -125, NULL);
     RunCase(MODE_TRAILERS_READ_TIMEOUT, 1000, 1000, TIMEOUT, NULL);
     RunCase(MODE_OK_FULL_UPLOAD, 1000, 1000, 413, "too large");
     RunCase(MODE_OK_EARLY_413_BACKPRESSURED, 1000, 1000, 413, "too large");
     RunCase(MODE_WITH_TRAILERS_FIELDS, 1000, 1000, 413, "too large");
-    {
+    for (int unwindMode = 0; unwindMode < 2; ++unwindMode) {
         uint8_t payload[16] = {9, 8, 7, 6};
         Request req = {
             .method = {(uint8_t *)"POST", 4},
@@ -620,13 +645,13 @@ int main(void)
         };
         Response res = {0};
         ResetCounters();
-        mode = MODE_UNWIND_MID_UPLOAD;
+        mode = unwindMode == 0 ? MODE_UNWIND_MID_UPLOAD : MODE_UNWIND_SEND_RETURNED_OK;
         if (setjmp(outerUnwindEnv) == 0) {
             (void)CJ_WasiHttpSend(&req, 0, 1000, 1000, &res);
             abort();
         }
         AssertNoLeaks();
     }
-    printf("PASS wasip3 mock_http (14 cases)\n");
+    printf("PASS wasip3 mock_http (17 cases)\n");
     return 0;
 }

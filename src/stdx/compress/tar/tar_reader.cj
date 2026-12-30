@@ -78,15 +78,19 @@ public class TarReader<T> <: Iterable<TarEntry> where T <: InputStream {
                     paxData.add(all: readPaxData(header.size))
                 case TarEntryType.GnuLongName =>
                     validateGnuLongPathSize(header.size, header.entryType)
-                    gnuLongName = String.fromUtf8(readDataBlock(header.size))
+                    gnuLongName = parseString(readDataBlock(header.size))
                 case TarEntryType.GnuLongLink =>
                     validateGnuLongPathSize(header.size, header.entryType)
-                    gnuLongLink = String.fromUtf8(readDataBlock(header.size))
+                    gnuLongLink = parseString(readDataBlock(header.size))
                 case TarEntryType.GnuSparse |
                      TarEntryType.GnuDumpDir |
                      TarEntryType.GnuMultiVolume |
                      TarEntryType.GnuName |
-                     TarEntryType.GnuVolumeHeader => () // Not support.
+                     TarEntryType.GnuVolumeHeader =>
+                    if (header.size > 0) {
+                        skip(stream, header.size)
+                        skipDataBlockPadding(header.size)
+                    }
                 case _ => break
             }
         } while (true)

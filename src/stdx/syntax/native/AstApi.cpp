@@ -169,6 +169,9 @@ ParseRes* CJ_ParseText(const char* text)
 
     ParseRes* res = createParseResult();
     if (textParsed == nullptr) {
+        if (res != nullptr && (diag.GetErrorCount() || diag.GetWarningCount())) {
+            res->eMsg = getDiagInfos(diag);
+        }
         return res;
     }
 
@@ -180,6 +183,9 @@ ParseRes* CJ_ParseText(const char* text)
 
 ParseRes* CJ_ParseTokens(const uint8_t* tokensBytes, int64_t* tokenCounter, bool refreshPos)
 {
+    if (tokenCounter != nullptr) {
+        *tokenCounter = 0;
+    }
     if (tokensBytes == nullptr) {
         return nullptr;
     }
@@ -194,6 +200,9 @@ ParseRes* CJ_ParseTokens(const uint8_t* tokensBytes, int64_t* tokenCounter, bool
     auto tokensParsed = parser.ParseExprOrDecl(ScopeKind::UNKNOWN_SCOPE);
     ParseRes* res = createParseResult();
     if (tokensParsed == nullptr) {
+        if (res != nullptr && (diag.GetErrorCount() || diag.GetWarningCount())) {
+            res->eMsg = getDiagInfos(diag);
+        }
         return res;
     }
     if (tokenCounter != nullptr && static_cast<uint64_t>(parser.GetProcessedTokens()) != tokens.size()) {

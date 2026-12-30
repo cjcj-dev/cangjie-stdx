@@ -31,8 +31,8 @@ extern const char* DYN_CJ_SystemRootCerts(DynMsg* dynMsg)
         return NULL;
     }
     while ((pCertContext = CertEnumCertificatesInStore(hStore, pCertContext)) != NULL) {
-        x509 = DYN_d2i_X509(
-            NULL, (const unsigned char**)&pCertContext->pbCertEncoded, pCertContext->cbCertEncoded, dynMsg);
+        const unsigned char* p = pCertContext->pbCertEncoded;
+        x509 = DYN_d2i_X509(NULL, &p, pCertContext->cbCertEncoded, dynMsg);
         if (x509 == NULL) {
             fprintf(stderr, "Failed to convert certificate to X509 structure.\n");
             continue;

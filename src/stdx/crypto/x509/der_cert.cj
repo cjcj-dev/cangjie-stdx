@@ -82,13 +82,19 @@ class X509Blob <: Equatable<X509Blob> & Hashable {
         if (content.content.size == 0) {
             throw X509Exception("X509 init failed: content is empty.")
         }
-        let wholeCert = DerSequence(content.content)[0].asSequence()
+        let outerSeq = DerSequence(content.content)
+        if (outerSeq.size != 1) {
+            throw X509Exception("X509Cert init failed: unexpected trailing data.")
+        }
+        let wholeCert = outerSeq[0].asSequence()
 
         certInfo = wholeCert[CERT_INFO_OFFSET].asSequence()
-        if (certInfo[0].fieldType != DerType.VERSION_TYPE) {
+        let certVersion: UInt8 = if (certInfo[0].fieldType != DerType.VERSION_TYPE) {
             versionOffset = 1
+            0u8
         } else {
             certInfo[0].checkVersion()
+            certInfo[0].body[2]
         }
 
         algorithmSeq = wholeCert[ALGORITHM_INFO_OFFSET].asSequence()
@@ -124,8 +130,31 @@ class X509Blob <: Equatable<X509Blob> & Hashable {
         checkDerType(certInfo[SUBJECT_OFFSET - versionOffset].fieldType, DerType.SEQUENCE)
         subject = X500Principal(certInfo[SUBJECT_OFFSET - versionOffset])
 
-        if (certInfo.size == 8) {
-            checkDerType(certInfo[EXTENSION_OFFSET - versionOffset].fieldType, DerType.EXTENSION_OPTION)
+        var lastOptTag: UInt64 = 0
+        for (optIdx in (EXTENSION_OFFSET - versionOffset)..certInfo.size) {
+            let ft = certInfo[optIdx].fieldType
+            if (ft.derClass != ContextSpecific) {
+                throw X509Exception("X509Cert init failed: unsupported field type '${ft}'.")
+            }
+            match (ft.typeIdentifier) {
+                case 1 =>
+                    if (certVersion < 1u8 || lastOptTag >= 1u64) {
+                        throw X509Exception("X509Cert init failed: invalid issuerUniqueID field '${ft}'.")
+                    }
+                    lastOptTag = 1u64
+                case 2 =>
+                    if (certVersion < 1u8 || lastOptTag >= 2u64) {
+                        throw X509Exception("X509Cert init failed: invalid subjectUniqueID field '${ft}'.")
+                    }
+                    lastOptTag = 2u64
+                case 3 =>
+                    if (certVersion < 2u8 || lastOptTag >= 3u64 || ft.primitive) {
+                        throw X509Exception("X509Cert init failed: unsupported field type '${ft}'.")
+                    }
+                    lastOptTag = 3u64
+                case _ =>
+                    throw X509Exception("X509Cert init failed: unsupported field type '${ft}'.")
+            }
         }
     }
 
@@ -327,25 +356,27 @@ func cloneAndFreeX509Result(data: CPointer<ByteArrayResult>): Array<Array<Byte>>
         throw X509Exception("Null pointer encountered.")
     }
 
-    let result: ByteArrayResult = unsafe { data.read() }
-    let size = Int64(result.size)
-    let res = if (size > 0) {
-        let buffer = result.buffer
-        Array<Array<Byte>>(size) {
-            i =>
-            let byteRes = unsafe { buffer.read(i) }
-            let byteBuf = byteRes.buffer
-            if (byteBuf.isNull()) {
-                []
-            } else {
-                Array<Byte>(Int64(byteRes.size)) {j => unsafe { byteBuf.read(j) }}
+    try {
+        let result: ByteArrayResult = unsafe { data.read() }
+        let size = Int64(result.size)
+        if (size > 0) {
+            let buffer = result.buffer
+            return Array<Array<Byte>>(size) {
+                i =>
+                let byteRes = unsafe { buffer.read(i) }
+                let byteBuf = byteRes.buffer
+                if (byteBuf.isNull()) {
+                    []
+                } else {
+                    Array<Byte>(Int64(byteRes.size)) {j => unsafe { byteBuf.read(j) }}
+                }
             }
+        } else {
+            return Array<Array<Byte>>()
         }
-    } else {
-        Array<Array<Byte>>()
+    } finally {
+        freeX509Result(data)
     }
-    freeX509Result(data)
-    res
 }
 
 /**
@@ -356,25 +387,27 @@ func cloneStrAndFreeX509Result(data: CPointer<ByteArrayResult>): Array<String> {
         throw X509Exception("Null pointer encountered.")
     }
 
-    let result: ByteArrayResult = unsafe { data.read() }
-    let size = Int64(result.size)
-    let res = if (size > 0) {
-        let buffer = result.buffer
-        Array<String>(size) {
-            i =>
-            let byteRes = unsafe { buffer.read(i) }
-            let byteBuf = byteRes.buffer
-            if (byteBuf.isNull()) {
-                ""
-            } else {
-                String.fromUtf8(Array<Byte>(Int64(byteRes.size)) {j => unsafe { byteBuf.read(j) }})
+    try {
+        let result: ByteArrayResult = unsafe { data.read() }
+        let size = Int64(result.size)
+        if (size > 0) {
+            let buffer = result.buffer
+            return Array<String>(size) {
+                i =>
+                let byteRes = unsafe { buffer.read(i) }
+                let byteBuf = byteRes.buffer
+                if (byteBuf.isNull()) {
+                    ""
+                } else {
+                    String.fromUtf8(Array<Byte>(Int64(byteRes.size)) {j => unsafe { byteBuf.read(j) }})
+                }
             }
+        } else {
+            return Array<String>()
         }
-    } else {
-        Array<String>()
+    } finally {
+        freeX509Result(data)
     }
-    freeX509Result(data)
-    res
 }
 
 /**
@@ -385,16 +418,18 @@ func cloneAndFreeX509Result(data: CPointer<UInt16Result>): Array<UInt16> {
         throw X509Exception("Null pointer encountered.")
     }
 
-    let result: UInt16Result = unsafe { data.read() }
-    let size = Int64(result.size)
-    let res = if (size > 0) {
-        let buffer = result.buffer
-        Array<UInt16>(size, {i => unsafe { buffer.read(i) }})
-    } else {
-        Array<UInt16>()
+    try {
+        let result: UInt16Result = unsafe { data.read() }
+        let size = Int64(result.size)
+        if (size > 0) {
+            let buffer = result.buffer
+            return Array<UInt16>(size, {i => unsafe { buffer.read(i) }})
+        } else {
+            return Array<UInt16>()
+        }
+    } finally {
+        freeX509Result(data)
     }
-    freeX509Result(data)
-    res
 }
 
 /**
@@ -402,8 +437,13 @@ func cloneAndFreeX509Result(data: CPointer<UInt16Result>): Array<UInt16> {
  */
 func getX509DnsNames(content: DerBlob): Array<String> {
     let result = x509MallocOrThrow<ByteArrayResult>()
-    runOnRawPtr(content.content) {
-        rawPtr: CPointer<Byte>, size: UIntNative => getX509DnsNames(rawPtr, size, result)
+    try {
+        runOnRawPtr(content.content) {
+            rawPtr: CPointer<Byte>, size: UIntNative => getX509DnsNames(rawPtr, size, result)
+        }
+    } catch (e: Exception) {
+        freeX509Result(result)
+        throw e
     }
     cloneStrAndFreeX509Result(result)
 }
@@ -413,8 +453,13 @@ func getX509DnsNames(content: DerBlob): Array<String> {
  */
 func getX509EmailAddresses(content: DerBlob): Array<String> {
     let result = x509MallocOrThrow<ByteArrayResult>()
-    runOnRawPtr(content.content) {
-        rawPtr: CPointer<Byte>, size: UIntNative => getX509EmailAddresses(rawPtr, size, result)
+    try {
+        runOnRawPtr(content.content) {
+            rawPtr: CPointer<Byte>, size: UIntNative => getX509EmailAddresses(rawPtr, size, result)
+        }
+    } catch (e: Exception) {
+        freeX509Result(result)
+        throw e
     }
     cloneStrAndFreeX509Result(result)
 }
@@ -424,8 +469,13 @@ func getX509EmailAddresses(content: DerBlob): Array<String> {
  */
 func getX509IpAddresses(content: DerBlob): Array<IP> {
     let result = x509MallocOrThrow<ByteArrayResult>()
-    runOnRawPtr(content.content) {
-        rawPtr: CPointer<Byte>, size: UIntNative => getX509IpAddresses(rawPtr, size, result)
+    try {
+        runOnRawPtr(content.content) {
+            rawPtr: CPointer<Byte>, size: UIntNative => getX509IpAddresses(rawPtr, size, result)
+        }
+    } catch (e: Exception) {
+        freeX509Result(result)
+        throw e
     }
     cloneAndFreeX509Result(result)
 }
@@ -542,8 +592,13 @@ func getX509KeyUsage(content: DerBlob): KeyUsage {
  */
 func getX509ExtKeyUsage(content: DerBlob): ExtKeyUsage {
     let result = x509MallocOrThrow<UInt16Result>()
-    runOnRawPtr(content.content) {
-        rawPtr: CPointer<Byte>, size: UIntNative => getX509ExtKeyUsage(rawPtr, size, result)
+    try {
+        runOnRawPtr(content.content) {
+            rawPtr: CPointer<Byte>, size: UIntNative => getX509ExtKeyUsage(rawPtr, size, result)
+        }
+    } catch (e: Exception) {
+        freeX509Result(result)
+        throw e
     }
     ExtKeyUsage(cloneAndFreeX509Result(result))
 }

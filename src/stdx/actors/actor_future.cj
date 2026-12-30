@@ -16,7 +16,7 @@
 package stdx.actors
 
 import std.sync.{AtomicBool, Mutex, Condition}
-import std.time.DateTime
+import std.time.MonoTime
 
 /**
  * ActorFuture<T> class corresponds to the pending result of a closure.
@@ -52,13 +52,13 @@ public class ActorFuture<T> {
         if (isReady.load()) {
             return Some(result.getOrThrow())
         }
-        let start = DateTime.now()
+        let start = MonoTime.now()
         synchronized(mtx) {
             while (true) {
                 if (isReady.load()) {
                     break
                 }
-                let timeElapsed = DateTime.now() - start
+                let timeElapsed = MonoTime.now() - start
                 if (timeElapsed >= timeout) {
                     break;
                 }

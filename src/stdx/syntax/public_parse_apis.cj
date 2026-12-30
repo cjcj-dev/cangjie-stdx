@@ -67,10 +67,13 @@ func checkPos(tokens: Tokens): Bool {
         let pos = token.pos
         // For tokens from the same file, they must appear consecutively;
         // otherwise, their positions are considered invalid.
-        if (pos.fileID != curFileId && set.contains(pos.fileID)) {
-            return false
+        if (pos.fileID != curFileId) {
+            if (set.contains(pos.fileID)) {
+                return false
+            }
+            curFileId = pos.fileID
+            cur = Offset()
         }
-        curFileId = pos.fileID
         set.add(curFileId)
         // Under the premise of considering the value of each Token, the 
         // positions of Tokens must be incremental; that is, the start 

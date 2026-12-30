@@ -36,56 +36,69 @@ public class X509Certificate <: Certificate & Equatable<X509Certificate> & Hasha
     ) {
         unsafe {
             var cert = CPointer<Unit>()
-            let digestPtr = getDigest(signatureAlgorithm)
-            let rawPubKey = getRawPubKey(publicKey)
-            let rawPriKey = getRawPriKey(privateKey)
-            let rawIssuer = getRawName(parent.subject)
+            var rawPubKey = CPointer<Unit>()
+            var rawPriKey = CPointer<Unit>()
+            var rawIssuer = CPointer<Unit>()
             var rawSubject = CPointer<Unit>()
-            if (let Some(v) <- certificateInfo.subject) {
-                rawSubject = getRawName(v)
-            }
-            let serialNumberStr = certificateInfo.serialNumber.toString()
-            let notBeforeStr = getTimeString(certificateInfo.notBefore)
-            let notAfterStr = getTimeString(certificateInfo.notAfter)
-            let keyUsageStr = getKeyUsageString(certificateInfo.keyUsage)
-            let extKeyUsageStr = getExtKeyUsageString(certificateInfo.extKeyUsage)
-            let altNameStr = getAltNameString(
-                certificateInfo.dnsNames,
-                certificateInfo.emailAddresses,
-                certificateInfo.IPAddresses
-            )
-            try (serialNumberCStr = LibC.mallocCString(serialNumberStr).asResource(), notBeforeCStr = LibC.mallocCString(
-                notBeforeStr).asResource(), notAfterCStr = LibC.mallocCString(notAfterStr).asResource(), keyUsageCStr = LibC.
-                mallocCString(keyUsageStr).asResource(), extKeyUsageCStr = LibC.mallocCString(extKeyUsageStr).asResource(
-                ), altNameCStr = LibC.mallocCString(altNameStr).asResource(), certInfo = malloc<X509CertInfo>()) {
-                if (!checkKeyType(rawPriKey, getKeyType(signatureAlgorithm))) {
-                    throw X509Exception("X509Cert init failed: Private key type does not match signature algorithm.")
+            try {
+                let digestPtr = getDigest(signatureAlgorithm)
+                rawPubKey = getRawPubKey(publicKey)
+                rawPriKey = getRawPriKey(privateKey)
+                rawIssuer = getRawName(parent.subject)
+                if (let Some(v) <- certificateInfo.subject) {
+                    rawSubject = getRawName(v)
                 }
-                certInfo.pointer.write(
-                    X509CertInfo(
-                        serialNumberCStr.value,
-                        notBeforeCStr.value,
-                        notAfterCStr.value,
-                        altNameCStr.value,
-                        keyUsageCStr.value,
-                        extKeyUsageCStr.value
-                    )
+                let serialNumberStr = certificateInfo.serialNumber.toString()
+                let notBeforeStr = getTimeString(certificateInfo.notBefore)
+                let notAfterStr = getTimeString(certificateInfo.notAfter)
+                let keyUsageStr = getKeyUsageString(certificateInfo.keyUsage)
+                let extKeyUsageStr = getExtKeyUsageString(certificateInfo.extKeyUsage)
+                let altNameStr = getAltNameString(
+                    certificateInfo.dnsNames,
+                    certificateInfo.emailAddresses,
+                    certificateInfo.IPAddresses
                 )
-                cert = createCert(rawPubKey, rawPriKey, rawIssuer, rawSubject, digestPtr, certInfo.pointer)
+                try (serialNumberCStr = LibC.mallocCString(serialNumberStr).asResource(), notBeforeCStr = LibC.mallocCString(
+                    notBeforeStr).asResource(), notAfterCStr = LibC.mallocCString(notAfterStr).asResource(), keyUsageCStr = LibC.
+                    mallocCString(keyUsageStr).asResource(), extKeyUsageCStr = LibC.mallocCString(extKeyUsageStr).asResource(
+                    ), altNameCStr = LibC.mallocCString(altNameStr).asResource(), certInfo = malloc<X509CertInfo>()) {
+                    if (!checkKeyType(rawPriKey, getKeyType(signatureAlgorithm))) {
+                        throw X509Exception("X509Cert init failed: Private key type does not match signature algorithm.")
+                    }
+                    certInfo.pointer.write(
+                        X509CertInfo(
+                            serialNumberCStr.value,
+                            notBeforeCStr.value,
+                            notAfterCStr.value,
+                            altNameCStr.value,
+                            keyUsageCStr.value,
+                            extKeyUsageCStr.value
+                        )
+                    )
+                    cert = createCert(rawPubKey, rawPriKey, rawIssuer, rawSubject, digestPtr, certInfo.pointer)
+                }
+                if (cert.isNull()) {
+                    throw X509Exception("X509Cert init failed: Certificate info is null.")
+                }
+                let certBody = getCertBody(cert)
+                blob = X509Blob(certBody)
             } finally {
+                if (!cert.isNull()) {
+                    certFree(cert)
+                }
                 if (!rawSubject.isNull()) {
                     nameFree(rawSubject)
                 }
-                nameFree(rawIssuer)
-                keyFree(rawPriKey)
-                keyFree(rawPubKey)
+                if (!rawIssuer.isNull()) {
+                    nameFree(rawIssuer)
+                }
+                if (!rawPriKey.isNull()) {
+                    keyFree(rawPriKey)
+                }
+                if (!rawPubKey.isNull()) {
+                    keyFree(rawPubKey)
+                }
             }
-            if (cert.isNull()) {
-                throw X509Exception("X509Cert init failed: Certificate info is null.")
-            }
-            var certBody = getCertBody(cert)
-            blob = X509Blob(certBody)
-            certFree(cert)
         }
     }
 
@@ -232,7 +245,8 @@ public class X509Certificate <: Certificate & Equatable<X509Certificate> & Hasha
 
         let rootsBlobs = Array<DerBlob>(roots.size) {i => roots[i].blob.content}
         let itermediateBlobs = Array<DerBlob>(intermediates.size) {i => intermediates[i].blob.content}
-        let status = verifyCertChain(blob.content, rootsBlobs, itermediateBlobs)
+        let verifyTimeSec = verifyOption.time.toUnixTimeStamp().toSeconds()
+        let status = verifyCertChain(blob.content, rootsBlobs, itermediateBlobs, verifyTimeSec)
         match {
             case status == 0i32 => false
             case status > 0i32 => true
@@ -276,14 +290,19 @@ public class X509Certificate <: Certificate & Equatable<X509Certificate> & Hasha
         if (patternLabels.size != dnsLabels.size) {
             return false
         }
-        if (patternLabels.size < 2) {
+        if (patternLabels.size < 3) {
             return false
         }
         if (patternLabels[0] != "*") {
             return false
         }
+        for (label in dnsLabels) {
+            if (label.isEmpty()) {
+                return false
+            }
+        }
         for (i in 1..patternLabels.size) {
-            if (patternLabels[i] != dnsLabels[i]) {
+            if (patternLabels[i].isEmpty() || patternLabels[i] != dnsLabels[i]) {
                 return false
             }
         }
@@ -527,7 +546,7 @@ func writeChainAndCollectHandles(
     unsafe { chainPtr.write(RawX509CertArray(certPtr, UIntNative(dbs.size))) }
 }
 
-func verifyCertChain(cert: DerBlob, roots: Array<DerBlob>, intermediates: Array<DerBlob>): Int32 {
+func verifyCertChain(cert: DerBlob, roots: Array<DerBlob>, intermediates: Array<DerBlob>, verifyTimeSec: Int64): Int32 {
     var handles = ArrayList<CPointerHandle<Byte>>()
     // Malloc memory: 1 + roots.size + intermediate.size RawX509Certs.
     let size = 1 + roots.size + intermediates.size
@@ -542,25 +561,27 @@ func verifyCertChain(cert: DerBlob, roots: Array<DerBlob>, intermediates: Array<
         unsafe { LibC.free(certs) }
         throw X509Exception("X509Cert verify failed: Failed to allocate memory.")
     }
-    // Write raw data.
-    unsafe {
-        // Write cert.
-        certs.write(getRawX509CertAndCollectHandles(cert.content, handles))
-        writeChainAndCollectHandles(roots, chains, certs + 1, handles)
-        writeChainAndCollectHandles(intermediates, chains + 1, certs + 1 + roots.size, handles)
-    }
-    // Verify by calling C interface.
-    let status = unsafe { verifyX509Cert(certs, chains, chains + 1) }
-    unsafe {
-        // Release CPointer handlers.
-        for (handle in handles) {
-            releaseArrayRawData(handle)
+    try {
+        // Write raw data.
+        unsafe {
+            // Write cert.
+            certs.write(getRawX509CertAndCollectHandles(cert.content, handles))
+            writeChainAndCollectHandles(roots, chains, certs + 1, handles)
+            writeChainAndCollectHandles(intermediates, chains + 1, certs + 1 + roots.size, handles)
         }
-        // Free memeory.
-        LibC.free(certs)
-        LibC.free(chains)
+        // Verify by calling C interface.
+        return unsafe { verifyX509Cert(certs, chains, chains + 1, verifyTimeSec) }
+    } finally {
+        unsafe {
+            // Release CPointer handlers.
+            for (handle in handles) {
+                releaseArrayRawData(handle)
+            }
+            // Free memory.
+            LibC.free(certs)
+            LibC.free(chains)
+        }
     }
-    status
 }
 
 @When[os != "Windows"]

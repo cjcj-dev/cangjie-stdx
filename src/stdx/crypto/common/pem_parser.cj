@@ -135,7 +135,7 @@ func parseHeader(index: Int64, content: Array<Byte>, builder: ArrayBuilder<(Stri
 
     while (tempIndex < content.size) {
         match (content[tempIndex]) {
-            case ':' => delimiterIndex = tempIndex
+            case ':' where delimiterIndex == -1 => delimiterIndex = tempIndex
             case '\n' =>
                 lineEnd = if (tempIndex > start && content[tempIndex - 1] == b'\r') {
                     tempIndex - 1

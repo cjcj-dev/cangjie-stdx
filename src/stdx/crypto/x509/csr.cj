@@ -223,7 +223,7 @@ func setAttributes(req: CPointer<Unit>, dnsNames: Array<String>, emailAddresses:
             for (ipAddress in ipAddresses) {
                 addName(names, GEN_IPADD, ipAddressToString(ipAddress))
             }
-            if (stackNameNum(names) < 0) {
+            if (stackNameNum(names) <= 0) {
                 return
             }
             let ret = reqAddExtension(req, names)
@@ -240,7 +240,7 @@ func addName(nameStack: CPointer<Unit>, nid: Int32, str: String) {
     unsafe {
         try (strPtr = LibC.mallocCString(str).asResource()) {
             let ret = addName(nameStack, nid, strPtr.value)
-            if (ret < 0) {
+            if (ret <= 0) {
                 throw X509Exception("X509CSR init failed: Failed to set attribute '${str}'.")
             }
         }

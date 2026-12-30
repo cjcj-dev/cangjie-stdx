@@ -18,7 +18,7 @@ package stdx.actors
 import std.sync.AtomicUInt64
 import std.sync.Mutex
 import std.sync.Condition
-import std.time.DateTime
+import std.time.MonoTime
 
 class SingleConsumerSemaphore {
     private let cnt = AtomicUInt64(0)
@@ -63,10 +63,10 @@ class SingleConsumerSemaphore {
             return true
         }
 
-        let startTime = DateTime.now()
+        let startTime = MonoTime.now()
         synchronized(mtx) {
             while (cnt.load() == 0) {
-                let timeElapsed = DateTime.now() - startTime
+                let timeElapsed = MonoTime.now() - startTime
                 if (timeElapsed >= timeout) {
                     return false
                 }

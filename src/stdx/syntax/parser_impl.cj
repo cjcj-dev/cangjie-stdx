@@ -51,18 +51,18 @@ class ParserImpl {
         // normalize NewLine to eliminate platform differences
         let tmpText = text.replace("\r\n", "\n")
         for (i in 0..tmpText.size) {
-            let cur = tmpText[i..i + 1]
+            let cur = tmpText[i]
             // whitespace ended
-            if (cur != "\n" && cur != " ") {
+            if (cur != b'\n' && cur != b' ') {
                 break
             }
             // cnt increase
-            if (cnt == 0 || tmpText[i - 1..i] == cur) {
+            if (cnt == 0 || tmpText[i - 1] == cur) {
                 cnt += 1
             }
             // cnt downto 0, add current whitespace to array
-            if (i < tmpText.size - 1 && tmpText[i + 1..i + 2] != cur) {
-                if (cur == "\n") {
+            if (i < tmpText.size - 1 && tmpText[i + 1] != cur) {
+                if (cur == b'\n') {
                     preChildren.add(builder.buildNewline(cnt))
                 } else {
                     preChildren.add(builder.buildSpace(cnt))
@@ -273,8 +273,11 @@ private class NodeLoader {
         var nodePtr = CPointer<UInt8>()
         var resPtr = CPointer<ParseRes>()
         var diagPtr = CPointer<UInt8>()
-        let sizeOfInt64 = 8
-        var tokensCounterPtr: CPointer<Int64> = LibC.malloc<Int64>(count: sizeOfInt64)
+        var tokensCounterPtr: CPointer<Int64> = LibC.malloc<Int64>(count: 1)
+        if (tokensCounterPtr.isNull()) {
+            throw IllegalMemoryException("Failed to allocate memory in 'loadNodeFromTokens'.")
+        }
+        tokensCounterPtr.write(0)
         try {
             tokensPtr = unsafePointerCastFromUint8Array(tokens.toBytes())
             if (tokensPtr.isNull()) {
@@ -286,30 +289,26 @@ private class NodeLoader {
                 return None
             }
             let res = resPtr.read()
-            if (!res.errMsg.isNull()) {
-                let diagNode = res.errMsg
-                diagPtr = diagNode // backup for free
-                getDiags(diagNode)
+            nodePtr = res.node
+            diagPtr = res.errMsg
+            if (!diagPtr.isNull()) {
+                getDiags(diagPtr)
             }
-            if (res.node.isNull()) {
-                if (res.errMsg.isNull()) {
+            if (nodePtr.isNull()) {
+                if (diagPtr.isNull()) {
                     throw UnsupportedException("Unsupported node type.")
                 }
                 return None
             }
             let errMsg = findError(diagInfo)
             if (errMsg != "") {
-                nodePtr = res.node
                 throw IllegalArgumentException("Failed to parse tokens.")
             }
             let tokenCnt: Int64 = tokensCounterPtr.read()
             if (tokenCnt == 1) {
-                nodePtr = res.node
                 throw UnsupportedException("The current version does not support parsing more than one node.")
             }
-            let pnode = res.node
-            nodePtr = pnode // backup for free
-            return getNode(pnode)
+            return getNode(nodePtr)
         } finally {
             // free memory allocated in C.
             LibC.free(tokensPtr)

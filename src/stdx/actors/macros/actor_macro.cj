@@ -164,8 +164,8 @@ private class ReceiverModification {
         let fd = fdOpt.getOrThrow()
         if (actorOpts.hasEnabledReceiverPriority()) {
             for (param in fd.funcParams) {
-                // a named parameter named "priority"
-                if (param.not.kind == TokenKind.NOT && param.identifier.value == Priority.toString()) {
+                // Any parameter named "priority" (positional or named) collides with generated priority!: Int64
+                if (param.identifier.value == Priority.toString()) {
                     errors.add(MacroError.ReceiverMacroPriorityNameParameter)
                 }
             }

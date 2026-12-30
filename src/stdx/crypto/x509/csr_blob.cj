@@ -38,7 +38,11 @@ class X509CsrBlob <: Equatable<X509CsrBlob> & Hashable {
         if (content.content.size == 0) {
             throw X509Exception("X509CSR init failed: content is empty.")
         }
-        let wholeCsr = DerSequence(content.content)[0].asSequence()
+        let outerSeq = DerSequence(content.content)
+        if (outerSeq.size != 1) {
+            throw X509Exception("X509CSR init failed: unexpected trailing data.")
+        }
+        let wholeCsr = outerSeq[0].asSequence()
         csrInfo = wholeCsr[CSR_INFO_OFFSET].asSequence()
         checkCsrDerType(csrInfo[0].fieldType, DerType.ASN_INT)
         if (csrInfo.size != 4 || wholeCsr.size != 3) {
@@ -108,8 +112,13 @@ func checkCsrDerType(inDerType: DerType, defaultDerType: DerType) {
  */
 func getX509CsrDnsNames(content: DerBlob): Array<String> {
     let result = x509MallocOrThrow<ByteArrayResult>()
-    runOnRawPtr(content.content) {
-        rawPtr: CPointer<Byte>, size: UIntNative => getX509CsrDnsNames(rawPtr, size, result)
+    try {
+        runOnRawPtr(content.content) {
+            rawPtr: CPointer<Byte>, size: UIntNative => getX509CsrDnsNames(rawPtr, size, result)
+        }
+    } catch (e: Exception) {
+        freeX509Result(result)
+        throw e
     }
     cloneStrAndFreeX509Result(result)
 }
@@ -119,8 +128,13 @@ func getX509CsrDnsNames(content: DerBlob): Array<String> {
  */
 func getX509CsrEmailAddresses(content: DerBlob): Array<String> {
     let result = x509MallocOrThrow<ByteArrayResult>()
-    runOnRawPtr(content.content) {
-        rawPtr: CPointer<Byte>, size: UIntNative => getX509CsrEmailAddresses(rawPtr, size, result)
+    try {
+        runOnRawPtr(content.content) {
+            rawPtr: CPointer<Byte>, size: UIntNative => getX509CsrEmailAddresses(rawPtr, size, result)
+        }
+    } catch (e: Exception) {
+        freeX509Result(result)
+        throw e
     }
     cloneStrAndFreeX509Result(result)
 }
@@ -130,8 +144,13 @@ func getX509CsrEmailAddresses(content: DerBlob): Array<String> {
  */
 func getX509CsrIpAddresses(content: DerBlob): Array<IP> {
     let result = x509MallocOrThrow<ByteArrayResult>()
-    runOnRawPtr(content.content) {
-        rawPtr: CPointer<Byte>, size: UIntNative => getX509CsrIpAddresses(rawPtr, size, result)
+    try {
+        runOnRawPtr(content.content) {
+            rawPtr: CPointer<Byte>, size: UIntNative => getX509CsrIpAddresses(rawPtr, size, result)
+        }
+    } catch (e: Exception) {
+        freeX509Result(result)
+        throw e
     }
     cloneAndFreeX509Result(result)
 }
