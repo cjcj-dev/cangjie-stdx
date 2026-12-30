@@ -109,30 +109,77 @@ class Worker {
             pool.actives.fetchAdd(1)
             spawn {
                 try {
-                    task.run()
-                } finally {
-                    pool.actives.fetchSub(1)
-                    synchronized(taskMutex) {
-                        runningTask = None
+                    try {
+                        task.run()
+                    } catch (e: Exception) {
+                        if (pool.logger.enabled(LogLevel.WARN)) {
+                            httpLogWarn(pool.logger, "[CoroutinePool#Worker] task threw exception: ${e}")
+                        }
+                    } catch (e: Error) {
+                        if (pool.logger.enabled(LogLevel.WARN)) {
+                            httpLogWarn(pool.logger, "[CoroutinePool#Worker] task threw error: ${e}")
+                        }
+                    } finally {
+                        pool.actives.fetchSub(1)
+                        synchronized(taskMutex) {
+                            runningTask = None
+                        }
                     }
+                    run()
+                } finally {
+                    unlinkSelf()
                 }
-                run()
             }
         } else {
             spawn {
-                run()
+                try {
+                    run()
+                } finally {
+                    unlinkSelf()
+                }
+            }
+        }
+    }
+
+    private func unlinkSelf(): Unit {
+        synchronized(pool.workersMutex) {
+            if (let Some(v) <- selfNode) {
+                pool.workers.remove(v)
+                selfNode = None
+                pool.workerCount.fetchSub(1)
             }
         }
     }
 
     // run until TaskQueue closed - receive None from TaskQueue
     private func runTask(task: Task): Unit {
-        synchronized(taskMutex) {
-            runningTask = task
+        let cancelledWhileClaiming = synchronized(taskMutex) {
+            if (pool.isClosed()) {
+                true
+            } else {
+                runningTask = task
+                false
+            }
+        }
+        if (cancelledWhileClaiming) {
+            if (pool.closingGracefully.load()) {
+                task.closeGracefully()
+            } else {
+                task.close()
+            }
+            return
         }
         pool.actives.fetchAdd(1)
         try {
             task.run()
+        } catch (e: Exception) {
+            if (pool.logger.enabled(LogLevel.WARN)) {
+                httpLogWarn(pool.logger, "[CoroutinePool#Worker] task threw exception: ${e}")
+            }
+        } catch (e: Error) {
+            if (pool.logger.enabled(LogLevel.WARN)) {
+                httpLogWarn(pool.logger, "[CoroutinePool#Worker] task threw error: ${e}")
+            }
         } finally {
             pool.actives.fetchSub(1)
             synchronized(taskMutex) {
@@ -206,6 +253,7 @@ class CoroutinePool {
     let workersMutex = Mutex()
     let workerCount = AtomicInt64(0)
     var closed: AtomicBool = AtomicBool(false)
+    let closingGracefully: AtomicBool = AtomicBool(false)
 
     let actives = AtomicInt64(0)
 
@@ -355,6 +403,7 @@ class CoroutinePool {
         let queuedTasks = ArrayList<Task>()
         let activeWorkers = ArrayList<Worker>()
         synchronized(workersMutex) {
+            closingGracefully.store(true)
             closed.store(true) // mark first
             taskQueue.close() // workers will close after queue closed and emptied
             while (let Some(task) <- taskQueue.tryDequeue()) {

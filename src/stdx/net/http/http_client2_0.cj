@@ -352,7 +352,6 @@ class HttpClientEngine2 {
 
     var localWindow: AtomicUInt32 = AtomicUInt32(DEFAULT_WINDOW_SIZE)
     var remoteWindow: AtomicUInt32 = AtomicUInt32(DEFAULT_WINDOW_SIZE)
-    let remoteWindowMonitor: Monitor = Monitor()
 
     // streams.size is num of normal stream + push stream
     let streams: Map<UInt32, ClientStream> = HashMap<UInt32, ClientStream>()
@@ -469,45 +468,66 @@ class HttpClientEngine2 {
     private func sendRequestFrames() {
         // record last sent max streamid
         var lastSendId: UInt32 = 0
-        // cache frames which should not send
+        // cache frames which should not send yet due to stream ID ordering
         let cacheMap = HashMap<UInt32, ArrayList<Frame>>()
+        // queue of DATA / trailing HEADERS frames deferred by connection-level flow control;
+        // skipping blocked DATA frames here instead of blocking the single writer coroutine in
+        // waitWindow on remoteWindowMonitor prevents circular wait with outbound WINDOW_UPDATE,
+        // PING/SETTINGS ACK, and other streams' frames (matching HttpServer2.writeQueuedFrames).
+        let toWriteFrames = ArrayList<Frame>()
         httpLogDebug(logger, "[HttpClientEngine2#sendRequestFrames] write thread start")
         var stream: ?ClientStream = None
         while (!quit.load()) {
             let frame = takeFrame(cacheMap, lastSendId + 2) ?? continue
             httpLogTrace(logger, "[HttpClientEngine2#sendRequestFrames] send frame ${frame}")
             try {
-                if (frame is UnblockFrame && receivedGoaway.load()) {
-                    if (hasNoStreams()) {
+                if (frame is UnblockFrame) {
+                    if (!toWriteFrames.isEmpty()) {
+                        lastSendId = writeQueuedFrames(toWriteFrames, cacheMap, lastSendId)
+                    }
+                    if (receivedGoaway.load() && hasNoStreams()) {
                         shutdown()
                     }
                     continue
                 }
-                // global frames
+                // global frames (never blocked by connection flow control)
                 if (frame.streamId == 0) {
                     preProcessGlobalFrame(frame)
                     frame.writeTo(conn.bufferedWriter)
                     continue
                 }
-                // if stream is None, then it's already purged (or a refused push stream);
-                // still transmit RST_STREAM so the peer receives REFUSED_STREAM/CANCEL.
-                try {
-                    stream = match (getStream(frame)) {
-                        case Some(v) => Some(v)
-                        case None =>
-                            if (frame is RstStreamFrame && isPushStream(frame.streamId)) {
-                                frame.writeTo(conn.bufferedWriter)
-                            }
-                            continue
+                // stream control frames (WINDOW_UPDATE / RST_STREAM) must bypass
+                // flow-control-blocked DATA frames to avoid circular wait
+                if (frame is WindowUpdateFrame || frame is RstStreamFrame) {
+                    try {
+                        stream = match (getStream(frame)) {
+                            case Some(v) => Some(v)
+                            case None =>
+                                if (frame is RstStreamFrame && isPushStream(frame.streamId)) {
+                                    frame.writeTo(conn.bufferedWriter)
+                                }
+                                continue
+                        }
+                    } catch (e: HttpConnectionException) {
+                        continue
                     }
-                } catch (e: HttpConnectionException) {
+                    let parseResult = parseFrame(stream.getOrThrow(), frame, cacheMap, lastSendId)
+                    if (parseResult == 1 && !cacheMap.contains(lastSendId + 2)) {
+                        lastSendId = max(lastSendId, frame.streamId)
+                    }
+                    if (frame is RstStreamFrame && !toWriteFrames.isEmpty()) {
+                        lastSendId = writeQueuedFrames(toWriteFrames, cacheMap, lastSendId)
+                    }
                     continue
                 }
-                let parseResult = parseFrame(stream.getOrThrow(), frame, cacheMap, lastSendId)
-                // update value of lastSendId, if has remaining cached frame, no update
-                if (parseResult && !cacheMap.contains(lastSendId + 2)) {
-                    lastSendId = max(lastSendId, frame.streamId)
+                // FieldsFrame / DataFrame: preserve stream-ID ordering for streams not yet opened
+                if ((frame is FieldsFrame || frame is DataFrame) && frame.streamId > lastSendId + 2) {
+                    let list = cacheMap.getIfAbsent(frame.streamId, ArrayList<Frame>())
+                    list.add(frame)
+                    continue
                 }
+                toWriteFrames.add(frame)
+                lastSendId = writeQueuedFrames(toWriteFrames, cacheMap, lastSendId)
             } catch (e: HttpStreamException) {
                 httpLogWarn(logger, "[HttpClientEngine2#sendRequestFrames] stream exception occurred: ${e.message}")
                 stream?.close(e.h2Error)
@@ -532,6 +552,55 @@ class HttpClientEngine2 {
         }
     }
 
+    private func writeQueuedFrames(toWriteFrames: ArrayList<Frame>, cacheMap: HashMap<UInt32, ArrayList<Frame>>,
+        initialLastSendId: UInt32): UInt32 {
+        var lastSendId = initialLastSendId
+        var blockedStreams = ArrayList<UInt32>(0)
+        var index = 0
+        while (index < toWriteFrames.size && !quit.load()) {
+            let waitingFrame = toWriteFrames[index]
+            let waitingStream: ClientStream = try {
+                match (getStream(waitingFrame)) {
+                    case Some(v) => v
+                    case None =>
+                        toWriteFrames.remove(at: index)
+                        continue
+                }
+            } catch (e: HttpConnectionException) {
+                toWriteFrames.remove(at: index)
+                continue
+            }
+            if (blockedStreams.contains(waitingFrame.streamId)) {
+                if (waitingStream.shouldStopRequestBody() || waitingStream.status == Closed) {
+                    toWriteFrames.remove(at: index)
+                    continue
+                }
+                // keep frames of a flow-control-blocked stream queued behind its blocked
+                // DATA frame to preserve per-stream frame ordering
+                index++
+                continue
+            }
+            try {
+                let result = parseFrame(waitingStream, waitingFrame, cacheMap, lastSendId)
+                if (result == 0) {
+                    // blocked by connection-level flow control: keep queued and skip to other streams
+                    blockedStreams.add(waitingFrame.streamId)
+                    index++
+                    continue
+                }
+                toWriteFrames.remove(at: index)
+                if (result == 1 && !cacheMap.contains(lastSendId + 2)) {
+                    lastSendId = max(lastSendId, waitingFrame.streamId)
+                }
+            } catch (e: HttpStreamException) {
+                httpLogWarn(logger, "[HttpClientEngine2#sendRequestFrames] stream exception occurred: ${e.message}")
+                waitingStream.close(e.h2Error)
+                toWriteFrames.remove(at: index)
+            }
+        }
+        return lastSendId
+    }
+
     private func takeFrame(cacheMap: HashMap<UInt32, ArrayList<Frame>>, lastSendId: UInt32): ?Frame {
         // find frame from cacheMap first, if None receive from queue
         if (let Some(list) <- cacheMap.get(lastSendId)) {
@@ -547,8 +616,9 @@ class HttpClientEngine2 {
         }
     }
 
+    // Returns: 1 = written/handled (advance lastSendId), 0 = blocked by connection window (keep queued), -1 = dropped/cached (do not advance lastSendId)
     private func parseFrame(stream: ClientStream, frame: Frame, cacheMap: HashMap<UInt32, ArrayList<Frame>>,
-        lastSendId: UInt32): Bool {
+        lastSendId: UInt32): Int64 {
         match (frame) {
             case frame: FieldsFrame =>
                 // only headers can hit this if , mustn`t happen in trailers
@@ -556,7 +626,7 @@ class HttpClientEngine2 {
                 if (frame.streamId > lastSendId + 2) {
                     let list = cacheMap.getIfAbsent(frame.streamId, ArrayList<Frame>())
                     list.add(frame)
-                    return false
+                    return -1
                 }
                 if (stream.status == Idle) {
                     let (initialHeadersState, discardStream) = synchronized(streamsLock) {
@@ -572,19 +642,19 @@ class HttpClientEngine2 {
                     }
                     if (discardStream) {
                         stream.discardRequestStream()
-                        return true
+                        return 1
                     }
                     match (initialHeadersState) {
                         case InitialHeadersRejected | InitialHeadersFailed |
                             InitialHeadersLocallyAborted | InitialHeadersRejectedAfterClaim =>
                             stream.discardRequestStream()
-                            return true
+                            return 1
                         case InitialHeadersWriting => ()
                         case _ =>
                             throw HttpConnectionException(ProtocolError, "Unexpected initial HEADERS state.")
                     }
                     if (!stream.preProcess(frame)) {
-                        return true
+                        return 1
                     }
                     fieldsWriter.ensureBlockSize(pendingFieldsBlockSize.load())
                     fieldsWriter.streamId = frame.streamId
@@ -599,7 +669,7 @@ class HttpClientEngine2 {
                     }
                 } else {
                     if (!stream.preProcess(frame)) {
-                        return true
+                        return 1
                     }
                     fieldsWriter.ensureBlockSize(pendingFieldsBlockSize.load())
                     fieldsWriter.streamId = frame.streamId
@@ -610,7 +680,7 @@ class HttpClientEngine2 {
             case frame: RstStreamFrame =>
                 let isIdle = stream.status == Idle
                 if (!stream.preProcess(frame)) {
-                    return true
+                    return 1
                 }
                 if (!isIdle) {
                     frame.writeTo(conn.bufferedWriter)
@@ -618,46 +688,40 @@ class HttpClientEngine2 {
             case frame: DataFrame =>
                 // cache data frame, if id bigger than last sent,put it in cache map
                 if (frame.streamId > lastSendId + 2) {
-                    let list = cacheMap[frame.streamId]
+                    let list = cacheMap.getIfAbsent(frame.streamId, ArrayList<Frame>())
                     list.add(frame)
-                    return false
+                    return -1
                 }
-                // flow control
-                waitWindow(stream, frame.payloadLen)
                 if (quit.load() || stream.shouldStopRequestBody()) {
-                    return true
+                    return 1
+                }
+                // non-blocking connection-level flow control: defer if window is insufficient
+                if (frame.payloadLen > remoteWindow.load()) {
+                    if (logger.enabled(LogLevel.DEBUG)) {
+                        httpLogDebug(logger,
+                            "[HttpClientEngine2#parseFrame] connection window insufficient, defer DATA frame: current window:${remoteWindow.load()}, toWrite payloadLen:${frame.payloadLen}"
+                        )
+                    }
+                    return 0
                 }
                 try {
                     if (!stream.preProcess(frame)) {
-                        return true
+                        return 1
                     }
                 } catch (e: HttpConnectionException) {
-                    return false
+                    return -1
                 }
-                frame.writeTo(conn.bufferedWriter)
+                // Debit connection remoteWindow BEFORE writing on the wire so a fast peer
+                // WINDOW_UPDATE cannot be checked against a stale undebited window.
                 remoteWindow.fetchSub(frame.payloadLen)
+                frame.writeTo(conn.bufferedWriter)
             case _ => throw HttpException("Frame '${frame}' should not appear in this context.")
         }
-        return true
-    }
-
-    private func waitWindow(stream: ClientStream, size: UInt32): Unit {
-        while (size > remoteWindow.load() && !quit.load() && !stream.shouldStopRequestBody()) {
-            remoteWindowMonitor.lock()
-            if (size > remoteWindow.load() && !quit.load() && !stream.shouldStopRequestBody()) {
-                httpLogDebug(logger,
-                    "[HttpClientEngine2#waitWindow] connection wait for window update, current window:${remoteWindow.load()}, toWrite payloadLen:${size}"
-                )
-                remoteWindowMonitor.wait(timeout: Duration.millisecond * 10)
-            }
-            remoteWindowMonitor.unlock()
-        }
+        return 1
     }
 
     func wakeWindowWaiters(): Unit {
-        remoteWindowMonitor.lock()
-        remoteWindowMonitor.notifyAll()
-        remoteWindowMonitor.unlock()
+        outputQueue.send(UnblockFrame(), CONTROL_PRIORITY)
     }
 
     private func receiveResponse(): Unit {
@@ -834,9 +898,10 @@ class HttpClientEngine2 {
             return
         }
         activePPStreamNum.fetchAdd(1)
-        let pushStream = ClientStream(pushId, this)
-        synchronized(streamsLock) {
-            streams.add(pushId, pushStream)
+        let pushStream = synchronized(streamsLock) {
+            let s = ClientStream(pushId, this)
+            streams.add(pushId, s)
+            s
         }
         stream.pushStreams.add(pushStream)
         httpLogDebug(logger,
@@ -1057,9 +1122,6 @@ class HttpClientEngine2 {
                 stream.readTimer.cancel()
             }
         }
-        remoteWindowMonitor.lock()
-        remoteWindowMonitor.notifyAll()
-        remoteWindowMonitor.unlock()
         // close connection
         conn.close()
     }
@@ -1226,9 +1288,7 @@ class HttpClientEngine2 {
             throw HttpConnectionException(FlowControlError, "Window overflow.")
         }
         remoteWindow.fetchAdd(frame.increment)
-        remoteWindowMonitor.lock()
-        remoteWindowMonitor.notifyAll()
-        remoteWindowMonitor.unlock()
+        outputQueue.send(UnblockFrame(), CONTROL_PRIORITY)
     }
 
     /*
@@ -1282,17 +1342,22 @@ class HttpClientEngine2 {
             if (k == SettingsMaxHeaderListSize.code) {
                 encoder.maxHeaderListSize = Int64(v)
             }
-            if (k == SettingsInitialWindowSize.code) {
-                setActiveStreamWindow(v)
-            }
             if (k == SettingsMaxConcurrentStreams.code) {
                 seenServerMaxStreamsSetting = true
             }
-            remoteSettings.add(k, v)
+            if (k == SettingsInitialWindowSize.code) {
+                setActiveStreamWindow(v)
+            } else {
+                synchronized(streamsLock) {
+                    remoteSettings[k] = v
+                }
+            }
         }
 
         if (!seenServerMaxStreamsSetting) {
-            remoteSettings.add(SettingsMaxConcurrentStreams.code, DEFAULT_MAX_CONCURRENT_STREAMS)
+            synchronized(streamsLock) {
+                remoteSettings[SettingsMaxConcurrentStreams.code] = DEFAULT_MAX_CONCURRENT_STREAMS
+            }
         }
 
         // update fieldsWriter block size safely on the writer thread
@@ -1314,17 +1379,22 @@ class HttpClientEngine2 {
     }
 
     private func setActiveStreamWindow(initialWindow: UInt32): Unit {
-        let increment = Int64(initialWindow) - Int64(this.remoteSettings[SettingsInitialWindowSize.code])
-
         synchronized(streamsLock) {
+            let increment = Int64(initialWindow) - Int64(this.remoteSettings[SettingsInitialWindowSize.code])
             for (stream in streams.values()) {
                 if (stream.remoteWindow.load() + increment > Int64(MAX_WINDOW)) {
                     throw HttpConnectionException(FlowControlError,
                         "SettingsInitialWindowSize causes remote window of stream '${stream.streamId}' to exceed maximum value.")
                 } else {
                     stream.remoteWindow.fetchAdd(increment)
+                    if (increment > 0) {
+                        stream.remoteWindowMonitor.lock()
+                        stream.remoteWindowMonitor.notifyAll()
+                        stream.remoteWindowMonitor.unlock()
+                    }
                 }
             }
+            remoteSettings[SettingsInitialWindowSize.code] = initialWindow
         }
     }
 }
