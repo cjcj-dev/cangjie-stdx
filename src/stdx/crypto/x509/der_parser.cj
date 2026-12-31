@@ -77,6 +77,10 @@ struct DerParser {
         } else {
             UInt64(typeIdentifierBits)
         }
+        // X.690 8.1.2.2: tag numbers 0 to 30 use the single-octet form.
+        if (typeIdentifierBits == 0x1f && typeIdentifier < 0x1f) {
+            throw X509Exception("Failed to parse DER type: tag number '${typeIdentifier}' should use short form encoding.")
+        }
 
         let derClass = match (derClassNum) {
             case 0 => Universal
@@ -100,6 +104,10 @@ struct DerParser {
             checkOutOfIndex()
             let next = body[offset]
             offset++
+            // X.690 8.1.2.4.2 and 8.19.2: the first octet must not be 0x80.
+            if (iterations == 0 && next == 0x80u8) {
+                throw X509Exception("Failed to parse DER: Base-128 integer is not in shortest form.")
+            }
             if (result > (UInt64.Max >> 7)) {
                 throw X509Exception("Failed to parse DER: Base-128 integer overflow.")
             }

@@ -204,31 +204,26 @@ func min(a: Int64, b: Int64): Int64 {
     return b
 }
 
-private func hasNoLeadingZeros(s: String): Bool {
-    if (s.isEmpty()) {
-        return false
+// RFC 9110 8.6: Content-Length = 1*DIGIT. Int64.tryParse also accepts a sign and '_' separators.
+private func isDecimalDigits(s: String): Bool {
+    for (b in s) {
+        if (b < b'0' || b > b'9') {
+            return false
+        }
     }
-
-    if (s == "0" || s[0] == b'-') {
-        return true
-    }
-
-    if (s[0] < b'1') {
-        return false
-    }
-    return true
+    return !s.isEmpty()
 }
 
 func checkCl(hv: HeaderValue, headers: HttpHeaders): Int64 {
     let clStr = checkFirstClStr(hv.single) ?? throw HttpException("Invalid content-length value.")
     let text = if (clStr.size == hv.single.size) { hv.single } else { clStr.toString() }
-    if (!hasNoLeadingZeros(text)) {
+    if (!isDecimalDigits(text)) {
+        throw HttpException("Invalid content-length value.")
+    }
+    if (text.size > 1 && text[0] == b'0') {
         throw HttpException("Invalid content-length: contains leading zeros.")
     }
     let cl = Int64.tryParse(text) ?? throw HttpException("Invalid content-length value.")
-    if (cl < 0) {
-        throw HttpException("Invalid content-length: value is negative.")
-    }
     for (i in 0..hv.extra.size) {
         checkOtherClStr(hv.extra[i], clStr)
     }

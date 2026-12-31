@@ -444,14 +444,12 @@ static int MapExtKeyUsageNid(int nid, uint16_t* out)
     }
 }
 
-static void StoreExtKeyUsageResult(EXTENDED_KEY_USAGE* extusage, struct UInt16Result* result, DynMsg* dynMsg)
+static int StoreExtKeyUsageResult(EXTENDED_KEY_USAGE* extusage, struct UInt16Result* result, DynMsg* dynMsg)
 {
-    if (extusage == NULL) {
-        return;
-    }
     int cnt = DYN_OPENSSL_sk_num((void*)extusage, dynMsg);
     if (cnt <= 0) {
-        return;
+        // RFC 5280 4.2.1.12: a present EKU extension lists at least one purpose.
+        return 0;
     }
     size_t validCnt = 0;
     for (int i = 0; i < cnt; i++) {
@@ -465,15 +463,15 @@ static void StoreExtKeyUsageResult(EXTENDED_KEY_USAGE* extusage, struct UInt16Re
         // Emit a dedicated unknown sentinel rather than an empty list (which denotes unrestricted).
         result->buffer = (uint16_t*)malloc(sizeof(uint16_t));
         if (result->buffer == NULL) {
-            return;
+            return 0;
         }
         result->buffer[0] = CJ_UNKNOWN_EXT_KEY_USAGE;
         result->size = 1;
-        return;
+        return 1;
     }
     result->buffer = (uint16_t*)malloc(sizeof(uint16_t) * validCnt);
     if (result->buffer == NULL) {
-        return;
+        return 0;
     }
     result->size = validCnt;
     size_t outIdx = 0;
@@ -483,32 +481,41 @@ static void StoreExtKeyUsageResult(EXTENDED_KEY_USAGE* extusage, struct UInt16Re
             result->buffer[outIdx++] = mapped;
         }
     }
+    return 1;
 }
 
 // Get ext key usage in X509 extension.
-extern void DYN_CJGetX509ExtKeyUsage(
+// Returns 1 with an empty result if the extension is absent, and 0 if the usages cannot be determined.
+extern int DYN_CJGetX509ExtKeyUsage(
     const unsigned char* derBlob, size_t length, struct UInt16Result* result, DynMsg* dynMsg)
 {
     if (result == NULL) {
-        return;
+        return 0;
     }
     result->size = 0;
     result->buffer = NULL;
     X509* cert = DYN_d2i_X509(NULL, &derBlob, (long)length, dynMsg);
     if (cert == NULL) {
-        return;
+        return 0;
     }
-    EXTENDED_KEY_USAGE* extusage = NULL;
-    extusage = DYN_X509_get_ext_d2i(cert, NID_ext_key_usage, NULL, NULL, dynMsg);
+    int crit = -1;
+    EXTENDED_KEY_USAGE* extusage = DYN_X509_get_ext_d2i(cert, NID_ext_key_usage, &crit, NULL, dynMsg);
     if (dynMsg && dynMsg->found == false) {
         DYN_X509_free(cert, dynMsg);
-        return;
+        return 0;
     }
-    StoreExtKeyUsageResult(extusage, result, dynMsg);
+    int ret = 0;
     if (extusage != NULL) {
+        ret = StoreExtKeyUsageResult(extusage, result, dynMsg);
         DynPopFree(extusage, "ASN1_OBJECT_free", dynMsg);
+    } else if (crit == -1) {
+        ret = 1;
+    } else {
+        // The extension is repeated or malformed.
+        (void)DYN_ERR_clear_error(dynMsg);
     }
     DYN_X509_free(cert, dynMsg);
+    return ret;
 }
 
 static int X509StoreRawCert(X509_STORE* chains, const unsigned char** raw, size_t size, DynMsg* dynMsg)

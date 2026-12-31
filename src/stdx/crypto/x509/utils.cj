@@ -366,7 +366,7 @@ foreign {
         length: UIntNative,
         result: CPointer<UInt16Result>,
         msg: CPointer<DynMsg>
-    ): Unit
+    ): Int32
 
     func DYN_CJX509ReqNew(msg: CPointer<DynMsg>): CPointer<Unit>
 
@@ -622,8 +622,11 @@ func verifyX509Cert(
 
 func getX509ExtKeyUsage(derBlob: CPointer<Byte>, length: UIntNative, result: CPointer<UInt16Result>): Unit {
     var dynMsg = DynMsg()
-    unsafe { DYN_CJGetX509ExtKeyUsage(derBlob, length, result, inout dynMsg) }
+    let ret = unsafe { DYN_CJGetX509ExtKeyUsage(derBlob, length, result, inout dynMsg) }
     checkDynMsg(dynMsg)
+    if (ret != 1) {
+        throw X509Exception("Failed to get the extended key usage of the X509 certificate.")
+    }
 }
 
 func stackNameNum(nameStack: CPointer<Unit>): Int32 {
