@@ -259,18 +259,15 @@ class CHIRSerializerImpl {
                     annoTypes.add(EnumCHIRFormat_AnnotationValues(CHIRFormat_Annotation.Annotation_VIRMETHODOFFSET))
                     annos.add(CHIRFormat_VirMethodOffset.createVirMethodOffset(fbBuilder, offset))
                 case a: WrappedRawMethod =>
-                    let funcOpt = a.get()
-                    let skipWrapped = if (let Some(f) <- funcOpt) { f.body.isNone() } else { false }
-                    if (!skipWrapped) {
-                        let funcId = if (let Some(f) <- funcOpt) { getId(f) } else { UInt32(0) }
+                    if (let Some(f) <- a.get() && f.body.isSome()) {
                         annoTypes.add(EnumCHIRFormat_AnnotationValues(CHIRFormat_Annotation.Annotation_WRAPPEDRAWMETHOD))
-                        annos.add(CHIRFormat_WrappedRawMethod.createWrappedRawMethod(fbBuilder, funcId))
+                        annos.add(CHIRFormat_WrappedRawMethod.createWrappedRawMethod(fbBuilder, getId(f)))
                     }
                 case a: OverrideSrcFuncType =>
-                    let funcTypeOpt = a.get()
-                    let typeId = if (let Some(ft) <- funcTypeOpt) { getId(ft) } else { UInt32(0) }
-                    annoTypes.add(EnumCHIRFormat_AnnotationValues(CHIRFormat_Annotation.Annotation_OVERRIDESRCFUNCTYPE))
-                    annos.add(CHIRFormat_OverrideSrcFuncType.createOverrideSrcFuncType(fbBuilder, typeId))
+                    if (let Some(ft) <- a.get()) {
+                        annoTypes.add(EnumCHIRFormat_AnnotationValues(CHIRFormat_Annotation.Annotation_OVERRIDESRCFUNCTYPE))
+                        annos.add(CHIRFormat_OverrideSrcFuncType.createOverrideSrcFuncType(fbBuilder, getId(ft)))
+                    }
                 case a: MatchCaseId =>
                     if (let Some(id) <- a.get()) {
                         annoTypes.add(EnumCHIRFormat_AnnotationValues(CHIRFormat_Annotation.Annotation_MATCHCASEID))

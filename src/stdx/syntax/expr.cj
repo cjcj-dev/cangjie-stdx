@@ -2023,7 +2023,7 @@ public class LitConstStrExpr <: LitConstExpr {
         strKind: LitConstStrKind, strPartExprs: Array<StrLiteralPart>, comments!: Array<Comment> = []) {
         super(
             SyntaxNodeImplCreator.createLitConstStrExprImpl(kind, rawValue, delimiterNum, isSingleQuote, strKind,
-                strPartExprs, comments: comments), kind, rawValue)
+                strPartExprs, comments: comments), kind, rawValue, hasComment: !comments.isEmpty())
         let startPos = DEFAULT_START_POS
         let curNode = (this.nodeImpl as NonTerminal).getOrThrow()
         let redNode = cast<LitConstStrExpr>(SyntaxNodeImplTranslator.translate(curNode, startPos, None)).getOrThrow()

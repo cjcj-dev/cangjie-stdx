@@ -437,7 +437,8 @@ public class ImportMulti <: ImportContent {
      * @brief Initialize node with prefixes, package name and sub package import contents.
      */
     public init(prefixes: Array<String>, contents: Array<ImportContent>, comments!: Array<Comment> = []) {
-        super(SyntaxNodeImplCreator.createImportMultiImpl(prefixes, contents, comments: comments), prefixes)
+        super(SyntaxNodeImplCreator.createImportMultiImpl(prefixes, contents, comments: comments), prefixes,
+            hasComment: !comments.isEmpty())
         let startPos = DEFAULT_START_POS
         let curNode = (this.nodeImpl as NonTerminal).getOrThrow()
         let redNode = cast<ImportMulti>(SyntaxNodeImplTranslator.translate(curNode, startPos, None)).getOrThrow()
