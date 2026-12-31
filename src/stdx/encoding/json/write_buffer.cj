@@ -35,11 +35,46 @@ func escapeLengths(htmlSafe: Bool): Array<Byte> {
 let JSON_SAFE_LENGTHS = escapeLengths(true)
 let JSON_LENGTHS = escapeLengths(false)
 
+// Shorter strings finish on the table before pinning pays for itself.
+const SWAR_MIN_SIZE = 32
+const SWAR_ONES: UInt64 = 0x0101010101010101
+const SWAR_HIGHS: UInt64 = 0x8080808080808080
+const SWAR_SPACES: UInt64 = 0x2020202020202020
+const SWAR_QUOTES: UInt64 = 0x2222222222222222
+const SWAR_AMPS: UInt64 = 0x2626262626262626
+const SWAR_SLASHES: UInt64 = 0x5C5C5C5C5C5C5C5C
+
+// End of the leading words that need no escape. Each term sets the high bit of an
+// ASCII byte that is below 0x20, 0x7F, or one of the listed characters. Borrows can
+// only flag extra bytes, which the table then settles. Bytes from 0x80 are clean.
+@OverflowWrapping
+func cleanWordsEnd(raw: Array<Byte>, htmlSafe: Bool): Int64 {
+    // Without htmlSafe, look for the quote twice instead of branching in the loop.
+    let amps = if (htmlSafe) { SWAR_AMPS } else { SWAR_QUOTES }
+    let last = raw.size - 8
+    var i = 0
+    unsafe {
+        let handle = acquireArrayRawData(raw)
+        let start = handle.pointer
+        while (i <= last) {
+            let word = CPointer<UInt64>(start + i).read()
+            if ((((word - SWAR_SPACES) | (word + SWAR_ONES) | ((word ^ SWAR_QUOTES) - SWAR_ONES) |
+                ((word ^ SWAR_SLASHES) - SWAR_ONES) | ((word ^ amps) - SWAR_ONES)) & !word & SWAR_HIGHS) != 0) {
+                break
+            }
+            i += 8
+        }
+        releaseArrayRawData(handle)
+    }
+    return i
+}
+
 func countJsonEscapeBytes(raw: Array<Byte>, htmlSafe: Bool): Int64 {
     let lengths = if (htmlSafe) { JSON_SAFE_LENGTHS } else { JSON_LENGTHS }
     var extra = 0
-    for (b in raw) {
-        extra += Int64(lengths[Int64(b)])
+    let start = if (raw.size >= SWAR_MIN_SIZE) { cleanWordsEnd(raw, htmlSafe) } else { 0 }
+    for (i in start..raw.size) {
+        extra += Int64(lengths[Int64(raw[i])])
     }
     return extra
 }
@@ -159,12 +194,59 @@ class WriteBuffer {
             return append(b'0' + Byte(n))
         }
         checkAndExpend(22)
-        unsafe {
-            let buff = acquireArrayRawData<Byte>(_buffer)
-            let len = CJ_JSON_WriteBufferAppendInt(buff.pointer + _size, n)
-            releaseArrayRawData(buff)
-            _size += len
+        let buffer = _buffer
+        var rest = magnitude(n)
+        if (n < 0) {
+            buffer[_size] = b'-'
+            _size++
         }
+        var end = _size + 1
+        var probe = rest
+        while (probe >= 10) {
+            probe /= 10
+            end++
+        }
+        _size = end
+        while (end > 0) {
+            end--
+            let next = rest / 10
+            buffer[end] = b'0' + Byte(rest - next * 10)
+            rest = next
+            if (rest == 0) {
+                break
+            }
+        }
+        return this
+    }
+
+    // Two's complement negation also covers Int64.Min.
+    @OverflowWrapping
+    private static func magnitude(n: Int64): UInt64 {
+        return if (n < 0) { 0 - UInt64(n) } else { UInt64(n) }
+    }
+
+    // Write a quoted JSON string with one scan and one capacity check.
+    func appendQuoted(str: String, htmlSafe!: Bool = true): WriteBuffer {
+        let raw = unsafe { str.rawData() }
+        let extra = countJsonEscapeBytes(raw, htmlSafe)
+        checkAndExpend(raw.size + extra + 2)
+        let buffer = _buffer
+        buffer[_size] = b'"'
+        _size++
+        if (extra == 0) {
+            raw.copyTo(buffer, 0, _size, raw.size)
+            _size += raw.size
+        } else {
+            unsafe {
+                let input = acquireArrayRawData(raw)
+                let output = acquireArrayRawData(buffer)
+                _size += CJ_JSON_ReplaceEscapeChar(input.pointer, raw.size, output.pointer + _size, htmlSafe)
+                releaseArrayRawData(input)
+                releaseArrayRawData(output)
+            }
+        }
+        buffer[_size] = b'"'
+        _size++
         return this
     }
 
@@ -602,7 +684,7 @@ func jsonWriteWithoutFormat(json: JsonValue, buff: WriteBuffer, depth: Int64, ht
             }
             buff.append(b'{')
             for ((strKey, jv) in jo.getFields()) {
-                buff.append(b'\"').appendEscape(strKey).append(b'\"').append(b':')
+                buff.appendQuoted(strKey).append(b':')
                 jsonWriteWithoutFormat(jv, buff, depth + 1, htmlSafe: htmlSafe)
                 buff.append(b',')
             }
@@ -620,7 +702,7 @@ func jsonWriteWithoutFormat(json: JsonValue, buff: WriteBuffer, depth: Int64, ht
             }
             buff.removetail()
             buff.append(b']')
-        case js: JsonString => buff.append(b'\"').appendEscape(js.getValue(), htmlSafe:htmlSafe).append(b'\"')
+        case js: JsonString => buff.appendQuoted(js.getValue(), htmlSafe: htmlSafe)
         case jb: JsonBool => buff.append(jb.getValue())
         case ji: JsonInt => buff.append(ji.getValue())
         case jf: JsonFloat => buff.append(jf.getValue())

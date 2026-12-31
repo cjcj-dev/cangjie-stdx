@@ -232,6 +232,21 @@ public class URL <: ToString {
                 _path = rawUrl
                 return this
             }
+            // The query stays raw and is validated when it is first decoded,
+            // exactly as in parseQuery. Fragments and backslashes fall through.
+            if (bytes[pos] == b'?') {
+                var end = pos + 1
+                while (end < bytes.size && bytes[end] != b'#' && bytes[end] != b'\\') {
+                    end++
+                }
+                if (end == bytes.size) {
+                    let path = rawUrl[0..pos]
+                    _rawPath = path
+                    _path = path
+                    parseQuery(pos + 1, end)
+                    return this
+                }
+            }
         }
 
         // Reject backslashes in URL to prevent path traversal attacks.

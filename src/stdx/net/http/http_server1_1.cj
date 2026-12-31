@@ -961,6 +961,15 @@ class HttpEngineConn1 <: HttpEngineConn & BodyProviderConn {
         if (method != "CONNECT" && simpleOriginPath(_requestTarget)) {
             return URL(simpleOriginPath: _requestTarget)
         }
+        // A target starting with one slash cannot carry a scheme or an authority,
+        // so a successful parse is always origin-form.
+        if (method != "CONNECT" && _requestTarget.size > 1 && _requestTarget[0] == b'/' && _requestTarget[1] != b'/') {
+            try {
+                return URL.parse(_requestTarget)
+            } catch (e: Exception) {
+                throw HttpStatusException(HttpStatusCode.STATUS_BAD_REQUEST, "Invalid request target.")
+            }
+        }
         // url must be one of these forms: origin-form, absolute-form, authority-form, asterisk-form
         match (method) {
             case "CONNECT" => try {
