@@ -150,6 +150,42 @@ class NativeBuf {
         unsafe { copyNative(ptr + offset, src) }
     }
 
+    func copyFromNative(offset: Int64, src: NativeBuf, srcOffset: Int64, len: Int64): Unit {
+        if (offset < 0 || srcOffset < 0 || len < 0 || len > size - offset || len > src.size - srcOffset) {
+            throw IndexOutOfBoundsException()
+        }
+        let baseDst = ptr
+        let baseSrc = src.ptr
+        var i = 0
+        unsafe {
+            let dstPtr = baseDst + offset
+            let srcPtr = baseSrc + srcOffset
+            while (i <= len - 8) {
+                let b0 = srcPtr.read(i)
+                let b1 = srcPtr.read(i + 1)
+                let b2 = srcPtr.read(i + 2)
+                let b3 = srcPtr.read(i + 3)
+                let b4 = srcPtr.read(i + 4)
+                let b5 = srcPtr.read(i + 5)
+                let b6 = srcPtr.read(i + 6)
+                let b7 = srcPtr.read(i + 7)
+                dstPtr.write(i, b0)
+                dstPtr.write(i + 1, b1)
+                dstPtr.write(i + 2, b2)
+                dstPtr.write(i + 3, b3)
+                dstPtr.write(i + 4, b4)
+                dstPtr.write(i + 5, b5)
+                dstPtr.write(i + 6, b6)
+                dstPtr.write(i + 7, b7)
+                i += 8
+            }
+            while (i < len) {
+                dstPtr.write(i, srcPtr.read(i))
+                i++
+            }
+        }
+    }
+
     // Only the fresh array becomes part of the String. After publication
     // no reader, pool or refill has a writable reference to it.
     func ownedText(start: Int64, end: Int64, validated: Bool): ?String {
@@ -542,9 +578,7 @@ class BufferedReader {
             window = w
             curWrite = receive(sock, w, READ_CHUNK_SIZE)
         } else {
-            if (buf.isEmpty()) {
-                buf = Array<Byte>(256, repeat: 0)
-            } else if (buf.size < READ_CHUNK_SIZE) {
+            if (buf.size < READ_CHUNK_SIZE) {
                 buf = Array<Byte>(READ_CHUNK_SIZE, repeat: 0)
             }
             curWrite = readSocket(socket, buf)
@@ -791,48 +825,116 @@ class BufferedReader {
         }
     }
 
+    // Fast zero-alloc scan checking whether at least one complete HTTP/1.1
+    // request head (terminated by CRLFCRLF) is already buffered in memory.
+    // Used to coalesce pipelined responses safely without risking deadlock on
+    // partial second requests.
+    func hasCompleteBufferedHead(): Bool {
+        let rem = remainingData
+        if (rem < 16) {
+            return false
+        }
+        var start = curRead
+        let limit = curWrite
+        if (let Some(w) <- window) {
+            let p = w.ptr
+            unsafe {
+                if (start + 2 <= limit && p.read(start) == CR && p.read(start + 1) == LF) {
+                    start += 2
+                }
+                var i = start
+                let end = limit - 3
+                while (i < end) {
+                    if (p.read(i) == CR && p.read(i + 1) == LF && p.read(i + 2) == CR && p.read(i + 3) == LF) {
+                        return true
+                    }
+                    i++
+                }
+            }
+            return false
+        }
+        if (start + 2 <= limit && buf[start] == CR && buf[start + 1] == LF) {
+            start += 2
+        }
+        var i = start
+        let end = limit - 3
+        while (i < end) {
+            if (buf[i] == CR && buf[i + 1] == LF && buf[i + 2] == CR && buf[i + 3] == LF) {
+                return true
+            }
+            i++
+        }
+        return false
+    }
+
     // Probe the whole head before publishing any slices, logging or moving
     // curRead. A retained slice keeps at most one read window of owned text.
     func tryRequestHead(maxSize: Int64): ?(String, Int64, Int64, Protocol, Array<FieldSpan>) {
-        let w = window ?? return None
-        let p = w.ptr
-        var start = curRead
-        // The line reader tolerates exactly one leading empty line.
-        if (start + 2 <= curWrite && unsafe { p.read(start) == CR && p.read(start + 1) == LF }) {
-            start += 2
+        if (let Some(w) <- window) {
+            let p = w.ptr
+            var start = curRead
+            // The line reader tolerates exactly one leading empty line.
+            if (start + 2 <= curWrite && unsafe { p.read(start) == CR && p.read(start + 1) == LF }) {
+                start += 2
+            }
+            let (first, second, methodLit, version, lineAscii, simpleOrigin) = scanRequestLine(p, start) ?? return None
+            let fields = spans ?? Array<FieldSpan>(DEFAULT_MAX_HEADER_COUNT, repeat: FieldSpan(0, 0, 0, 0, Int8(HDR_CUSTOM)))
+            spans = fields
+            var ascii = lineAscii
+            var pos = second + 11
+            var total = 0
+            var count = 0
+            var mask: UInt64 = 0u64
+            while (true) {
+                let (colon, beg, last, end, fieldAscii, id, maskBit) = scanField(p, pos) ?? return None
+                if (end == pos) {
+                    pos += 2
+                    break
+                }
+                total += colon - pos + 1 + (last - beg)
+                if (count == fields.size || (maxSize != 0 && total >= maxSize)) {
+                    return None
+                }
+                if (id == HDR_HOST && (mask & HDR_MASK_HOST) != 0u64) {
+                    mask |= HDR_MASK_DUPLICATE_HOST
+                }
+                mask |= maskBit
+                fields[count] = FieldSpan.of(start, colon, beg, last, end, id) ?? return None
+                count++
+                ascii = ascii && fieldAscii
+                pos = end + 2
+            }
+            if (!ascii) {
+                // ASCII delimiters force a code point boundary at every slice.
+                let utf8 = Utf8Validator()
+                for (i in start..pos) {
+                    if (!utf8.feed(unsafe { p.read(i) })) {
+                        return None
+                    }
+                }
+                if (!utf8.isComplete()) {
+                    return None
+                }
+            }
+            // Already validated in place, so ownedText can skip its UTF-8 pass.
+            let text = w.ownedText(start, pos, true) ?? return None
+            curRead = pos
+            lastHeaderMask = mask
+            lastSimpleOrigin = simpleOrigin
+            lastMethod = methodLit
+            return (text, first - start, second - start, version, fields[..count])
         }
-        let (first, second, methodLit, version, lineAscii, simpleOrigin) = scanRequestLine(p, start) ?? return None
+        // Non-TCP / managed-array fast path (TLS, custom StreamingSocket, woken idle conn).
+        if (remainingData == 0) {
+            return None
+        }
         let fields = spans ?? Array<FieldSpan>(DEFAULT_MAX_HEADER_COUNT, repeat: FieldSpan(0, 0, 0, 0, Int8(HDR_CUSTOM)))
         spans = fields
-        var ascii = lineAscii
-        var pos = second + 11
-        var total = 0
-        var count = 0
-        var mask: UInt64 = 0u64
-        while (true) {
-            let (colon, beg, last, end, fieldAscii, id, maskBit) = scanField(p, pos) ?? return None
-            if (end == pos) {
-                pos += 2
-                break
-            }
-            total += colon - pos + 1 + (last - beg)
-            if (count == fields.size || (maxSize != 0 && total >= maxSize)) {
-                return None
-            }
-            if (id == HDR_HOST && (mask & HDR_MASK_HOST) != 0u64) {
-                mask |= HDR_MASK_DUPLICATE_HOST
-            }
-            mask |= maskBit
-            fields[count] = FieldSpan.of(start, colon, beg, last, end, id) ?? return None
-            count++
-            ascii = ascii && fieldAscii
-            pos = end + 2
-        }
-        if (!ascii) {
-            // ASCII delimiters force a code point boundary at every slice.
+        let parsed = parseRequestHeadBytes(buf, curRead, curWrite, maxSize, fields) ?? return None
+        if (!parsed.ascii) {
             let utf8 = Utf8Validator()
-            for (i in start..pos) {
-                if (!utf8.feed(unsafe { p.read(i) })) {
+            for (i in parsed.start..parsed.headEnd) {
+                if (!utf8.feed(buf[i])) {
                     return None
                 }
             }
@@ -840,13 +942,16 @@ class BufferedReader {
                 return None
             }
         }
-        // Already validated in place, so ownedText can skip its UTF-8 pass.
-        let text = w.ownedText(start, pos, true) ?? return None
-        curRead = pos
-        lastHeaderMask = mask
-        lastSimpleOrigin = simpleOrigin
-        lastMethod = methodLit
-        return (text, first - start, second - start, version, fields[..count])
+        let len = parsed.headEnd - parsed.start
+        let owned = Array<Byte>(len, repeat: 0)
+        buf.copyTo(owned, parsed.start, 0, len)
+        let text = unsafe { String.withRawData(owned) }
+        curRead = parsed.headEnd
+        lastHeaderMask = parsed.headerMask
+        lastSimpleOrigin = parsed.simpleOrigin
+        lastMethod = parsed.method
+        return (text, parsed.firstSp - parsed.start, parsed.secondSp - parsed.start, parsed.version,
+            fields[..parsed.fieldCount])
     }
 
     func tryReadLine(): Str {
@@ -917,6 +1022,13 @@ class BufferedWriter {
     var tcp: ?TcpSocket = None
     private var window: ?NativeBuf = None
     private var bodyWindow: ?NativeBuf = None
+    private var stageWindow: ?NativeBuf = None
+    private var stageArr: Array<Byte> = Str.empty.raw
+    var stagedLen: Int64 = 0
+
+    prop hasStaged: Bool {
+        get() { stagedLen > 0 }
+    }
 
     func releaseWindows(): Unit {
         if (let Some(w) <- window) {
@@ -927,6 +1039,12 @@ class BufferedWriter {
             bodyWindow = None
             w.release()
         }
+        if (let Some(w) <- stageWindow) {
+            stageWindow = None
+            w.release()
+        }
+        stageArr = Str.empty.raw
+        stagedLen = 0
         if (curWrite == 0) {
             storage = Str.empty.raw
         }
@@ -951,27 +1069,130 @@ class BufferedWriter {
         return w
     }
 
-    func sendResponse(head: NativeBuf, len: Int64, body: Array<Byte>): Unit {
+    private func pipelineWindow(): NativeBuf {
+        let w = stageWindow ?? takeWindow(BODY_WINDOW)
+        stageWindow = w
+        return w
+    }
+
+    private func ensureStageArr(required: Int64): Array<Byte> {
+        if (stageArr.size >= required) {
+            return stageArr
+        }
+        let cap = min(BODY_WINDOW, max(4096i64, max(stageArr.size * 2, required)))
+        let grown = Array<Byte>(cap, repeat: 0)
+        if (stagedLen > 0) {
+            stageArr.copyTo(grown, 0, 0, stagedLen)
+        }
+        stageArr = grown
+        return grown
+    }
+
+    func flushStaged(): Unit {
+        let n = stagedLen
+        if (n == 0) {
+            return
+        }
+        stagedLen = 0
+        if (let Some(sock) <- tcp) {
+            if (let Some(w) <- stageWindow) {
+                sendNative(sock, w, n)
+            }
+        } else {
+            send(stageArr[..n])
+        }
+    }
+
+    func sendResponse(head: NativeBuf, len: Int64, body: Array<Byte>, deferFlush!: Bool = false): Unit {
         let sock = tcp.getOrThrow()
+        let total = len + body.size
+        if (deferFlush && total <= BODY_WINDOW) {
+            if (stagedLen + total > BODY_WINDOW) {
+                flushStaged()
+            }
+            let sw = pipelineWindow()
+            sw.copyFromNative(stagedLen, head, 0, len)
+            if (!body.isEmpty()) {
+                sw.copyFrom(stagedLen + len, body)
+            }
+            stagedLen += total
+            return
+        }
+        if (stagedLen > 0) {
+            if (stagedLen + total <= BODY_WINDOW) {
+                let sw = pipelineWindow()
+                sw.copyFromNative(stagedLen, head, 0, len)
+                if (!body.isEmpty()) {
+                    sw.copyFrom(stagedLen + len, body)
+                }
+                stagedLen += total
+                flushStaged()
+                return
+            }
+            flushStaged()
+        }
         if (body.size <= head.size - len) {
             if (!body.isEmpty()) {
                 head.copyFrom(len, body)
             }
-            sendNative(sock, head, len + body.size)
-        } else if (body.size <= WRITE_CHUNK_SIZE) {
-            let joined = head.grow(len, len + body.size)
-            try {
-                joined.copyFrom(len, body)
-                sendNative(sock, joined, len + body.size)
-            } finally {
-                joined.release()
-            }
+            sendNative(sock, head, total)
+        } else if (total <= BODY_WINDOW) {
+            // Coalesce medium responses (up to 16 KiB) into the connection's
+            // reusable body window for a single contiguous writeRaw syscall.
+            let joined = largeWindow(total)
+            joined.copyFromNative(0, head, 0, len)
+            joined.copyFrom(len, body)
+            sendNative(sock, joined, total)
         } else {
             // HttpRawBody is movable. Stage it once in a separate reusable
             // region so neither iovec needs a GC pin during a blocked send.
             let second = largeWindow(body.size)
             second.copyFrom(0, body)
             sendNative(sock, head, len, second: second, count: body.size)
+        }
+    }
+
+    // Coalesced response writeout for non-TCP transports (TLS / custom sockets).
+    func sendResponseBytes(headData: Array<Byte>, len: Int64, body: Array<Byte>, deferFlush!: Bool = false): Unit {
+        let total = len + body.size
+        if (deferFlush && total <= BODY_WINDOW) {
+            if (stagedLen + total > BODY_WINDOW) {
+                flushStaged()
+            }
+            let dst = ensureStageArr(stagedLen + total)
+            headData.copyTo(dst, 0, stagedLen, len)
+            if (!body.isEmpty()) {
+                body.copyTo(dst, 0, stagedLen + len, body.size)
+            }
+            stagedLen += total
+            return
+        }
+        if (stagedLen > 0) {
+            if (stagedLen + total <= BODY_WINDOW) {
+                let dst = ensureStageArr(stagedLen + total)
+                headData.copyTo(dst, 0, stagedLen, len)
+                if (!body.isEmpty()) {
+                    body.copyTo(dst, 0, stagedLen + len, body.size)
+                }
+                stagedLen += total
+                flushStaged()
+                return
+            }
+            flushStaged()
+        }
+        if (body.isEmpty()) {
+            send(headData[..len])
+        } else if (total <= headData.size) {
+            body.copyTo(headData, 0, len, body.size)
+            send(headData[..total])
+        } else if (total <= BODY_WINDOW) {
+            let dst = ensureStageArr(total)
+            headData.copyTo(dst, 0, 0, len)
+            body.copyTo(dst, 0, len, body.size)
+            send(dst[..total])
+        } else {
+            send(headData[..len])
+            send(body)
         }
     }
 
@@ -1164,7 +1385,12 @@ class BufferedConn <: StreamingSocket {
         return readLen
     }
 
+    func flushPendingResponses(): Unit {
+        bufferedWriter.flushStaged()
+    }
+
     func fill() {
+        bufferedWriter.flushStaged()
         bufferedReader.fill()
     }
 
@@ -1190,6 +1416,7 @@ class BufferedConn <: StreamingSocket {
     }
 
     public func write(buffer: Array<Byte>): Unit {
+        bufferedWriter.flushStaged()
         if (buffer.size > 0) {
             bufferedWriter.send(buffer)
         }
@@ -1202,6 +1429,7 @@ class BufferedConn <: StreamingSocket {
     }
 
     func detachServerWindows(upgrading!: Bool = false): Unit {
+        bufferedWriter.flushStaged()
         if (bufferedReader.tcp.isNone() && bufferedWriter.tcp.isNone()) {
             return
         }
@@ -1214,12 +1442,16 @@ class BufferedConn <: StreamingSocket {
     // Called before the first request too, so silent new peers cannot
     // hold a receive window indefinitely. Never discard a pipelined byte.
     func waitForRequest(): Unit {
+        if (bufferedReader.remainingData != 0) {
+            return
+        }
+        bufferedWriter.flushStaged()
         if (bufferedReader.tcp.isNone()) {
             bufferedReader.idle()
             bufferedWriter.releaseWindows()
             return
         }
-        if (bufferedReader.remainingData != 0 || bufferedWriter.curWrite != 0) {
+        if (bufferedWriter.curWrite != 0) {
             return
         }
         let original = socket.readTimeout
@@ -1257,6 +1489,7 @@ class BufferedConn <: StreamingSocket {
     // chunk = chunk-size CRLF chunk-data CRLF, RFC 9112 7.1.
     // A chunk that fits into the write buffer is sent with a single socket write.
     func writeChunk(data: Array<Byte>): Unit {
+        bufferedWriter.flushStaged()
         if (data.isEmpty()) {
             return // a zero chunk-size would end the body
         }

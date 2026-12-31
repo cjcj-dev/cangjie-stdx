@@ -55,6 +55,10 @@ class HttpServer1 <: ProtocolService {
         } finally {
             keepAliveTimer.cancel()
             synchronized(httpConn.writerMtx) {
+                try {
+                    httpConn.flushPendingResponses()
+                } catch (_: Exception) {}
+                httpConn.releaseResponseScratch()
                 httpConn.conn.detachServerWindows()
             }
             if (!upgraded && !httpConn.isClosed()) {
@@ -70,6 +74,7 @@ class HttpServer1 <: ProtocolService {
         let request = httpConn.readRequest() ?? return ()
         httpConn.responseCommitted = false
         httpConn.responseClose = false
+        httpConn.deferPipelineFlush = false
         // reset keep-alive timer
         keepAliveTimer.cancel()
 
@@ -139,16 +144,36 @@ class HttpServer1 <: ProtocolService {
         }
 
         if (context.responded) {
+            httpConn.flushPendingResponses()
             return quitAndClose()
         }
+
+        // Coalesce response writeout when another complete pipelined keep-alive
+        // request head is already buffered in memory (flushed automatically
+        // once the read buffer drains or the 16 KiB staging window fills).
+        httpConn.deferPipelineFlush = request.isPersistent && !httpConn.shouldClose &&
+            httpConn.hasCompleteBufferedRequest()
 
         // write response
         consumeRequestAndWriteResponse(context) ?? return ()
+        httpConn.deferPipelineFlush = false
 
         // check keep-alive
         if (!keepAlive(request)) {
+            httpConn.flushPendingResponses()
             return quitAndClose()
         }
+
+        // Drain pipelined keep-alive requests already sitting in the read buffer
+        // without arming/canceling keepAliveTimer or issuing redundant read syscalls.
+        if (httpConn.hasBufferedData()) {
+            if (!httpConn.hasCompleteBufferedRequest()) {
+                httpConn.flushPendingResponses()
+            }
+            return
+        }
+
+        httpConn.flushPendingResponses()
 
         let timeout = keepAliveTimeout(request)
         if (timeout != Duration.Max) {
@@ -244,8 +269,10 @@ class HttpServer1 <: ProtocolService {
     }
 }
 
+private const COALESCE_SCRATCH_MAX = 16 * 1024
+
 // Never flush a partial header. Write directly into the native send
-// window on TCP. Other transports use an array.
+// window on TCP. Other transports reuse a contiguous scratch array up to 16 KiB.
 private class ResponseBuffer <: HeaderBuffer {
     private var data = Str.empty.raw
     private var head: ?NativeBuf = None
@@ -272,18 +299,22 @@ private class ResponseBuffer <: HeaderBuffer {
     func reset(): Unit {
         releaseExtra()
         size = 0
+        if (data.size > COALESCE_SCRATCH_MAX) {
+            data = Str.empty.raw
+        }
+    }
+
+    func releaseScratch(): Unit {
+        releaseExtra()
+        size = 0
         data = Str.empty.raw
     }
 
-    func send(conn: BufferedConn, body: Str): Unit {
+    func send(conn: BufferedConn, body: Str, deferFlush!: Bool = false): Unit {
         if (let Some(w) <- head) {
-            conn.bufferedWriter.sendResponse(w, size, body.raw)
-        } else if (body.size > WRITE_CHUNK_SIZE) {
-            conn.write(data[..size])
-            conn.write(body.raw)
+            conn.bufferedWriter.sendResponse(w, size, body.raw, deferFlush: deferFlush)
         } else {
-            append(body)
-            conn.write(data[..size])
+            conn.bufferedWriter.sendResponseBytes(data, size, body.raw, deferFlush: deferFlush)
         }
     }
 
@@ -331,7 +362,7 @@ private class ResponseBuffer <: HeaderBuffer {
             size = required
             return
         } else if (required > data.size) {
-            let larger = Array<Byte>(max(256i64, max(data.size * 2, required)), repeat: 0)
+            let larger = Array<Byte>(max(512i64, max(data.size * 2, required)), repeat: 0)
             data.copyTo(larger, 0, 0, size)
             data = larger
         }
@@ -362,8 +393,25 @@ class HttpEngineConn1 <: HttpEngineConn & BodyProviderConn {
     var responseCommitted = false
     var responseClose = false
     var shouldClose = false
+    var deferPipelineFlush = false
 
     private var internalHeaders: ?HttpHeaders = None
+
+    func hasBufferedData(): Bool {
+        conn.bufferedReader.remainingData > 0
+    }
+
+    func hasCompleteBufferedRequest(): Bool {
+        conn.bufferedReader.hasCompleteBufferedHead()
+    }
+
+    func flushPendingResponses(): Unit {
+        conn.flushPendingResponses()
+    }
+
+    func releaseResponseScratch(): Unit {
+        responseBuffer.releaseScratch()
+    }
     public prop isReadTimeout: AtomicBool {
         get() {
             _isReadTimeout
@@ -438,7 +486,9 @@ class HttpEngineConn1 <: HttpEngineConn & BodyProviderConn {
                 readTimer = setReadTimout()
                 currentReadTimer = readTimer
             }
-            conn.waitForRequest()
+            if (conn.bufferedReader.remainingData == 0) {
+                conn.waitForRequest()
+            }
             // 1. read request line
             let head = conn.bufferedReader.tryRequestHead(maxRequestHeaderSize)
             let (line, method, requestTarget, version) = if (let Some((text, first, second, proto, _)) <- head) {
@@ -450,15 +500,16 @@ class HttpEngineConn1 <: HttpEngineConn & BodyProviderConn {
                 readRequestLine()
             }
             // 2. read headers
-            if (readHeaderTimeout != Duration.Max) {
-                readHeaderTimer = setReadHeaderTimout()
-            }
             let headers = if (let Some((text, _, second, _, fields)) <- head) {
                 readOwnedFields(text, second + 11, fields, conn.bufferedReader.lastHeaderMask)
             } else {
-                readHeaderFields()
+                if (readHeaderTimeout != Duration.Max) {
+                    readHeaderTimer = setReadHeaderTimout()
+                }
+                let h = readHeaderFields()
+                readHeaderTimer.cancel()
+                h
             }
-            readHeaderTimer.cancel()
             // check http header fields
             let (contentLength, chunked, expectContinue) = if (headers.simpleRequest()) {
                 checkHost(headers, version)
@@ -952,16 +1003,54 @@ class HttpEngineConn1 <: HttpEngineConn & BodyProviderConn {
             }
             return
         }
-        writeResponseHead(response)
         if (logger.enabled(LogLevel.DEBUG)) {
             httpLogConn(logger, LogLevel.DEBUG, logConnId, "[HttpEngineConn1#writeResponse] chunked = true.")
         }
         checkTrailer(response)
+        // Coalesce small/medium chunked HttpRawBody + final chunk + trailers into one contiguous write.
+        if (let raw: HttpRawBody <- response.body && raw.length <= WRITE_CHUNK_SIZE) {
+            writeCoalescedChunkedResponse(response, raw)
+            return
+        }
+        if (let _: HttpEmptyBody <- response.body) {
+            writeCoalescedChunkedResponse(response, HttpRawBody(Str.empty.raw))
+            return
+        }
+        writeResponseHead(response)
         this.writeBodyByChunk(response.body)
         let end = StringBuilder(64)
         end.append("0\r\n")
         response.trailers.writeTo(end)
         conn.write(end.toString())
+    }
+
+    private func writeCoalescedChunkedResponse(response: HttpResponse, raw: HttpRawBody): Unit {
+        let buf = responseBuffer
+        buf.begin(conn)
+        try {
+            buf.statusLine(response.version, response.status)
+            response.headers.writeTo(buf)
+            if (raw.length > 0) {
+                buf.append(raw.length.toHexString())
+                buf.append(WIRE_CRLF)
+                buf.append(Str(raw.rawBody))
+                buf.append(WIRE_CRLF)
+            }
+            buf.append("0\r\n")
+            response.trailers.writeTo(buf)
+            if (response.status / 100 != 1) {
+                responseCommitted = true
+                if (response.headers.connectionContains("close")) {
+                    responseClose = true
+                }
+            }
+            let deferNow = deferPipelineFlush && response.status / 100 != 1 &&
+                !responseClose && !shouldClose && writeTimeout == Duration.Max &&
+                hasCompleteBufferedRequest()
+            buf.send(conn, Str.empty, deferFlush: deferNow)
+        } finally {
+            buf.reset()
+        }
     }
 
     /*
@@ -1232,7 +1321,10 @@ class HttpEngineConn1 <: HttpEngineConn & BodyProviderConn {
                         responseClose = true
                     }
                 }
-                buf.send(conn, body)
+                let deferNow = deferPipelineFlush && status / 100 != 1 && persistent &&
+                    !responseClose && !shouldClose && writeTimeout == Duration.Max &&
+                    hasCompleteBufferedRequest()
+                buf.send(conn, body, deferFlush: deferNow)
             } finally {
                 buf.reset()
             }
@@ -1248,6 +1340,7 @@ class HttpEngineConn1 <: HttpEngineConn & BodyProviderConn {
         if (conn.isClosed()) {
             throw HttpException("Connection is closed, response cannot be written.")
         }
+        conn.flushPendingResponses()
         let response = ctx.responseBuilder.build()
         let request = response.request ?? return ()
 
@@ -1420,7 +1513,9 @@ class HttpEngineConn1 <: HttpEngineConn & BodyProviderConn {
                     responseClose = true
                 }
             }
-            buf.send(conn, body)
+            let deferNow = deferPipelineFlush && status / 100 != 1 && !responseClose &&
+                !shouldClose && writeTimeout == Duration.Max && hasCompleteBufferedRequest()
+            buf.send(conn, body, deferFlush: deferNow)
         } finally {
             buf.reset()
         }
