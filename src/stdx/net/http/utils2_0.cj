@@ -441,19 +441,15 @@ class BytesIOStream {
          *      |--->           <-len|
          *      |       buffer       |
          */
-        match (idx + len <= buffer.size) {
+        let len1 = buffer.size - idx // bytes before the end of the buffer
+        match (readLen <= len1) {
             case true => buffer.copyTo(dst, idx, 0, readLen)
             case false =>
-                let len1 = idx + len - buffer.size
-                match (readLen <= len1) {
-                    case true => buffer.copyTo(dst, idx, 0, readLen)
-                    case false =>
-                        buffer.copyTo(dst, idx, 0, len1)
-                        buffer.copyTo(dst, 0, len1, readLen - len1)
-                }
+                buffer.copyTo(dst, idx, 0, len1)
+                buffer.copyTo(dst, 0, len1, readLen - len1)
         }
 
-        idx += readLen
+        idx = (idx + readLen) % buffer.size
         len -= readLen
         return readLen
     }
@@ -464,7 +460,7 @@ class BytesIOStream {
         }
 
         if (data.size > remainCapacity) {
-            grow(remainCapacity + data.size)
+            grow(len + data.size)
         }
 
         /**
@@ -487,12 +483,11 @@ class BytesIOStream {
          *      |             buffer           |
          *
          */
-        let wBeg = idx + len
-        let wEnd = wBeg + data.size - 1
-        match (wEnd < buffer.size) {
+        let wBeg = (idx + len) % buffer.size
+        let len1 = buffer.size - wBeg // bytes before the end of the buffer
+        match (data.size <= len1) {
             case true => data.copyTo(buffer, 0, wBeg, data.size)
             case false =>
-                let len1 = wEnd - buffer.size + 1
                 data.copyTo(buffer, 0, wBeg, len1)
                 data.copyTo(buffer, len1, 0, data.size - len1)
         }

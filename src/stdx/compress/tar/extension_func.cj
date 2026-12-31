@@ -154,6 +154,9 @@ func countSeparator(path: Array<Byte>, idx!: Int64, cnt!: Int64): Int64 {
 @When[os == "Windows"]
 func getRootLen(path: String): Int64 {
     let raw = unsafe { path.rawData() }
+    if (raw.size == 0) {
+        return 0
+    }
     // "c:" || "c:\\"
     if (raw.size > 1 && raw[1] == b':') {
         if (raw.size > 2 && isSlash(raw[2])) {
@@ -189,5 +192,5 @@ func isRootPath(path: String) {
 
 @When[os == "Windows"]
 func isRootPath(path: String) {
-    getRootLen(path) == path.size
+    !path.isEmpty() && getRootLen(path) == path.size
 }

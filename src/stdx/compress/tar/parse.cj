@@ -141,12 +141,19 @@ extend Int32 {
         }
         let leadingByte = buffer[0]
         if (leadingByte == GnuBase256.POSITIVE_PREFIX) {
-            return Int32(GnuBase256.parsePositive(buffer))
+            return fromBase256(GnuBase256.parsePositive(buffer))
         } else if (leadingByte == GnuBase256.NEGATIVE_PREFIX) {
-            return Int32(GnuBase256.parseNegative(buffer))
+            return fromBase256(GnuBase256.parseNegative(buffer))
         } else {
             return parseOctal(buffer)
         }
+    }
+
+    private static func fromBase256(value: Int64): Int32 {
+        if (value < Int64(Int32.Min) || value > Int64(Int32.Max)) {
+            throw TarException("GNU Base-256 value '${value}' overflows Int32.")
+        }
+        return Int32(value)
     }
 }
 
