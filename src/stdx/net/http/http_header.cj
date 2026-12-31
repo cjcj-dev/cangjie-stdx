@@ -63,6 +63,7 @@ public class HttpHeaders <: Iterable<(String, Collection<String>)> {
     // VArray cannot hold GC references. Keep the references in the object
     // and walk only populated slots when serializing or clearing headers.
     private var present = 0
+    var headerMask: UInt64 = 0u64
     private var overflow: ?HashMap<Str, HeaderValue> = None
     private var host: ?HeaderValue = None
     private var connection: ?HeaderValue = None
@@ -99,7 +100,9 @@ public class HttpHeaders <: Iterable<(String, Collection<String>)> {
         connection = HeaderValue(persistence)
         date = HeaderValue(timestamp)
         contentLength = HeaderValue(length)
-        present |= (1 << HDR_CONNECTION) | (1 << HDR_DATE) | (1 << HDR_CONTENT_LENGTH)
+        let bits = (1 << HDR_CONNECTION) | (1 << HDR_DATE) | (1 << HDR_CONTENT_LENGTH)
+        present |= bits
+        headerMask |= UInt64(bits)
     }
 
     func connectionContains(token: String): Bool {
@@ -167,6 +170,7 @@ public class HttpHeaders <: Iterable<(String, Collection<String>)> {
             store(trailingZeros(present), None)
             present &= present - 1
         }
+        headerMask = 0u64
         overflow = None
     }
 
@@ -185,11 +189,13 @@ public class HttpHeaders <: Iterable<(String, Collection<String>)> {
         if (id >= 0) {
             store(id, value)
             present |= 1 << id
+            headerMask |= 1u64 << UInt64(id)
         } else {
             if (overflow.isNone()) {
                 overflow = HashMap<Str, HeaderValue>()
             }
             overflow.getOrThrow().add(name, value)
+            headerMask |= HDR_MASK_CUSTOM
         }
     }
 
@@ -198,6 +204,7 @@ public class HttpHeaders <: Iterable<(String, Collection<String>)> {
         if (id >= 0) {
             store(id, None)
             present &= !(1 << id)
+            headerMask &= !(1u64 << UInt64(id))
         } else {
             overflow?.remove(name)
         }
@@ -246,6 +253,7 @@ public class HttpHeaders <: Iterable<(String, Collection<String>)> {
     func setKnown(id: Int64, value: String): Unit {
         store(id, HeaderValue(value))
         present |= 1 << id
+        headerMask |= 1u64 << UInt64(id)
     }
 
     func set(name: Str, value: String): Unit {

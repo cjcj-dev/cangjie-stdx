@@ -273,3 +273,53 @@ double CJ_JSON_ParseFloat64(const uint8_t* data, int64_t start, int64_t end)
     }
     return result;
 }
+
+#if defined(__BYTE_ORDER__) && defined(__ORDER_LITTLE_ENDIAN__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+static inline uint64_t swar_json_str_stop(uint64_t w)
+{
+    uint64_t q = w ^ 0x2222222222222222ULL;
+    uint64_t b = w ^ 0x5C5C5C5C5C5C5C5CULL;
+    uint64_t ctrl = (w - 0x2020202020202020ULL) & ~w;
+    return (((q - 0x0101010101010101ULL) & ~q)
+          | ((b - 0x0101010101010101ULL) & ~b)
+          | ctrl) & 0x8080808080808080ULL;
+}
+#endif
+
+int64_t CJ_JSON_ScanStringStop(const uint8_t* data, int64_t from, int64_t size)
+{
+    int64_t pos = from;
+#if defined(__BYTE_ORDER__) && defined(__ORDER_LITTLE_ENDIAN__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+    while (pos + 16 <= size) {
+        uint64_t w0, w1;
+        memcpy(&w0, data + pos, 8);
+        memcpy(&w1, data + pos + 8, 8);
+        uint64_t h0 = swar_json_str_stop(w0);
+        uint64_t h1 = swar_json_str_stop(w1);
+        if ((h0 | h1) != 0) {
+            if (h0 != 0) {
+                return pos + (int64_t)(__builtin_ctzll(h0) >> 3);
+            }
+            return pos + 8 + (int64_t)(__builtin_ctzll(h1) >> 3);
+        }
+        pos += 16;
+    }
+    while (pos + 8 <= size) {
+        uint64_t w;
+        memcpy(&w, data + pos, 8);
+        uint64_t h = swar_json_str_stop(w);
+        if (h != 0) {
+            return pos + (int64_t)(__builtin_ctzll(h) >> 3);
+        }
+        pos += 8;
+    }
+#endif
+    while (pos < size) {
+        uint8_t c = data[pos];
+        if (c == '"' || c == '\\' || c < 0x20) {
+            return pos;
+        }
+        pos++;
+    }
+    return size;
+}

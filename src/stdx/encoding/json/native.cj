@@ -30,6 +30,9 @@ foreign func CJ_JSON_StringEscapeCharNumGet(input: CPointer<UInt8>, inputlen: In
 @FastNative
 foreign func CJ_JSON_ParseFloat64(data: CPointer<UInt8>, start: Int64, end: Int64): Float64
 
+@FastNative
+foreign func CJ_JSON_ScanStringStop(data: CPointer<UInt8>, from: Int64, size: Int64): Int64
+
 /**
  * @brief Get rows and columns of the error position
  *
@@ -100,6 +103,69 @@ const MAXVAL_UI64: UInt64 = 0xFFFF_FFFF_FFFF_FFFF
 const MAXABSVAL_I64: UInt64 = MAXVAL_I64 + 1
 const MINVAL_I64: Int64 = -0x8000_0000_0000_0000
 const DECIMAL_OVERFLOW_LIMIT_UI64 = MAXVAL_UI64 / 10
+
+private let HEX_LUT: Array<Int8> = Array<Int8>(256, {i =>
+    let b = Byte(i)
+    if (b >= b'0' && b <= b'9') {
+        Int8(b - b'0')
+    } else if (b >= b'a' && b <= b'f') {
+        Int8(b - b'a' + 10)
+    } else if (b >= b'A' && b <= b'F') {
+        Int8(b - b'A' + 10)
+    } else {
+        -1i8
+    }
+})
+
+// Dispatches longer spans (> 16 bytes) to the 16-byte unrolled 8-byte SWAR C scanner.
+@OverflowWrapping
+private func scanJsonStringStopSwar(bytes: Array<Byte>, from: Int64, size: Int64): Int64 {
+    unsafe {
+        let handle = acquireArrayRawData<UInt8>(bytes)
+        try {
+            return CJ_JSON_ScanStringStop(handle.pointer, from, size)
+        } finally {
+            releaseArrayRawData(handle)
+        }
+    }
+}
+
+// Finds the first '"', '\\', or control byte (< 0x20) in bytes[from..size).
+@OverflowWrapping
+private func findJsonStringStop(bytes: Array<Byte>, from: Int64, size: Int64): Int64 {
+    var pos = from
+    let inlineEnd = if (from + 16 < size) { from + 16 } else { size }
+    while (pos < inlineEnd) {
+        let b = bytes[pos]
+        if (b == b'"' || b == b'\\' || b < 0x20) {
+            return pos
+        }
+        pos++
+    }
+    if (pos >= size) {
+        return size
+    }
+    return scanJsonStringStopSwar(bytes, pos, size)
+}
+
+@OverflowWrapping
+private func appendUtf8CodePoint(cache: ArrayList<Byte>, cp: UInt32): Unit {
+    if (cp <= 0x7Fu32) {
+        cache.add(UInt8(cp))
+    } else if (cp <= 0x7FFu32) {
+        cache.add(UInt8(0xC0u32 | (cp >> 6)))
+        cache.add(UInt8(0x80u32 | (cp & 0x3Fu32)))
+    } else if (cp <= 0xFFFFu32) {
+        cache.add(UInt8(0xE0u32 | (cp >> 12)))
+        cache.add(UInt8(0x80u32 | ((cp >> 6) & 0x3Fu32)))
+        cache.add(UInt8(0x80u32 | (cp & 0x3Fu32)))
+    } else {
+        cache.add(UInt8(0xF0u32 | (cp >> 18)))
+        cache.add(UInt8(0x80u32 | ((cp >> 12) & 0x3Fu32)))
+        cache.add(UInt8(0x80u32 | ((cp >> 6) & 0x3Fu32)))
+        cache.add(UInt8(0x80u32 | (cp & 0x3Fu32)))
+    }
+}
 
 class JsonParser {
     var data: Array<Byte>
@@ -176,18 +242,23 @@ func isJsonFloatInfinite(value: Float64): Bool {
     return value.isNaN() || value.isInf()
 }
 
+@OverflowWrapping
 func skipWhiteSpace(parser: JsonParser): Unit {
-    if (parser.offset >= parser.size) {
+    let data = parser.data
+    let size = parser.size
+    var off = parser.offset
+    if (off >= size || data[off] > b' ') {
         return
     }
-    var tmp = parser.data[parser.offset]
-    while (tmp == b' ' || tmp == b'\t' || tmp == b'\n' || tmp == b'\r') {
-        parser.offset++
-        if (parser.offset >= parser.size) {
-            return
+    while (off < size) {
+        let tmp = data[off]
+        if (tmp == b' ' || tmp == b'\t' || tmp == b'\n' || tmp == b'\r') {
+            off++
+        } else {
+            break
         }
-        tmp = parser.data[parser.offset]
     }
+    parser.offset = off
 }
 
 func buildParseErrorMessage(parser: JsonParser): String {
@@ -268,7 +339,9 @@ func parseNestedJsonKind(parser: JsonParser, isObject: Bool): JsonValue {
 
 func parseJsonObject(parser: JsonParser): JsonObject {
     parser.offset++
-    skipWhiteSpace(parser)
+    if (parser.offset < parser.size && parser.data[parser.offset] <= b' ') {
+        skipWhiteSpace(parser)
+    }
     let obj = JsonObject(INITIAL_JSON_OBJECT_CAPACITY)
     var first = true
     while (requireCurrentByte(parser) != b'}') {
@@ -279,15 +352,21 @@ func parseJsonObject(parser: JsonParser): JsonObject {
         } else {
             throw JsonException("Failed to parse JSON data.")
         }
-        skipWhiteSpace(parser)
+        if (parser.offset < parser.size && parser.data[parser.offset] <= b' ') {
+            skipWhiteSpace(parser)
+        }
         let key = parseJsonRawString(parser)
-        skipWhiteSpace(parser)
+        if (parser.offset < parser.size && parser.data[parser.offset] <= b' ') {
+            skipWhiteSpace(parser)
+        }
         if (requireCurrentByte(parser) != b':') {
             throw JsonException("Failed to parse JSON data.")
         }
         parser.offset++
         let value = parseJson(parser)
-        skipWhiteSpace(parser)
+        if (parser.offset < parser.size && parser.data[parser.offset] <= b' ') {
+            skipWhiteSpace(parser)
+        }
         obj.put(key, value)
     }
     parser.offset++
@@ -296,7 +375,9 @@ func parseJsonObject(parser: JsonParser): JsonObject {
 
 func parseJsonArray(parser: JsonParser): JsonArray {
     parser.offset++
-    skipWhiteSpace(parser)
+    if (parser.offset < parser.size && parser.data[parser.offset] <= b' ') {
+        skipWhiteSpace(parser)
+    }
     let arr = JsonArray(INITIAL_JSON_ARRAY_CAPACITY)
     var first = true
     while (requireCurrentByte(parser) != b']') {
@@ -308,7 +389,9 @@ func parseJsonArray(parser: JsonParser): JsonArray {
             throw JsonException("Failed to parse JSON data.")
         }
         let item = parseJson(parser)
-        skipWhiteSpace(parser)
+        if (parser.offset < parser.size && parser.data[parser.offset] <= b' ') {
+            skipWhiteSpace(parser)
+        }
         arr.add(item)
     }
     parser.offset++
@@ -316,6 +399,13 @@ func parseJsonArray(parser: JsonParser): JsonArray {
 }
 
 func parseJsonNull(parser: JsonParser): JsonNull {
+    let data = parser.data
+    let off = parser.offset
+    if (off + 4 <= parser.size && data[off] == b'n' && data[off + 1] == b'u' &&
+        data[off + 2] == b'l' && data[off + 3] == b'l') {
+        parser.offset = off + 4
+        return JsonNull()
+    }
     if (requireCurrentByte(parser) != b'n') {
         throw JsonException("Failed to parse JSON data.")
     }
@@ -336,6 +426,13 @@ func parseJsonNull(parser: JsonParser): JsonNull {
 }
 
 func parseJsonTrue(parser: JsonParser): JsonBool {
+    let data = parser.data
+    let off = parser.offset
+    if (off + 4 <= parser.size && data[off] == b't' && data[off + 1] == b'r' &&
+        data[off + 2] == b'u' && data[off + 3] == b'e') {
+        parser.offset = off + 4
+        return JsonBool(true)
+    }
     if (requireCurrentByte(parser) != b't') {
         throw JsonException("Failed to parse JSON data.")
     }
@@ -356,6 +453,13 @@ func parseJsonTrue(parser: JsonParser): JsonBool {
 }
 
 func parseJsonFalse(parser: JsonParser): JsonBool {
+    let data = parser.data
+    let off = parser.offset
+    if (off + 5 <= parser.size && data[off] == b'f' && data[off + 1] == b'a' &&
+        data[off + 2] == b'l' && data[off + 3] == b's' && data[off + 4] == b'e') {
+        parser.offset = off + 5
+        return JsonBool(false)
+    }
     if (requireCurrentByte(parser) != b'f') {
         throw JsonException("Failed to parse JSON data.")
     }
@@ -379,18 +483,24 @@ func parseJsonFalse(parser: JsonParser): JsonBool {
     return JsonBool(false)
 }
 
+@OverflowWrapping
 func tryParseJsonIntFast(parser: JsonParser): (Bool, Int64) {
     // Advance the parser only after proving that this is a decimal Int64.
     let bytes = parser.data
+    let size = parser.size
     var pos = parser.offset
     let negative = bytes[pos] == b'-'
     if (negative) {
         pos++
     }
-    if (pos == bytes.size || bytes[pos] < b'0' || bytes[pos] > b'9') {
+    if (pos == size) {
         return (false, 0)
     }
-    if (bytes[pos] == b'0' && pos + 1 < bytes.size) {
+    let d0 = bytes[pos] - b'0'
+    if (d0 > 9u8) {
+        return (false, 0)
+    }
+    if (d0 == 0u8 && pos + 1 < size) {
         let next = bytes[pos + 1]
         if (next >= b'0' && next <= b'9') {
             parser.offset = pos
@@ -402,11 +512,27 @@ func tryParseJsonIntFast(parser: JsonParser): (Bool, Int64) {
         }
     }
 
-    var result = UInt64(bytes[pos] - b'0')
+    let digitStart = pos
+    var result = UInt64(d0)
     pos++
-    while (pos < bytes.size) {
+    let fastLimit = if (digitStart + 18 < size) { digitStart + 18 } else { size }
+    while (pos < fastLimit) {
         let b = bytes[pos]
-        if (b < b'0' || b > b'9') {
+        let d = b - b'0'
+        if (d > 9u8) {
+            if (b == b'.' || b == b'e' || b == b'E') {
+                return (false, 0)
+            }
+            parser.offset = pos
+            return (true, if (negative) { -Int64(result) } else { Int64(result) })
+        }
+        result = result * 10u64 + UInt64(d)
+        pos++
+    }
+    while (pos < size) {
+        let b = bytes[pos]
+        let d = b - b'0'
+        if (d > 9u8) {
             if (b == b'.' || b == b'e' || b == b'E') {
                 return (false, 0)
             }
@@ -414,10 +540,10 @@ func tryParseJsonIntFast(parser: JsonParser): (Bool, Int64) {
         }
         // At most one final digit can exceed the signed limit. The
         // unsigned accumulator can hold that digit without overflow.
-        if (result > MAXABSVAL_I64 / 10) {
+        if (result > MAXABSVAL_I64 / 10u64) {
             return (false, 0)
         }
-        result = result * 10 + UInt64(b - b'0')
+        result = result * 10u64 + UInt64(d)
         pos++
     }
     if (result > MAXVAL_I64) {
@@ -590,18 +716,21 @@ func isHexNum(char: UInt8): Bool {
     return true
 }
 
+@OverflowWrapping
 func parseJsonRawString(parser: JsonParser): String {
     if (requireCurrentByte(parser) != b'\"') {
         throw JsonException("Failed to parse JSON string.")
     }
     let bytes = parser.data
+    let size = parser.size
     let start = parser.offset + 1
     var pos = start
-    while (pos < bytes.size) {
+    // Inline fast scan for short keys/strings (<= 16 bytes); longer spans jump to 8-byte SWAR C scanner.
+    let inlineEnd = if (start + 16 < size) { start + 16 } else { size }
+    while (pos < inlineEnd) {
         let b = bytes[pos]
         if (b == b'"') {
             parser.offset = pos + 1
-            // Both boundaries are ASCII quotes in the immutable input string.
             return unsafe { String.withRawData(bytes[start..pos]) }
         }
         if (b == b'\\' || b < 0x20) {
@@ -609,30 +738,43 @@ func parseJsonRawString(parser: JsonParser): String {
         }
         pos++
     }
+    if (pos == inlineEnd && pos < size) {
+        pos = scanJsonStringStopSwar(bytes, pos, size)
+        if (pos < size && bytes[pos] == b'"') {
+            parser.offset = pos + 1
+            return unsafe { String.withRawData(bytes[start..pos]) }
+        }
+    }
     parser.offset = pos
 
-    if (parser.offset >= parser.size) {
+    if (parser.offset >= size) {
         throw JsonException("Failed to parse JSON data.")
     }
 
-    var next = parser.data[parser.offset]
     var tmpStart = start
-    while (next != b'\"') {
+    while (true) {
+        let next = bytes[parser.offset]
+        if (next == b'\"') {
+            break
+        }
         // Control characters are not allowed unescaped inside a JSON string.
         if (next < 0x20) {
             throw UnescapedControlCharacter()
         }
         if (next == b'\\') {
-            parser.strCache.add(all: parser.data[tmpStart..parser.offset])
+            parser.strCache.add(all: bytes[tmpStart..parser.offset])
             parser.offset++
             handleEscape(parser)
             tmpStart = parser.offset + 1
         }
-        parser.offset++
-        next = requireCurrentByte(parser)
+        let nextStop = findJsonStringStop(bytes, parser.offset + 1, size)
+        parser.offset = nextStop
+        if (nextStop >= size) {
+            throw JsonException("Failed to parse JSON data.")
+        }
     }
+    parser.strCache.add(all: bytes[tmpStart..parser.offset])
     parser.offset++
-    parser.strCache.add(all: parser.data[tmpStart..parser.offset - 1])
     let res = unsafe { String.fromUtf8Unchecked(parser.strCache.getRawArray()[0..parser.strCache.size]) }
     parser.strCache.clear()
     return res
@@ -645,10 +787,22 @@ func parseJsonString(parser: JsonParser): JsonString {
 func getNextHexNum(parser: JsonParser): Byte {
     parser.offset++
     let byte = requireCurrentByte(parser)
-    if (!isHexNum(byte)) {
+    if (HEX_LUT[Int64(byte)] < 0i8) {
         throw JsonException("Failed to parse JSON data.")
     }
     return byte
+}
+
+@OverflowWrapping
+private func readHexU16(parser: JsonParser): UInt32 {
+    let b1 = getNextHexNum(parser)
+    let b2 = getNextHexNum(parser)
+    let b3 = getNextHexNum(parser)
+    let b4 = getNextHexNum(parser)
+    return (UInt32(HEX_LUT[Int64(b1)]) << 12) |
+        (UInt32(HEX_LUT[Int64(b2)]) << 8) |
+        (UInt32(HEX_LUT[Int64(b3)]) << 4) |
+        UInt32(HEX_LUT[Int64(b4)])
 }
 
 func handleEscape(parser: JsonParser): Unit {
@@ -662,21 +816,10 @@ func handleEscape(parser: JsonParser): Unit {
         case 'r' => parser.strCache.add(b'\r')
         case 't' => parser.strCache.add(b'\t')
         case 'u' =>
-            let byte1 = getNextHexNum(parser)
-            let byte2 = getNextHexNum(parser)
-            let byte3 = getNextHexNum(parser)
-            let byte4 = getNextHexNum(parser)
-            let arr: Array<Byte> = [b'\'', b'\\', b'u', b'{',
-                byte1, byte2, byte3, byte4, b'}', b'\'']
-            try {
-                let chr = unsafe { Rune.parse(String.fromUtf8Unchecked(arr)) }
-                if (UInt32(chr) <= 127) {
-                    parser.strCache.add(UInt8(UInt32(chr)))
-                } else {
-                    let str = chr.toString()
-                    unsafe { parser.strCache.add(all: str.rawData()) }
-                }
-            } catch (_: Exception) {
+            let rawNum1 = readHexU16(parser)
+            if (rawNum1 < 0xD800u32 || rawNum1 > 0xDFFFu32) {
+                appendUtf8CodePoint(parser.strCache, rawNum1)
+            } else {
                 parser.offset++
                 if (requireCurrentByte(parser) != b'\\') {
                     throw JsonException("Failed to parse JSON data.")
@@ -685,21 +828,14 @@ func handleEscape(parser: JsonParser): Unit {
                 if (requireCurrentByte(parser) != b'u') {
                     throw JsonException("Failed to parse JSON data.")
                 }
-                let byte5 = getNextHexNum(parser)
-                let byte6 = getNextHexNum(parser)
-                let byte7 = getNextHexNum(parser)
-                let byte8 = getNextHexNum(parser)
-                let str1 = unsafe { String.fromUtf8Unchecked([b'0', b'x', byte1, byte2, byte3, byte4]) }
-                let str2 = unsafe { String.fromUtf8Unchecked([b'0', b'x', byte5, byte6, byte7, byte8]) }
-                let rawNum1 = UInt32.parse(str1)
-                let rawNum2 = UInt32.parse(str2)
+                let rawNum2 = readHexU16(parser)
                 if (!isHighSurrogate(rawNum1) || !isLowSurrogate(rawNum2)) {
                     throw JsonException("Failed to parse JSON data.")
                 }
-                let num1 = rawNum1 & 0b0000001111111111
-                let num2 = rawNum2 & 0b0000001111111111
-                let str = Rune((((UInt32(num1)) << 10) | (UInt32(num2))) + 0x10000).toString()
-                unsafe { parser.strCache.add(all: str.rawData()) }
+                let num1 = rawNum1 & 0x3FFu32
+                let num2 = rawNum2 & 0x3FFu32
+                let cp = ((num1 << 10) | num2) + 0x10000u32
+                appendUtf8CodePoint(parser.strCache, cp)
             }
         case _ => throw JsonException("Failed to parse JSON string.")
     }

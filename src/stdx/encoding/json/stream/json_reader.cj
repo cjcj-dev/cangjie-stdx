@@ -15,6 +15,12 @@ import std.time.*
 @FastNative
 foreign func CJ_ReadString(buffer: CPointer<Byte>, left: Int64, right: Int64): Int64
 
+@FastNative
+foreign func CJ_JSON_StreamFindStringStop(buffer: CPointer<Byte>, from: Int64, end: Int64): Int64
+
+@FastNative
+foreign func CJ_JSON_StreamFindStructural(buffer: CPointer<Byte>, from: Int64, end: Int64): Int64
+
 const HIGH_1_UInt8: UInt8 = 0b10000000 // 0x80
 const HIGH_3_UInt8: UInt8 = 0b11100000 // 0xe0
 const HIGH_4_UInt8: UInt8 = 0b11110000 // 0xf0
@@ -519,10 +525,30 @@ public class JsonReader {
      */
     @OverflowWrapping
     func nextNonJsonWhitespace(): Byte {
+        if (availLen > 0) {
+            let b0 = buffer[index]
+            if (b0 > b' ') {
+                return b0
+            }
+        }
         checkBuffer()
-        while (isJsonWhiteSpace(buffer[index])) {
-            availLen--
-            index++
+        let buf = buffer
+        while (true) {
+            var idx = index
+            var rem = availLen
+            while (rem > 0) {
+                let b = buf[idx]
+                if (b == b' ' || b == b'\t' || b == b'\n' || b == b'\r') {
+                    idx++
+                    rem--
+                } else {
+                    index = idx
+                    availLen = rem
+                    return b
+                }
+            }
+            index = idx
+            availLen = 0
             checkBuffer()
         }
         return buffer[index]
@@ -534,20 +560,37 @@ public class JsonReader {
      */
     @OverflowWrapping
     func tryNextNonJsonWhitespace(): Option<Byte> {
-        do {
+        if (availLen > 0) {
+            let b0 = buffer[index]
+            if (b0 > b' ') {
+                return b0
+            }
+        }
+        let buf = buffer
+        while (true) {
             if (availLen <= 0) {
                 fillInBuf()
                 if (availLen <= 0) {
                     return None
                 }
             }
-            if (!isJsonWhiteSpace(buffer[index])) {
-                break
+            var idx = index
+            var rem = availLen
+            while (rem > 0) {
+                let b = buf[idx]
+                if (b == b' ' || b == b'\t' || b == b'\n' || b == b'\r') {
+                    idx++
+                    rem--
+                } else {
+                    index = idx
+                    availLen = rem
+                    return b
+                }
             }
-            availLen--
-            index++
-        } while (true)
-        return buffer[index]
+            index = idx
+            availLen = 0
+        }
+        return None
     }
 
     @OverflowWrapping
@@ -590,7 +633,8 @@ public class JsonReader {
     @OverflowWrapping
     private static func findStringStop(buf: Array<Byte>, from: Int64, end: Int64): Int64 {
         var i = from
-        while (i < end) {
+        let inlineEnd = if (from + 16 < end) { from + 16 } else { end }
+        while (i < inlineEnd) {
             let b = buf[i]
             if (b == b'\\') {
                 if (i + 1 >= end || buf[i + 1] < 0x20) {
@@ -604,14 +648,25 @@ public class JsonReader {
             }
             i++
         }
-        return end
+        if (i >= end) {
+            return end
+        }
+        unsafe {
+            let handle = acquireArrayRawData<Byte>(buf)
+            try {
+                return CJ_JSON_StreamFindStringStop(handle.pointer, i, end)
+            } finally {
+                releaseArrayRawData(handle)
+            }
+        }
     }
 
     // Returns the first quote, backslash, brace or bracket in buf[from..end), or `end`.
     @OverflowWrapping
     private static func findStructural(buf: Array<Byte>, from: Int64, end: Int64): Int64 {
         var i = from
-        while (i < end) {
+        let inlineEnd = if (from + 16 < end) { from + 16 } else { end }
+        while (i < inlineEnd) {
             let b = buf[i]
             let folded = b | 0x20 // maps '[' to '{' and ']' to '}'
             if (folded == b'{' || folded == b'}' || b == b'"' || b == b'\\') {
@@ -619,7 +674,17 @@ public class JsonReader {
             }
             i++
         }
-        return end
+        if (i >= end) {
+            return end
+        }
+        unsafe {
+            let handle = acquireArrayRawData<Byte>(buf)
+            try {
+                return CJ_JSON_StreamFindStructural(handle.pointer, i, end)
+            } finally {
+                releaseArrayRawData(handle)
+            }
+        }
     }
 
     // Consumes the control character or unresolved backslash that findStringStop stopped at.
@@ -887,38 +952,71 @@ public class JsonReader {
     @OverflowWrapping
     func readStringQuoted(): String {
         var breakIndex = 0
+        let buf = buffer
         while (true) {
             checkBuffer()
-            breakIndex = index
-            unsafe {
-                let handle = acquireArrayRawData<Byte>(buffer)
-                try {
-                    breakIndex = CJ_ReadString(handle.pointer, index, index + availLen)
-                } finally {
-                    releaseArrayRawData(handle)
+            let limit = index + availLen
+            // Inline fast path for short ASCII keys/strings (<= 16 bytes) avoids pinning/FFI overhead.
+            var pos = index
+            let inlineEnd = if (pos + 16 < limit) { pos + 16 } else { limit }
+            while (pos < inlineEnd) {
+                let b = buf[pos]
+                if (b >= 0x80 || b < 0x20 || b == b'"' || b == b'\\') {
+                    break
+                }
+                pos++
+            }
+            if (pos < inlineEnd) {
+                let c = buf[pos]
+                if (c == b'"' || c == b'\\') {
+                    breakIndex = pos
+                } else if (c < 0x20) {
+                    breakIndex = JSON_STRING_CONTROL_CHARACTER_INDEX
+                } else {
+                    unsafe {
+                        let handle = acquireArrayRawData<Byte>(buf)
+                        try {
+                            breakIndex = CJ_ReadString(handle.pointer, pos, limit)
+                        } finally {
+                            releaseArrayRawData(handle)
+                        }
+                    }
+                }
+            } else if (pos == limit) {
+                breakIndex = limit
+            } else {
+                // Longer span (> 16 bytes): dispatch to 16-byte unrolled 8-byte SWAR C scanner.
+                unsafe {
+                    let handle = acquireArrayRawData<Byte>(buf)
+                    try {
+                        breakIndex = CJ_ReadString(handle.pointer, pos, limit)
+                    } finally {
+                        releaseArrayRawData(handle)
+                    }
                 }
             }
-            if (breakIndex == index + availLen) { // read till the end of buffer, fill buffer and continue
-                stringBuffer.appendAll(buffer[index..breakIndex])
+
+            if (breakIndex == limit) { // read till the end of buffer, fill buffer and continue
+                stringBuffer.appendAll(buf[index..breakIndex])
                 availLen = 0
             // and continue
             } else if (breakIndex == JSON_STRING_CONTROL_CHARACTER_INDEX) {
                 throw IllegalStateException(INVALID_JSON_STRING_CONTROL_CHARACTER)
             } else if (breakIndex < 0) { // utf 8 check err
                 throw IllegalStateException("Invalid UTF-8 byte sequence.")
-            } else if (buffer[breakIndex] == b'\\') { // read till some character need escape
-                stringBuffer.appendAll(buffer[index..breakIndex])
+            } else if (buf[breakIndex] == b'\\') { // read till some character need escape
+                stringBuffer.appendAll(buf[index..breakIndex])
                 availLen = availLen - (breakIndex - index) - 1
                 index = breakIndex + 1
                 handleEscape()
             // and continue
-            } else if (buffer[breakIndex] == b'\"') { // end of read string, break
+            } else if (buf[breakIndex] == b'\"') { // end of read string, break
                 break
             } else { // unexpected end of an utf-8 sequence
-                stringBuffer.appendAll(buffer[index..breakIndex])
+                stringBuffer.appendAll(buf[index..breakIndex])
                 availLen = availLen - (breakIndex - index)
                 index = breakIndex
-                let utf8Size = utf8SizeUnchecked(buffer[breakIndex])
+                let utf8Size = utf8SizeUnchecked(buf[breakIndex])
                 if (utf8Size == 1 || utf8Size > 4) {
                     throw IllegalStateException("Invalid UTF-8 byte sequence.")
                 }
@@ -928,14 +1026,14 @@ public class JsonReader {
         }
 
         if (stringBuffer.size > 0) { // if buffered, append data left and return all
-            stringBuffer.appendAll(buffer[index..breakIndex])
+            stringBuffer.appendAll(buf[index..breakIndex])
             availLen = availLen - (breakIndex - index) - 1
             index = breakIndex + 1
             let result = unsafe { String.fromUtf8Unchecked(stringBuffer.data[0..stringBuffer.size]) }
             stringBuffer.clear()
             return result
         } else { // return data directly
-            let result = unsafe { String.fromUtf8Unchecked(buffer[index..breakIndex]) }
+            let result = unsafe { String.fromUtf8Unchecked(buf[index..breakIndex]) }
             availLen = availLen - (breakIndex - index) - 1
             index = breakIndex + 1
             return result
@@ -1034,6 +1132,7 @@ public class JsonReader {
     @OverflowWrapping
     private func readUIntDecimal(result!: UInt64 = 0): (UInt64, Bool) {
         var res = result
+        let buf = buffer
         while (true) {
             if (availLen <= 0) {
                 fillInBuf()
@@ -1041,21 +1140,33 @@ public class JsonReader {
                     break
                 }
             }
-            let nextByte = buffer[index]
-            if (!isDecimalDigit(nextByte)) {
-                break
+            var idx = index
+            var rem = availLen
+            while (rem > 0) {
+                let d = buf[idx] - b'0'
+                if (d > 9u8) {
+                    index = idx
+                    availLen = rem
+                    return (res, false)
+                }
+                let digit = UInt64(d)
+                if (res > DECIMAL_OVERFLOW_LIMIT_UI64) {
+                    index = idx
+                    availLen = rem
+                    return (0, true)
+                }
+                res = res * 10u64
+                if (MAXVAL_UI64 - res < digit) {
+                    index = idx
+                    availLen = rem
+                    return (0, true)
+                }
+                res += digit
+                idx++
+                rem--
             }
-            let digit = UInt64(nextByte - b'0')
-            if (res > DECIMAL_OVERFLOW_LIMIT_UI64) {
-                return (0, true)
-            }
-            res = res * 10
-            if (MAXVAL_UI64 - res < digit) {
-                return (0, true)
-            }
-            res += digit
-            index++
-            availLen--
+            index = idx
+            availLen = 0
         }
         // Lazy boundary handling: stop at the first non-digit and return the
         // prefix. What follows is the next token-level read's problem

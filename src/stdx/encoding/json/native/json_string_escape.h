@@ -24,5 +24,6 @@ int64_t CJ_JSON_WriteBufferAppendUint(uint8_t* buffer, const uint64_t num);
 
 // Optimized: Parse Float64 directly from byte array without creating temporary string
 double CJ_JSON_ParseFloat64(const uint8_t* data, int64_t start, int64_t end);
+int64_t CJ_JSON_ScanStringStop(const uint8_t* data, int64_t from, int64_t size);
 
 #endif

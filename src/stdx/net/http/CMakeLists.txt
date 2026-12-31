@@ -72,6 +72,7 @@ set(HTTP_SRCS
         str.cj
         stream_client.cj
         stream_server2_0.cj
+        timer_wheel.cj
         transport.cj
         utils.cj
         utils2_0.cj

@@ -270,11 +270,208 @@ private unsafe func copyNative(dst: CPointer<Byte>, data: Array<Byte>): Unit {
     }
 }
 
-// Offsets into a single READ_CHUNK_SIZE window, relative to the head.
-// Scratch contains no references to request data and is overwritten on
-// every scan. A reader drops it with the window on idle or detach.
+// Offsets and pre-resolved known header slot ID into a single READ_CHUNK_SIZE window.
+// Scratch contains no references to request data and is overwritten on every scan.
 struct FieldSpan {
-    FieldSpan(let colon: UInt16, let beg: UInt16, let last: UInt16, let end: UInt16) {}
+    FieldSpan(let colon: UInt16, let beg: UInt16, let last: UInt16, let end: UInt16, let id: Int8) {}
+}
+
+// Zero-copy parsed HTTP/1.1 request head summary produced in a single byte-slice scan.
+struct ParsedRequestHead {
+    ParsedRequestHead(
+        let start: Int64,
+        let headEnd: Int64,
+        let firstSp: Int64,
+        let secondSp: Int64,
+        let method: String,
+        let version: Protocol,
+        let fieldCount: Int64,
+        let headerMask: UInt64,
+        let ascii: Bool,
+        let simpleOrigin: Bool
+    ) {}
+}
+
+// Single-pass zero-copy HTTP/1.1 request-line and header scanner over a byte slice.
+// Validates RFC 9112 strict CRLF, token names, field values, max header size, and max count,
+// while tracking 64-bit headerMask and per-field known slot IDs in one pass.
+@OverflowWrapping
+func parseRequestHeadBytes(buf: Array<Byte>, startOffset: Int64, endOffset: Int64,
+    maxHeaderSize: Int64, spans: Array<FieldSpan>): ?ParsedRequestHead {
+    let lut = HTTP_CHAR_LUT
+    var start = startOffset
+    if (start + 2 <= endOffset && buf[start] == CR && buf[start + 1] == LF) {
+        start += 2
+    }
+    let lineLimit = min(endOffset, start + MAX_LINE_SIZE)
+    if (start >= lineLimit) {
+        return None
+    }
+    // Fast-path common HTTP/1.1 methods with direct byte checks.
+    var first = start
+    var methodLit = ""
+    let rem = lineLimit - start
+    if (rem >= 4) {
+        let b0 = buf[start]
+        let b1 = buf[start + 1]
+        let b2 = buf[start + 2]
+        let b3 = buf[start + 3]
+        if (b0 == b'G' && b1 == b'E' && b2 == b'T' && b3 == WS) {
+            first = start + 3
+            methodLit = "GET"
+        } else if (b0 == b'P' && b1 == b'O' && b2 == b'S' && b3 == b'T' && rem >= 5 && buf[start + 4] == WS) {
+            first = start + 4
+            methodLit = "POST"
+        } else if (b0 == b'P' && b1 == b'U' && b2 == b'T' && b3 == WS) {
+            first = start + 3
+            methodLit = "PUT"
+        } else if (b0 == b'H' && b1 == b'E' && b2 == b'A' && b3 == b'D' && rem >= 5 && buf[start + 4] == WS) {
+            first = start + 4
+            methodLit = "HEAD"
+        } else if (b0 == b'D' && b1 == b'E' && b2 == b'L' && b3 == b'E' && rem >= 7 &&
+            buf[start + 4] == b'T' && buf[start + 5] == b'E' && buf[start + 6] == WS) {
+            first = start + 6
+            methodLit = "DELETE"
+        } else if (b0 == b'P' && b1 == b'A' && b2 == b'T' && b3 == b'C' && rem >= 6 &&
+            buf[start + 4] == b'H' && buf[start + 5] == WS) {
+            first = start + 5
+            methodLit = "PATCH"
+        } else if (b0 == b'O' && b1 == b'P' && b2 == b'T' && b3 == b'I' && rem >= 8 &&
+            buf[start + 4] == b'O' && buf[start + 5] == b'N' && buf[start + 6] == b'S' && buf[start + 7] == WS) {
+            first = start + 7
+            methodLit = "OPTIONS"
+        }
+    }
+    if (first == start) {
+        while (first < lineLimit && (lut[Int64(buf[first])] & CHAR_TOKEN) != 0) {
+            first++
+        }
+        if (first == start || first - start > MAX_METHOD_SIZE || first >= lineLimit || buf[first] != WS) {
+            return None
+        }
+    }
+    var second = first + 1
+    var ascii = true
+    var simpleOrigin = (!methodLit.isEmpty() && second < lineLimit && buf[second] == b'/')
+    if (second < lineLimit && buf[second] == b'/') {
+        var prev: Byte = b'/'
+        second++
+        while (second < lineLimit) {
+            let b = buf[second]
+            let flags = lut[Int64(b)]
+            if ((flags & CHAR_TARGET_ASCII) != 0) {
+                if (simpleOrigin && (flags & CHAR_SIMPLE_PATH) == 0) {
+                    if ((b != b'/' && b != b'.') || prev == b'/') {
+                        simpleOrigin = false
+                    }
+                }
+                prev = b
+                second++
+                continue
+            }
+            if (b == WS) {
+                break
+            }
+            if (b >= 0x80) {
+                ascii = false
+                simpleOrigin = false
+                prev = b
+                second++
+                continue
+            }
+            return None
+        }
+    } else {
+        simpleOrigin = false
+        while (second < lineLimit) {
+            let b = buf[second]
+            let flags = lut[Int64(b)]
+            if ((flags & CHAR_TARGET_ASCII) != 0) {
+                second++
+                continue
+            }
+            if (b == WS) {
+                break
+            }
+            if (b >= 0x80) {
+                ascii = false
+                second++
+                continue
+            }
+            return None
+        }
+    }
+    if (second == first + 1 || second + 11 > lineLimit ||
+        buf[second + 1] != b'H' || buf[second + 2] != b'T' || buf[second + 3] != b'T' ||
+        buf[second + 4] != b'P' || buf[second + 5] != b'/' || buf[second + 6] != b'1' ||
+        buf[second + 7] != b'.' || buf[second + 9] != CR || buf[second + 10] != LF) {
+        return None
+    }
+    let version = match (buf[second + 8]) {
+        case b'1' => http11
+        case b'0' => http10
+        case _ => return None
+    }
+    var pos = second + 11
+    var total = 0
+    var count = 0
+    var mask: UInt64 = 0u64
+    while (true) {
+        let fLimit = min(endOffset, pos + MAX_LINE_SIZE)
+        if (pos + 2 > fLimit) {
+            return None
+        }
+        if (buf[pos] == CR && buf[pos + 1] == LF) {
+            pos += 2
+            break
+        }
+        var colon = pos
+        while (colon < fLimit && (lut[Int64(buf[colon])] & CHAR_TOKEN) != 0) {
+            colon++
+        }
+        if (colon == pos || colon >= fLimit || buf[colon] != SYMBOL_COLON) {
+            return None
+        }
+        let (id, maskBit) = identifyHeaderSlice(buf, pos, colon - pos)
+        var beg = colon + 1
+        while (beg < fLimit && (lut[Int64(buf[beg])] & CHAR_OWS) != 0) {
+            beg++
+        }
+        var end = beg
+        while (end < fLimit) {
+            let flags = lut[Int64(buf[end])]
+            if ((flags & CHAR_ASCII_VALUE) != 0) {
+                end++
+                continue
+            }
+            if ((flags & CHAR_FIELD_VALUE) != 0) {
+                ascii = false
+                end++
+                continue
+            }
+            break
+        }
+        if (end + 2 > fLimit || buf[end] != CR || buf[end + 1] != LF) {
+            return None
+        }
+        var last = end
+        while (last > beg && (lut[Int64(buf[last - 1])] & CHAR_OWS) != 0) {
+            last--
+        }
+        total += (colon - pos) + 1 + (last - beg)
+        if (count == spans.size || (maxHeaderSize != 0 && total >= maxHeaderSize)) {
+            return None
+        }
+        if (id == HDR_HOST && (mask & HDR_MASK_HOST) != 0u64) {
+            mask |= HDR_MASK_DUPLICATE_HOST
+        }
+        mask |= maskBit
+        spans[count] = FieldSpan(UInt16(colon - start), UInt16(beg - start),
+            UInt16(last - start), UInt16(end - start), Int8(id))
+        count++
+        pos = end + 2
+    }
+    return Some(ParsedRequestHead(start, pos, first, second, methodLit, version, count, mask, ascii, simpleOrigin))
 }
 
 class BufferedReader {
@@ -285,6 +482,9 @@ class BufferedReader {
     var tcp: ?TcpSocket = None
     var curRead: Int64 = 0
     var curWrite: Int64 = 0
+    var lastHeaderMask: UInt64 = 0u64
+    var lastSimpleOrigin: Bool = false
+    var lastMethod: String = ""
 
     var _logger: ?Logger = None
 
@@ -374,96 +574,182 @@ class BufferedReader {
     // These probes never publish a pointer or move curRead on failure.
     // Incomplete lines, non-TCP transports and invalid input go through
     // readLine for accumulation, size limits and the original diagnostics.
-    private func scanRequestLine(p: CPointer<Byte>, start: Int64): ?(Int64, Int64, Protocol, Bool) {
+    @OverflowWrapping
+    private func scanRequestLine(p: CPointer<Byte>, start: Int64): ?(Int64, Int64, String, Protocol, Bool, Bool) {
+        let lut = HTTP_CHAR_LUT
         let limit = min(curWrite, start + MAX_LINE_SIZE)
+        if (start >= limit) {
+            return None
+        }
         var first = start
+        var methodLit = ""
         var ascii = true
         unsafe {
-            while (first < limit && isHttpTokenByte(p.read(first))) {
-                first++
-            }
-            if (first == start || first - start > MAX_METHOD_SIZE || first >= limit || p.read(first) != WS) {
-                return None
-            }
-            var second = first + 1
-            while (second < limit) {
-                let b = p.read(second)
-                if (b == WS) {
-                    break
+            let rem = limit - start
+            if (rem >= 4) {
+                let b0 = p.read(start)
+                let b1 = p.read(start + 1)
+                let b2 = p.read(start + 2)
+                let b3 = p.read(start + 3)
+                if (b0 == b'G' && b1 == b'E' && b2 == b'T' && b3 == WS) {
+                    first = start + 3
+                    methodLit = "GET"
+                } else if (b0 == b'P' && b1 == b'O' && b2 == b'S' && b3 == b'T' && rem >= 5 && p.read(start + 4) == WS) {
+                    first = start + 4
+                    methodLit = "POST"
+                } else if (b0 == b'P' && b1 == b'U' && b2 == b'T' && b3 == WS) {
+                    first = start + 3
+                    methodLit = "PUT"
+                } else if (b0 == b'H' && b1 == b'E' && b2 == b'A' && b3 == b'D' && rem >= 5 && p.read(start + 4) == WS) {
+                    first = start + 4
+                    methodLit = "HEAD"
+                } else if (b0 == b'D' && b1 == b'E' && b2 == b'L' && b3 == b'E' && rem >= 7 &&
+                    p.read(start + 4) == b'T' && p.read(start + 5) == b'E' && p.read(start + 6) == WS) {
+                    first = start + 6
+                    methodLit = "DELETE"
+                } else if (b0 == b'P' && b1 == b'A' && b2 == b'T' && b3 == b'C' && rem >= 6 &&
+                    p.read(start + 4) == b'H' && p.read(start + 5) == WS) {
+                    first = start + 5
+                    methodLit = "PATCH"
+                } else if (b0 == b'O' && b1 == b'P' && b2 == b'T' && b3 == b'I' && rem >= 8 &&
+                    p.read(start + 4) == b'O' && p.read(start + 5) == b'N' && p.read(start + 6) == b'S' &&
+                    p.read(start + 7) == WS) {
+                    first = start + 7
+                    methodLit = "OPTIONS"
                 }
-                if (b < 0x21 || b == 0x7F) {
+            }
+            if (first == start) {
+                while (first < limit && (lut[Int64(p.read(first))] & CHAR_TOKEN) != 0) {
+                    first++
+                }
+                if (first == start || first - start > MAX_METHOD_SIZE || first >= limit || p.read(first) != WS) {
                     return None
                 }
-                ascii = ascii && b < 128
+            }
+            var second = first + 1
+            var simpleOrigin = (!methodLit.isEmpty() && second < limit && p.read(second) == b'/')
+            if (second < limit && p.read(second) == b'/') {
+                var prev: Byte = b'/'
                 second++
+                while (second < limit) {
+                    let b = p.read(second)
+                    let flags = lut[Int64(b)]
+                    if ((flags & CHAR_TARGET_ASCII) != 0) {
+                        if (simpleOrigin && (flags & CHAR_SIMPLE_PATH) == 0) {
+                            if ((b != b'/' && b != b'.') || prev == b'/') {
+                                simpleOrigin = false
+                            }
+                        }
+                        prev = b
+                        second++
+                        continue
+                    }
+                    if (b == WS) {
+                        break
+                    }
+                    if (b >= 0x80) {
+                        ascii = false
+                        simpleOrigin = false
+                        prev = b
+                        second++
+                        continue
+                    }
+                    return None
+                }
+            } else {
+                simpleOrigin = false
+                while (second < limit) {
+                    let b = p.read(second)
+                    let flags = lut[Int64(b)]
+                    if ((flags & CHAR_TARGET_ASCII) != 0) {
+                        second++
+                        continue
+                    }
+                    if (b == WS) {
+                        break
+                    }
+                    if (b >= 0x80) {
+                        ascii = false
+                        second++
+                        continue
+                    }
+                    return None
+                }
             }
-            // SP, eight version bytes and CRLF must all be in this window.
+            // SP, eight version bytes ("HTTP/1.x") and CRLF must all be in this window.
             if (second == first + 1 || second + 11 > limit ||
-                p.read(second + 9) != CR || p.read(second + 10) != LF) {
-                return None
-            }
-            let prefix = Str("HTTP/1.")
-            for (i in 0..prefix.size where p.read(second + 1 + i) != prefix[i]) {
+                p.read(second + 1) != b'H' || p.read(second + 2) != b'T' || p.read(second + 3) != b'T' ||
+                p.read(second + 4) != b'P' || p.read(second + 5) != b'/' || p.read(second + 6) != b'1' ||
+                p.read(second + 7) != b'.' || p.read(second + 9) != CR || p.read(second + 10) != LF) {
                 return None
             }
             let version = match (p.read(second + 8)) {
-                case b'0' => http10
                 case b'1' => http11
+                case b'0' => http10
                 case _ => return None
             }
-            return (first, second, version, ascii)
+            return (first, second, methodLit, version, ascii, simpleOrigin)
         }
     }
 
     func tryRequestLine(): ?(String, String, String, Protocol) {
         let w = window ?? return None
         let start = curRead
-        let (first, second, version, ascii) = scanRequestLine(w.ptr, start) ?? return None
+        let (first, second, methodLit, version, ascii, _) = scanRequestLine(w.ptr, start) ?? return None
         let text = w.ownedText(start, second + 9, ascii) ?? return None
         curRead = second + 11
-        return (text, text[..first - start], text[first + 1 - start..second - start], version)
+        let method = if (!methodLit.isEmpty()) { methodLit } else { text[..first - start] }
+        return (text, method, text[first + 1 - start..second - start], version)
     }
 
-    // Return colon, trimmed value bounds and CR offset. An empty line
-    // has all offsets equal to start. No continuation line is a token.
-    private func scanField(p: CPointer<Byte>, start: Int64): ?(Int64, Int64, Int64, Int64, Bool) {
+    // Return colon, trimmed value bounds, CR offset, ascii flag, known header id, and 64-bit mask bit.
+    // An empty line has all offsets equal to start. No continuation line is a token.
+    @OverflowWrapping
+    private func scanField(p: CPointer<Byte>, start: Int64): ?(Int64, Int64, Int64, Int64, Bool, Int64, UInt64) {
+        let lut = HTTP_CHAR_LUT
         let limit = min(curWrite, start + MAX_LINE_SIZE)
         if (start + 2 > limit) {
             return None
         }
         unsafe {
             if (p.read(start) == CR && p.read(start + 1) == LF) {
-                return (start, start, start, start, true)
+                return (start, start, start, start, true, HDR_CUSTOM, 0u64)
             }
             var colon = start
-            while (colon < limit && isHttpTokenByte(p.read(colon))) {
+            while (colon < limit && (lut[Int64(p.read(colon))] & CHAR_TOKEN) != 0) {
                 colon++
             }
             if (colon == start || colon >= limit || p.read(colon) != SYMBOL_COLON) {
                 return None
             }
+            let (id, maskBit) = identifyHeaderRaw(p, start, colon - start)
             var beg = colon + 1
-            while (beg < limit && (p.read(beg) == WS || p.read(beg) == b'\t')) {
+            while (beg < limit && (lut[Int64(p.read(beg))] & CHAR_OWS) != 0) {
                 beg++
             }
             var end = beg
             var ascii = true
             while (end < limit) {
-                let b = p.read(end)
-                if (!checkValueBytes(b)) {
-                    break
+                let flags = lut[Int64(p.read(end))]
+                if ((flags & CHAR_ASCII_VALUE) != 0) {
+                    end++
+                    continue
                 }
-                ascii = ascii && b < 128
-                end++
+                if ((flags & CHAR_FIELD_VALUE) != 0) {
+                    ascii = false
+                    end++
+                    continue
+                }
+                break
             }
             if (end + 2 > limit || p.read(end) != CR || p.read(end + 1) != LF) {
                 return None
             }
             var last = end
-            while (last > beg && (p.read(last - 1) == WS || p.read(last - 1) == b'\t')) {
+            while (last > beg && (lut[Int64(p.read(last - 1))] & CHAR_OWS) != 0) {
                 last--
             }
-            return (colon, beg, last, end, ascii)
+            return (colon, beg, last, end, ascii, id, maskBit)
         }
     }
 
@@ -471,7 +757,7 @@ class BufferedReader {
         let w = window ?? return None
         let start = curRead
         let p = w.ptr
-        let (colon, beg, last, end, ascii) = scanField(p, start) ?? return None
+        let (colon, beg, last, end, ascii, id, _) = scanField(p, start) ?? return None
         if (end == start) {
             curRead += 2
             return (Str.empty, HDR_CUSTOM, "", "")
@@ -482,7 +768,17 @@ class BufferedReader {
             let offset = if (debug) { start } else { beg }
             let text = w.ownedText(offset, if (debug) { end } else { last }, ascii) ?? return None
             let value = if (debug) { text[beg - start..last - start] } else { text }
-            let (name, id) = nativeHeaderName(p + start, colon - start)
+            let name = if (id >= 0) {
+                Str(headerNames[id])
+            } else {
+                let lower = ASCII_LOWER_LUT
+                let nameLen = colon - start
+                let key = Array<Byte>(nameLen, repeat: 0)
+                for (i in 0..nameLen) {
+                    key[i] = lower[Int64(p.read(start + i))]
+                }
+                Str(key)
+            }
             curRead = end + 2
             return (name, id, value, text)
         }
@@ -498,15 +794,16 @@ class BufferedReader {
         if (start + 2 <= curWrite && unsafe { p.read(start) == CR && p.read(start + 1) == LF }) {
             start += 2
         }
-        let (first, second, version, lineAscii) = scanRequestLine(p, start) ?? return None
-        let fields = spans ?? Array<FieldSpan>(DEFAULT_MAX_HEADER_COUNT, repeat: FieldSpan(0, 0, 0, 0))
+        let (first, second, methodLit, version, lineAscii, simpleOrigin) = scanRequestLine(p, start) ?? return None
+        let fields = spans ?? Array<FieldSpan>(DEFAULT_MAX_HEADER_COUNT, repeat: FieldSpan(0, 0, 0, 0, Int8(HDR_CUSTOM)))
         spans = fields
         var ascii = lineAscii
         var pos = second + 11
         var total = 0
         var count = 0
+        var mask: UInt64 = 0u64
         while (true) {
-            let (colon, beg, last, end, fieldAscii) = scanField(p, pos) ?? return None
+            let (colon, beg, last, end, fieldAscii, id, maskBit) = scanField(p, pos) ?? return None
             if (end == pos) {
                 pos += 2
                 break
@@ -515,8 +812,12 @@ class BufferedReader {
             if (count == fields.size || (maxSize != 0 && total >= maxSize)) {
                 return None
             }
+            if (id == HDR_HOST && (mask & HDR_MASK_HOST) != 0u64) {
+                mask |= HDR_MASK_DUPLICATE_HOST
+            }
+            mask |= maskBit
             fields[count] = FieldSpan(UInt16(colon - start), UInt16(beg - start),
-                UInt16(last - start), UInt16(end - start))
+                UInt16(last - start), UInt16(end - start), Int8(id))
             count++
             ascii = ascii && fieldAscii
             pos = end + 2
@@ -536,6 +837,9 @@ class BufferedReader {
         // Already validated in place, so ownedText can skip its UTF-8 pass.
         let text = w.ownedText(start, pos, true) ?? return None
         curRead = pos
+        lastHeaderMask = mask
+        lastSimpleOrigin = simpleOrigin
+        lastMethod = methodLit
         return (text, first - start, second - start, version, fields[..count])
     }
 

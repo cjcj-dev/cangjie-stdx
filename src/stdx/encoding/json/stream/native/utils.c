@@ -54,10 +54,158 @@ static _locale_t get_c_numeric_locale(void)
 }
 #endif
 
+#if defined(__BYTE_ORDER__) && defined(__ORDER_LITTLE_ENDIAN__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+static inline uint64_t swar_ascii_str_stop(uint64_t w)
+{
+    uint64_t q = w ^ 0x2222222222222222ULL;
+    uint64_t b = w ^ 0x5C5C5C5C5C5C5C5CULL;
+    uint64_t ctrl = (w - 0x2020202020202020ULL) & ~w;
+    return (w | ctrl | ((q - 0x0101010101010101ULL) & ~q) | ((b - 0x0101010101010101ULL) & ~b))
+         & 0x8080808080808080ULL;
+}
+
+static inline uint64_t swar_syntax_str_stop(uint64_t w)
+{
+    uint64_t q = w ^ 0x2222222222222222ULL;
+    uint64_t b = w ^ 0x5C5C5C5C5C5C5C5CULL;
+    uint64_t ctrl = (w - 0x2020202020202020ULL) & ~w;
+    return (ctrl | ((q - 0x0101010101010101ULL) & ~q) | ((b - 0x0101010101010101ULL) & ~b))
+         & 0x8080808080808080ULL;
+}
+
+static inline uint64_t swar_structural_stop(uint64_t w)
+{
+    uint64_t q = w ^ 0x2222222222222222ULL;
+    uint64_t b = w ^ 0x5C5C5C5C5C5C5C5CULL;
+    uint64_t folded = w | 0x2020202020202020ULL;
+    uint64_t lb = folded ^ 0x7B7B7B7B7B7B7B7BULL;
+    uint64_t rb = folded ^ 0x7D7D7D7D7D7D7D7DULL;
+    return (((q - 0x0101010101010101ULL) & ~q)
+          | ((b - 0x0101010101010101ULL) & ~b)
+          | ((lb - 0x0101010101010101ULL) & ~lb)
+          | ((rb - 0x0101010101010101ULL) & ~rb)) & 0x8080808080808080ULL;
+}
+#endif
+
+extern int64_t CJ_JSON_StreamFindStringStop(const uint8_t* str, int64_t from, int64_t end)
+{
+    int64_t i = from;
+    while (i < end) {
+#if defined(__BYTE_ORDER__) && defined(__ORDER_LITTLE_ENDIAN__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+        while (i + 16 <= end) {
+            uint64_t w0, w1;
+            memcpy(&w0, str + i, 8);
+            memcpy(&w1, str + i + 8, 8);
+            uint64_t h0 = swar_syntax_str_stop(w0);
+            uint64_t h1 = swar_syntax_str_stop(w1);
+            if ((h0 | h1) != 0) {
+                i += (h0 != 0) ? (int64_t)(__builtin_ctzll(h0) >> 3)
+                               : (8 + (int64_t)(__builtin_ctzll(h1) >> 3));
+                goto check_byte;
+            }
+            i += 16;
+        }
+        while (i + 8 <= end) {
+            uint64_t w;
+            memcpy(&w, str + i, 8);
+            uint64_t h = swar_syntax_str_stop(w);
+            if (h != 0) {
+                i += (int64_t)(__builtin_ctzll(h) >> 3);
+                goto check_byte;
+            }
+            i += 8;
+        }
+        if (i >= end) {
+            return end;
+        }
+check_byte:;
+#endif
+        uint8_t c = str[i];
+        if (c == '\\') {
+            if (i + 1 >= end || str[i + 1] < 0x20) {
+                return i;
+            }
+            i += 2;
+            continue;
+        }
+        if (c == '"' || c < 0x20) {
+            return i;
+        }
+        i++;
+    }
+    return end;
+}
+
+extern int64_t CJ_JSON_StreamFindStructural(const uint8_t* str, int64_t from, int64_t end)
+{
+    int64_t i = from;
+#if defined(__BYTE_ORDER__) && defined(__ORDER_LITTLE_ENDIAN__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+    while (i + 16 <= end) {
+        uint64_t w0, w1;
+        memcpy(&w0, str + i, 8);
+        memcpy(&w1, str + i + 8, 8);
+        uint64_t h0 = swar_structural_stop(w0);
+        uint64_t h1 = swar_structural_stop(w1);
+        if ((h0 | h1) != 0) {
+            return i + ((h0 != 0) ? (int64_t)(__builtin_ctzll(h0) >> 3)
+                                  : (8 + (int64_t)(__builtin_ctzll(h1) >> 3)));
+        }
+        i += 16;
+    }
+    while (i + 8 <= end) {
+        uint64_t w;
+        memcpy(&w, str + i, 8);
+        uint64_t h = swar_structural_stop(w);
+        if (h != 0) {
+            return i + (int64_t)(__builtin_ctzll(h) >> 3);
+        }
+        i += 8;
+    }
+#endif
+    while (i < end) {
+        uint8_t b = str[i];
+        uint8_t folded = b | 0x20;
+        if (folded == '{' || folded == '}' || b == '"' || b == '\\') {
+            return i;
+        }
+        i++;
+    }
+    return end;
+}
+
 extern int64_t CJ_ReadString(const uint8_t* str, int64_t left, int64_t right)
 {
     int64_t i = left;
     while (i < right) {
+#if defined(__BYTE_ORDER__) && defined(__ORDER_LITTLE_ENDIAN__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+        while (i + 16 <= right) {
+            uint64_t w0, w1;
+            memcpy(&w0, str + i, 8);
+            memcpy(&w1, str + i + 8, 8);
+            uint64_t h0 = swar_ascii_str_stop(w0);
+            uint64_t h1 = swar_ascii_str_stop(w1);
+            if ((h0 | h1) != 0) {
+                i += (h0 != 0) ? (int64_t)(__builtin_ctzll(h0) >> 3)
+                               : (8 + (int64_t)(__builtin_ctzll(h1) >> 3));
+                goto check_ascii;
+            }
+            i += 16;
+        }
+        while (i + 8 <= right) {
+            uint64_t w;
+            memcpy(&w, str + i, 8);
+            uint64_t stop = swar_ascii_str_stop(w);
+            if (stop != 0) {
+                i += (int64_t)(__builtin_ctzll(stop) >> 3);
+                goto check_ascii;
+            }
+            i += 8;
+        }
+        if (i >= right) {
+            return i;
+        }
+check_ascii:;
+#endif
         unsigned char c = str[i];
         if (c <= 0x7F) {
             // ASCII character

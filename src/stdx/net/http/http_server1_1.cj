@@ -19,6 +19,12 @@ import stdx.crypto.common.Certificate
 import stdx.encoding.url.URL
 
 private let smallLengths = Array<String>(257, {n => n.toString()})
+private let smallContentLengthLines = Array<Str>(257, {n => Str("content-length: ${n}\r\n")})
+private let WIRE_STATUS_200 = Str("HTTP/1.1 200 OK\r\n")
+private let WIRE_CONN_KEEP_ALIVE = Str("connection: keep-alive\r\n")
+private let WIRE_CONN_CLOSE = Str("connection: close\r\n")
+private let WIRE_CONTENT_LENGTH_PREFIX = Str("content-length: ")
+private let WIRE_CRLF = Str("\r\n")
 
 private func lengthText(size: Int64): String {
     if (size >= 0 && size < smallLengths.size) { smallLengths[size] } else { size.toString() }
@@ -283,6 +289,10 @@ private class ResponseBuffer <: HeaderBuffer {
 
     // Only three-digit codes fit the fixed-width representation.
     func statusLine(version: Protocol, status: UInt16): Unit {
+        if (status == 200u16 && isHttp11(version)) {
+            append(WIRE_STATUS_200)
+            return
+        }
         append(version.toString())
         if (let Some(w) <- head && status >= 100u16 && status <= 999u16 && size + 5 <= w.size) {
             let p = w.ptr
@@ -432,7 +442,10 @@ class HttpEngineConn1 <: HttpEngineConn & BodyProviderConn {
             // 1. read request line
             let head = conn.bufferedReader.tryRequestHead(maxRequestHeaderSize)
             let (line, method, requestTarget, version) = if (let Some((text, first, second, proto, _)) <- head) {
-                finishRequestLine(text[..second + 9], text[..first], text[first + 1..second], proto)
+                let reader = conn.bufferedReader
+                let m = if (!reader.lastMethod.isEmpty()) { reader.lastMethod } else { text[..first] }
+                finishRequestLine(text[..second + 9], m, text[first + 1..second], proto,
+                    simpleOrigin: reader.lastSimpleOrigin)
             } else {
                 readRequestLine()
             }
@@ -441,7 +454,7 @@ class HttpEngineConn1 <: HttpEngineConn & BodyProviderConn {
                 readHeaderTimer = setReadHeaderTimout()
             }
             let headers = if (let Some((text, _, second, _, fields)) <- head) {
-                readOwnedFields(text, second + 11, fields)
+                readOwnedFields(text, second + 11, fields, conn.bufferedReader.lastHeaderMask)
             } else {
                 readHeaderFields()
             }
@@ -583,7 +596,7 @@ class HttpEngineConn1 <: HttpEngineConn & BodyProviderConn {
     }
 
     // Slice only immutable text, with no native borrow across logger calls.
-    private func readOwnedFields(text: String, start: Int64, fields: Array<FieldSpan>): HttpHeaders {
+    private func readOwnedFields(text: String, start: Int64, fields: Array<FieldSpan>, mask: UInt64): HttpHeaders {
         let headers = HttpHeaders()
         let debug = logger.enabled(LogLevel.DEBUG)
         var pos = start
@@ -592,17 +605,20 @@ class HttpEngineConn1 <: HttpEngineConn & BodyProviderConn {
             if (debug) {
                 logField(text[pos..end])
             }
-            let key = text[pos..Int64(field.colon)]
-            let id = Str(key).headerId()
-            let value = text[Int64(field.beg)..Int64(field.last)]
-            if (id >= 0 && !value.isEmpty()) {
-                headers.addKnown(id, value)
+            let id = Int64(field.id)
+            let beg = Int64(field.beg)
+            let last = Int64(field.last)
+            if (id >= 0 && beg < last) {
+                headers.addKnown(id, text[beg..last])
             } else {
+                let key = text[pos..Int64(field.colon)]
+                let value = text[beg..last]
                 // toAsciiLower returns the original slice for lowercase keys.
                 addField(headers, Str(key.toAsciiLower()), id, value)
             }
             pos = end + 2
         }
+        headers.headerMask |= mask
         return headers
     }
 
@@ -678,14 +694,19 @@ class HttpEngineConn1 <: HttpEngineConn & BodyProviderConn {
         finishRequestLine(text, method, target, version)
     }
 
-    private func finishRequestLine(text: String, method: String, target: String, version: Protocol):
-        (String, String, URL, Protocol) {
+    private func finishRequestLine(text: String, method: String, target: String, version: Protocol,
+        simpleOrigin!: Bool = false): (String, String, URL, Protocol) {
         if (logger.enabled(LogLevel.DEBUG)) {
             let buf = httpLogStart(logConnId, "[HttpEngineConn1#readRequestLine] request line: ", text.size)
             buf.append(text)
             httpLogFinish(logger, LogLevel.DEBUG, buf)
         }
-        return (text, method, parseUrl(target, method), version)
+        let url = if (simpleOrigin && !logger.enabled(LogLevel.TRACE)) {
+            URL(simpleOriginPath: target)
+        } else {
+            parseUrl(target, method)
+        }
+        return (text, method, url, version)
     }
 
     private func requestParts(): (String, String, String, Protocol) {
@@ -885,28 +906,7 @@ class HttpEngineConn1 <: HttpEngineConn & BodyProviderConn {
      * validHostHeader reports whether h is a valid host header.
      */
     func validHostByte(b: Byte): Bool {
-        // cjlint-ignore -start !G.OTH.03
-        /*
-         * Refer to RFC latest spec, where Host is:
-         * https://www.rfc-editor.org/rfc/rfc9110.html#name-host-and-authority
-         *     Host = uri-host [ ":" port ]
-         *
-         * Where uri-host is:
-         *     uri-host = host
-         *     https://www.rfc-editor.org/rfc/rfc3986.html#section-3.2.2
-         *     host = IP-literal / IPv4address / reg-name
-         *     reg-name = *( unreserved / pct-encoded / sub-delims )
-         *
-         * For now, we search for any byte that's not a valid byte in any of those expressions.
-         */
-        // cjlint-ignore -end
-        if (b.isAsciiNumberOrLetter()) {
-            return true
-        }
-        if (VALID_HOST_SYMBOLS.contains(b)) {
-            return true
-        }
-        return false
+        return isValidHostByte(b)
     }
 
     /*
@@ -1207,19 +1207,41 @@ class HttpEngineConn1 <: HttpEngineConn & BodyProviderConn {
     // checkClWithBodySize. Keep them visible to callers retaining headers.
     private func writeFixedResponse(builder: HttpResponseBuilder, status: UInt16, raw: HttpRawBody): Unit {
         let supplied = builder._headers
-        let headers = supplied ?? internalHeaders ?? HttpHeaders()
         let persistent = builder._request?.isPersistent ?? true
+        let body = if (builder._request?.method == "HEAD") { Str.empty } else { Str(raw.rawBody) }
+        if (supplied.isNone()) {
+            // Fast path: no user-retained headers; serialize directly with cached 37-byte Date line.
+            let buf = responseBuffer
+            buf.begin(conn)
+            try {
+                buf.statusLine(builder._version, status)
+                buf.append(if (persistent) { WIRE_CONN_KEEP_ALIVE } else { WIRE_CONN_CLOSE })
+                let len = raw.length
+                if (len >= 0 && len < smallContentLengthLines.size) {
+                    buf.append(smallContentLengthLines[len])
+                } else {
+                    buf.append(WIRE_CONTENT_LENGTH_PREFIX)
+                    buf.append(len.toString())
+                    buf.append(WIRE_CRLF)
+                }
+                buf.append(currentHttpDate().wireDateLineStr)
+                buf.append(WIRE_CRLF)
+                if (status / 100 != 1) {
+                    responseCommitted = true
+                    if (!persistent) {
+                        responseClose = true
+                    }
+                }
+                buf.send(conn, body)
+            } finally {
+                buf.reset()
+            }
+            return
+        }
+        let headers = supplied.getOrThrow()
         let connection = if (persistent) { "keep-alive" } else { "close" }
         headers.setResponseFields(connection, currentHttpDate().headerStr, lengthText(raw.length))
-        let body = if (builder._request?.method == "HEAD") { Str.empty } else { Str(raw.rawBody) }
-        try {
-            sendResponse(builder._version, status, headers, body)
-        } finally {
-            if (supplied.isNone()) {
-                headers.reset()
-                internalHeaders = headers
-            }
-        }
+        sendResponse(builder._version, status, headers, body)
     }
 
     public func writeResponseByWriter(ctx: HttpContext, bodyData: Array<UInt8>): Unit {

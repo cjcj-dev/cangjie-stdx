@@ -310,13 +310,12 @@ func checkBoundary(boundary: String): Bool {
 }
 
 /*
- * To support some special requirements:
- * 1. avoid creating and running a Timer if start is set to Duration.Max
- * 2. avoid initializing a Timer using zeroValue or Option in several individual classes
- * and future extensions
+ * Connection timeout handle backed by the shared 2-tier hierarchical HttpTimeoutWheel.
+ * Steady-state arm and cancel reuse dense slots with zero heap allocations.
  */
 class HttpTimer {
-    var timer: ?Timer = None
+    private var slot: Int32 = -1
+    private var gen: UInt64 = 0u64
 
     static let empty: HttpTimer = HttpTimer()
 
@@ -324,22 +323,107 @@ class HttpTimer {
 
     init(start!: Duration, task!: () -> Unit) {
         if (start != Duration.Max) {
-            timer = Timer.once(start, task)
+            let (s, g) = httpTimeoutWheel.arm(start, task)
+            slot = s
+            gen = g
         }
     }
 
     func cancel(): Unit {
-        if (let Some(t) <- timer) {
-            t.cancel()
-            timer = None
+        let s = slot
+        if (s >= 0) {
+            slot = -1
+            httpTimeoutWheel.cancel(s, gen)
         }
     }
 }
 
-// The array is private to a published snapshot and never reused for a
-// later second. Align expiry to the next UTC second, not the first GET.
+private const DATE_LINE_LEN: Int64 = 37
+private let DATE_DAY_BYTES = "SunMonTueWedThuFriSat".toArray()
+private let DATE_MONTH_BYTES = "JanFebMarAprMayJunJulAugSepOctNovDec".toArray()
+private let DATE_GMT_CRLF = " GMT\r\n".toArray()
+
+// Format an exact 37-byte RFC 9110 Date header line into dst[offset..offset + 37]:
+// "Date: Day, DD Mon YYYY HH:MM:SS GMT\r\n" (or lowercase "date: ..." when lowercase is true).
+func writeRfc9110DateLine(dst: Array<Byte>, offset: Int64, unixSecond: Int64, lowercase!: Bool = false): Unit {
+    var days = unixSecond / 86400
+    var rem = unixSecond % 86400
+    if (rem < 0) {
+        rem += 86400
+        days -= 1
+    }
+    let hour = rem / 3600
+    let remMin = rem % 3600
+    let minute = remMin / 60
+    let second = remMin % 60
+    var dow = (days + 4) % 7
+    if (dow < 0) {
+        dow += 7
+    }
+    // Howard Hinnant's civil-from-days algorithm (exact for all proleptic Gregorian dates).
+    let z = days + 719468
+    let era = if (z >= 0) { z / 146097 } else { (z - 146096) / 146097 }
+    let doe = z - era * 146097
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+    let y = yoe + era * 400
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp = (5 * doy + 2) / 153
+    let day = doy - (153 * mp + 2) / 5 + 1
+    let month = if (mp < 10) { mp + 3 } else { mp - 9 }
+    let year = if (month <= 2) { y + 1 } else { y }
+
+    dst[offset] = if (lowercase) { b'd' } else { b'D' }
+    dst[offset + 1] = b'a'
+    dst[offset + 2] = b't'
+    dst[offset + 3] = b'e'
+    dst[offset + 4] = b':'
+    dst[offset + 5] = b' '
+    let dowOff = dow * 3
+    dst[offset + 6] = DATE_DAY_BYTES[dowOff]
+    dst[offset + 7] = DATE_DAY_BYTES[dowOff + 1]
+    dst[offset + 8] = DATE_DAY_BYTES[dowOff + 2]
+    dst[offset + 9] = b','
+    dst[offset + 10] = b' '
+    dst[offset + 11] = UInt8(day / 10) + b'0'
+    dst[offset + 12] = UInt8(day % 10) + b'0'
+    dst[offset + 13] = b' '
+    let monOff = (month - 1) * 3
+    dst[offset + 14] = DATE_MONTH_BYTES[monOff]
+    dst[offset + 15] = DATE_MONTH_BYTES[monOff + 1]
+    dst[offset + 16] = DATE_MONTH_BYTES[monOff + 2]
+    dst[offset + 17] = b' '
+    let yClamped = if (year < 0) { 0 } else if (year > 9999) { 9999 } else { year }
+    dst[offset + 18] = UInt8((yClamped / 1000) % 10) + b'0'
+    dst[offset + 19] = UInt8((yClamped / 100) % 10) + b'0'
+    dst[offset + 20] = UInt8((yClamped / 10) % 10) + b'0'
+    dst[offset + 21] = UInt8(yClamped % 10) + b'0'
+    dst[offset + 22] = b' '
+    dst[offset + 23] = UInt8(hour / 10) + b'0'
+    dst[offset + 24] = UInt8(hour % 10) + b'0'
+    dst[offset + 25] = b':'
+    dst[offset + 26] = UInt8(minute / 10) + b'0'
+    dst[offset + 27] = UInt8(minute % 10) + b'0'
+    dst[offset + 28] = b':'
+    dst[offset + 29] = UInt8(second / 10) + b'0'
+    dst[offset + 30] = UInt8(second % 10) + b'0'
+    DATE_GMT_CRLF.copyTo(dst, 0, offset + 31, 6)
+}
+
+func formatRfc9110DateLine(unixSecond: Int64, lowercase!: Bool = false): Array<Byte> {
+    let buf = Array<Byte>(DATE_LINE_LEN, repeat: 0)
+    writeRfc9110DateLine(buf, 0, unixSecond, lowercase: lowercase)
+    return buf
+}
+
+// Per-second cached immutable snapshot holding the exact 37-byte RFC 9110 Date header line
+// ("Date: Day, DD Mon YYYY HH:MM:SS GMT\r\n"), lowercase wire variant, and 29-byte value slice.
+// Refreshed atomically only when the unix second advances (zero allocations per request).
 class CachedHttpDate {
     let epochSecond: Int64
+    let dateHeaderLine: Array<Byte>
+    let wireDateLine: Array<Byte>
+    let dateHeaderLineStr: Str
+    let wireDateLineStr: Str
     let headerBytes: Array<Byte>
     let headerStr: String
     let expires: MonoTime
@@ -348,8 +432,12 @@ class CachedHttpDate {
         let now = DateTime.nowUTC()
         expires = MonoTime.now() + (Duration.second - Duration.nanosecond * now.nanosecond)
         epochSecond = now.toUnixTimeStamp().toSeconds()
-        let scratch = "xxx, xx xxx xxxxxxxxxxxxxxxxxxxxxx xx:xx:xx GMT".toArray()
-        headerBytes = getRFC1123String(scratch, t: now).raw
+        dateHeaderLine = formatRfc9110DateLine(epochSecond, lowercase: false)
+        wireDateLine = dateHeaderLine.clone()
+        wireDateLine[0] = b'd'
+        dateHeaderLineStr = Str(dateHeaderLine)
+        wireDateLineStr = Str(wireDateLine)
+        headerBytes = wireDateLine[6..35]
         headerStr = unsafe { String.withRawData(headerBytes) }
     }
 }
