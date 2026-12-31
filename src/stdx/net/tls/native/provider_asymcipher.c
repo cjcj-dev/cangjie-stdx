@@ -290,6 +290,16 @@ static void* KeylessAcDupctx(void* v)
     return n;
 }
 
+/* Takes a reference to keydata before releasing the previous key, as both may be the same object. */
+static void KeylessAcSetKey(KeylessAsymcipherCtx* c, void* keydata)
+{
+    KeylessKeyUpRef(keydata);
+    if (c->keyData) {
+        KeylessKeyFreeExtern(c->keyData);
+    }
+    c->keyData = keydata;
+}
+
 /**
  * @brief Initializes the Keyless asymmetric-cipher context for decryption.
  * @param vctx    Opaque operation context to initialize.
@@ -333,8 +343,7 @@ static int KeylessAcDecryptInit(void* vctx, void* keydata, const OSSL_PARAM para
         KeylessCheckDynMsg(dynMsg, "KeylessAcDecryptInit params");
     }
 
-    KeylessKeyUpRef(keydata);
-    c->keyData = keydata;
+    KeylessAcSetKey(c, keydata);
     c->type = KeylessKeyGetType(keydata);
     /* Snapshot dyn loader state from key for consistent symbol resolution */
     KeylessKey* key = (KeylessKey*)keydata;
@@ -597,8 +606,7 @@ static int KeylessAcEncryptInit(void* vctx, void* keydata, const OSSL_PARAM para
         KeylessCheckDynMsg(dynMsg, "KeylessAcEncryptInit params");
     }
 
-    KeylessKeyUpRef(keydata);
-    c->keyData = keydata;
+    KeylessAcSetKey(c, keydata);
     c->type = KeylessKeyGetType(keydata);
     KeylessKey* key = (KeylessKey*)keydata;
     if (key) {

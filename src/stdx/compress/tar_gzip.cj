@@ -11,7 +11,7 @@ package stdx.compress
 import std.fs.{Path, File, OpenMode}
 import std.io.{InputStream, OutputStream}
 import stdx.compress.tar.Tar
-import stdx.compress.zlib.{DecompressInputStream, CompressOutputStream, WrapType}
+import stdx.compress.zlib.{DecompressInputStream, CompressOutputStream, WrapType, ZlibException}
 
 public class TarGzip {
     private init() { } // static class
@@ -52,7 +52,16 @@ public class TarGzip {
 
     private static func archive<T>(fromDir!: Path, filter!: (Path) -> Bool, destStream!: T, includeBaseDirectory!: Bool): Unit where T <: OutputStream {
         var gzip = CompressOutputStream(destStream, wrap: GzipFormat)
-        Tar.archive(fromDir: fromDir, filter: filter, destStream: gzip, includeBaseDirectory: includeBaseDirectory)
+        var completed = false
+        try {
+            Tar.archive(fromDir: fromDir, filter: filter, destStream: gzip, includeBaseDirectory: includeBaseDirectory)
+            completed = true
+        } finally {
+            if (!completed) {
+                // Do not finish the gzip data, so that a partial archive is not mistaken for a complete one.
+                gzip.discard()
+            }
+        }
         gzip.close()
     }
 
@@ -74,7 +83,20 @@ public class TarGzip {
 
     public static func extract<T>(fromStream!: T, destDir!: Path, overwrite!: Bool): Unit where T <: InputStream {
         var gzip = DecompressInputStream(fromStream, wrap: GzipFormat)
-        Tar.extract(fromStream: gzip, destDir: destDir, overwrite: overwrite)
+        var completed = false
+        try {
+            Tar.extract(fromStream: gzip, destDir: destDir, overwrite: overwrite)
+            completed = true
+        } finally {
+            if (!completed) {
+                try {
+                    gzip.close()
+                } catch (_: ZlibException) {
+                    // Keep the original exception.
+                    ()
+                }
+            }
+        }
         gzip.close()
     }
 }

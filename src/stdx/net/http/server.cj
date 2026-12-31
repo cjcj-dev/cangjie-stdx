@@ -34,7 +34,7 @@ public struct ServicePoolConfig {
 
     /**
      * The preheat size of Co-routine in the pool.
-     * The value must between 1 and capacity.
+     * The value must be between 0 and capacity, 0 disables preheating.
      */
     public let preheat: Int64
 

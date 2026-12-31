@@ -1225,13 +1225,9 @@ class ConnNode <: BodyProviderConn {
         // Host: www.example.org:8001
         // RFC 9112 3.2.4.
         // cjlint-ignore -end
-        } else if (request.method == "OPTIONS") {
+        } else if (request.method == "OPTIONS" && request.url.path.isEmpty()) {
             // asterisk-form
-            if (request.url.path.isEmpty()) {
-                requestTarget.append(ASTERISK)
-            } else {
-                requestTarget.append(canonicalPath(request.url.rawPath))
-            }
+            requestTarget.append(ASTERISK)
 
         // when making a request to a proxy, other than a CONNECT or server-wide OPTIONS request,
         // a client send the target URI in "absolute-form" as the request-target

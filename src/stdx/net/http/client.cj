@@ -577,7 +577,8 @@ public class Client { // cjlint-ignore !G.ENU.01
         if (url.hostName.isEmpty()) {
             throw HttpException("URL is missing host.")
         }
-        if (url.path.isEmpty() && req.method != "OPTIONS") { // use OPTIONS on a host the target is *
+        // the target of OPTIONS is * only if the URL has neither path nor query. RFC 9112 3.2.4.
+        if (url.path.isEmpty() && (req.method != "OPTIONS" || !(url.rawQuery ?? "").isEmpty())) {
             url = url.replace(path: SLASH)
         }
         if (!url.rawUserInfo.username().isEmpty()) {

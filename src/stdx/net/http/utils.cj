@@ -695,7 +695,7 @@ func checkConnection(headers: HttpHeaders): Unit {
     for (i in 0..HopByHopHeaders.size where !headers.getInternal(HopByHopHeaders[i]).isNone()) {
         if (let Some(hv) <- headers.slot(HDR_CONNECTION)) {
             if (hv.splitAnyMatch(SYMBOL_COMMA, HopByHopHeaders[i])) {
-                return
+                continue
             }
         }
         headers.addKnown(HDR_CONNECTION, HopByHopHeaders[i])

@@ -39,6 +39,9 @@ private class GnuBase256 {
     static func parsePositive(buffer: Array<UInt8>): Int64 {
         var value: Int64 = 0
         for (b in buffer.iterator().skip(1)) {
+            if (value > (Int64.Max >> BYTE_SIZE)) {
+                throw TarException("GNU Base-256 positive value overflows Int64.")
+            }
             value = (value << BYTE_SIZE) | Int64(b)
         }
         return value

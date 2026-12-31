@@ -970,10 +970,6 @@ static int KeylessRsaSign(KeylessSignCtx* c, KeylessRemoteSignCb cb, unsigned ch
         return 1;
     }
 
-    if (sigsize == 0) {
-        sigsize = modlen;
-    }
-
     if (sigsize < modlen) {
         return 0;
     }
@@ -1108,7 +1104,10 @@ static int KeylessEcdsaSign(KeylessSignCtx* c, KeylessRemoteSignCb cb, unsigned 
     }
 
     if (sigsize == 0) {
-        sigsize = max_need;
+        if (siglen) {
+            *siglen = max_need;
+        }
+        return 0;
     }
 
     char* keyId = ((KeylessKey*)(c->keyData))->keyId;
@@ -1136,8 +1135,8 @@ static int KeylessEcdsaSign(KeylessSignCtx* c, KeylessRemoteSignCb cb, unsigned 
         return 0;
     }
 
+    free(out);
     if (siglen) {
-        free(out);
         *siglen = (size_t)got;
     }
     KeylessProviderLog("[keyless] ECDSA sign complete alg=%s wrote=%ld\n", c->algName, (long)got);

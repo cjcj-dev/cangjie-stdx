@@ -263,6 +263,19 @@ public class CompressOutputStream <: OutputStream {
     }
 
     /**
+     * Releases internal compressor resources without finishing the compressed data or writing to the bound output stream.
+     */
+    protected func discard(): Unit {
+        closed = true
+        try {
+            deflater.deflateEnd()
+        } catch (_: ZlibException) {
+            // zlib reports an error when pending output is dropped, but the resources are released.
+            ()
+        }
+    }
+
+    /**
      * Flushes compressed data from the internal buffer and writes to the bound output stream.
      * Then refreshes the bound output stream.
      *
