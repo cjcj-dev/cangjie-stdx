@@ -357,6 +357,8 @@ public class HttpHeaders <: Iterable<(String, Collection<String>)> {
             let value = slot(id).getOrThrow()
             if (value.isSingle()) {
                 buf.append(value.single)
+            } else if (id == HDR_COOKIE) {
+                value.writeTo(buf, "; ")
             } else {
                 value.writeTo(buf)
             }
@@ -422,11 +424,12 @@ public class HttpHeaders <: Iterable<(String, Collection<String>)> {
     }
 
     private func checkFieldValue(value: String): String {
-        let trimmed = value.trimAscii()
-        if (!Str(trimmed).isValidHeaderValue()) {
-            throw HttpException("Invalid header value: '${trimmed}'.")
+        let s = Str(value)
+        if (!s.isValidHeaderValue()) {
+            throw HttpException("Invalid header value: '${value}'.")
         }
-        return trimmed
+        let trimmed = s.trim()
+        return if (trimmed.size == s.size) { value } else { trimmed.toString() }
     }
 }
 
@@ -546,9 +549,13 @@ class HeaderValue <: Collection<String> {
     }
 
     func writeTo<T>(buf: T): Unit where T <: HeaderBuffer {
+        writeTo(buf, ",")
+    }
+
+    func writeTo<T>(buf: T, separator: String): Unit where T <: HeaderBuffer {
         buf.append(_single)
         for (i in 0.._extra.size) {
-            buf.append(",")
+            buf.append(separator)
             buf.append(_extra[i])
         }
     }

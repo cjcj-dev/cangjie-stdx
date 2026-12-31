@@ -167,8 +167,9 @@ public class Cookie {
         // Processing expires:DateTime
         if (let Some(expiresValue) <- expires) {
             cookieStringBuilder.append("; Expires=")
-            // The returned format is as follows: Thu, 10 Feb 2022 00:00:00 localtime
-            cookieStringBuilder.append(expiresValue.format(DateTimeFormat.RFC1123))
+            // RFC 6265 §4.1.1 / RFC 9110 §5.6.7: Expires MUST be formatted in UTC/GMT.
+            let scratch = "xxx, xx xxx xxxxxxxxxxxxxxxxxxxxxx xx:xx:xx GMT".toArray()
+            cookieStringBuilder.append(getRFC1123String(scratch, t: expiresValue.inUTC()).toString())
         }
         // Processing maxAge
         if (let Some(maxAgeValue) <- maxAge) {

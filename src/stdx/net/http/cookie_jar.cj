@@ -296,21 +296,53 @@ class CookieJarImpl <: CookieJar {
     // RFC 6265 5.3 step 11-12: preserve the creation-time of the old same-name
     // cookie, then insert the new entry
     private func storeCookieEntry(cookieEntry: CookieEntry, domain: String, now: DateTime): Unit {
-        // check cookie counts, cookieJar will remove at least 1000
-        // cookies if the number reaches the boundary; an expired entry is a
-        // deletion marker that is evicted at the end of the batch, so it must
-        // not trigger capacity eviction of valid cookies
-        if (cookieEntry.expiryTime > now && cookieCount >= MAXCOOKIECOUNT) {
+        // domain:<path:<name:entry>>
+        let existingPathMap = cookieEntries.get(domain)
+        let existingNameMap: ?HashMap<String, CookieEntry> = match (existingPathMap) {
+            case Some(pm) => pm.get(cookieEntry.path)
+            case None => None
+        }
+        let oldCookie: ?CookieEntry = match (existingNameMap) {
+            case Some(nm) => nm.get(cookieEntry.name)
+            case None => None
+        }
+
+        // RFC 6265 §5.3 step 11: copy creationTime from existing same-key cookie
+        // before any capacity eviction could remove it.
+        if (let Some(old) <- oldCookie) {
+            cookieEntry.creationTime = old.creationTime
+        }
+
+        // Expired entry (deletion marker): remove any matching stored entry
+        // immediately so pending deletion markers in a batch do not inflate
+        // cookieCount and trigger false eviction of live cookies.
+        if (cookieEntry.expiryTime <= now) {
+            if (let Some(nameMap) <- existingNameMap) {
+                if (nameMap.remove(cookieEntry.name).isSome()) {
+                    cookieCount--
+                }
+                if (nameMap.isEmpty()) {
+                    existingPathMap?.remove(cookieEntry.path)
+                    if (let Some(pathMap) <- existingPathMap && pathMap.isEmpty()) {
+                        cookieEntries.remove(domain)
+                    }
+                }
+            }
+            return
+        }
+
+        // Replacing an existing live cookie does not increase cookieCount; only
+        // evict excess cookies when inserting a new key at capacity.
+        if (oldCookie.isNone() && cookieCount >= MAXCOOKIECOUNT) {
             removeExcessCookies(now)
         }
 
-        // domain:<path:<name:entry>>
         let nameCookieMap = cookieEntries
             .getIfAbsent(domain, HashMap<String, HashMap<String, CookieEntry>>())
             .getIfAbsent(cookieEntry.path, HashMap<String, CookieEntry>())
         // old entry
-        if (let Some(oldCookie) <- nameCookieMap.get(cookieEntry.name)) {
-            cookieEntry.creationTime = oldCookie.creationTime
+        if (let Some(old) <- nameCookieMap.get(cookieEntry.name)) {
+            cookieEntry.creationTime = old.creationTime
             nameCookieMap.remove(cookieEntry.name)
             cookieCount--
         }
@@ -464,15 +496,16 @@ class CookieJarImpl <: CookieJar {
         if (domain.isEmpty() || domain[0] == b'.' || !isCookieDomainValid(domain)) {
             throw IllegalArgumentException("Invalid cookie domain: '${domain}'.")
         }
+        let canonicalDomain = cononicalizeHostName(domain)
         synchronized(cookieEntriesLock) {
             // domain:<path:<name:entry>>
-            if (let Some(pathCookieMap) <- cookieEntries.get(domain)) {
+            if (let Some(pathCookieMap) <- cookieEntries.get(canonicalDomain)) {
                 // path:<name:entry>
                 // count the number of cookies need to be removed
                 for ((_, nameCookieMap) in pathCookieMap) {
                     cookieCount -= nameCookieMap.size
                 }
-                cookieEntries.remove(domain)
+                cookieEntries.remove(canonicalDomain)
             }
         }
     }
@@ -487,7 +520,7 @@ class CookieJarImpl <: CookieJar {
         }
     }
 
-    private func computeCookieEntryAttributes(
+    func computeCookieEntryAttributes(
         nameCookieMap: HashMap<String, CookieEntry>,
         entries: ArrayList<CookieEntry>,
         timeNow: DateTime,
@@ -496,8 +529,8 @@ class CookieJarImpl <: CookieJar {
     ): Unit {
         let nameCookieMapIterator = nameCookieMap.iterator()
         while (let Some((_, entry)) <- nameCookieMapIterator.next()) {
-            // a cookie is expired if the cookie has an expiry date in the past
-            if (entry.expiryTime < timeNow) {
+            // a cookie is expired if expiryTime <= timeNow (aligned with eviction sweeps)
+            if (entry.expiryTime <= timeNow) {
                 nameCookieMapIterator.remove()
                 cookieCount--
                 continue
@@ -709,10 +742,9 @@ func parseAttributes(cookie: Cookie, cookieAttributesList: Array<String>, defaul
                     continue
                 }
             case "max-age" =>
-                if (attributeValue.isEmpty()) {
-                    continue
+                if (let Some(maxAge) <- parseMaxAge(attributeValue)) {
+                    cookie._maxAge = Some(maxAge)
                 }
-                cookie._maxAge = Int64.tryParse(attributeValue)
             case "domain" =>
                 if (attributeValue.isEmpty() || !isCookieDomainValid(attributeValue)) {
                     continue
@@ -745,6 +777,36 @@ func parseAttributes(cookie: Cookie, cookieAttributesList: Array<String>, defaul
                 // RFC 6265 5.2
                 cookie._others.add(cookieAttribute.trimAscii())
         }
+    }
+}
+
+/**
+ * Parse RFC 6265 §5.2.2 Max-Age attribute-value:
+ * optional leading '-' followed by 1+ ASCII digits only.
+ * Non-decimal literals (e.g. 0x10) and invalid strings return None (ignored).
+ * Valid decimals overflowing Int64 saturate to Int64.Min (immediate delete) or Int64.Max.
+ */
+func parseMaxAge(attributeValue: String): ?Int64 {
+    let bytes = unsafe { attributeValue.rawData() }
+    if (bytes.isEmpty()) {
+        return None
+    }
+    var start = 0
+    let negative = bytes[0] == b'-'
+    if (negative) {
+        start = 1
+        if (bytes.size == 1) {
+            return None
+        }
+    }
+    for (i in start..bytes.size) {
+        if (bytes[i] < b'0' || bytes[i] > b'9') {
+            return None
+        }
+    }
+    match (Int64.tryParse(attributeValue)) {
+        case Some(v) => Some(v)
+        case None => if (negative) { Some(Int64.Min) } else { Some(Int64.Max) }
     }
 }
 

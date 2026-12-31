@@ -403,6 +403,7 @@ func isWindowsReservedName(fileName: String): Bool {
 // read multipart/form-data
 class MultipartReader {
     let startBoundary: Array<UInt8>
+    let crlfBoundary: Array<UInt8>
     let buffer: Array<UInt8>
     var curRead = 0
     var curParse = 0
@@ -415,6 +416,10 @@ class MultipartReader {
         let boundaryBytes = unsafe { boundary.rawData() }
         startBoundary = Array<UInt8>(boundaryBytes.size + 2, repeat: b'-')
         boundaryBytes.copyTo(startBoundary, 0, 2, boundaryBytes.size)
+        crlfBoundary = Array<UInt8>(startBoundary.size + 2, repeat: 0)
+        crlfBoundary[0] = CR
+        crlfBoundary[1] = LF
+        startBoundary.copyTo(crlfBoundary, 0, 2, startBoundary.size)
     }
 
     /**
@@ -485,32 +490,36 @@ class MultipartReader {
     func readPayload(): (Array<UInt8>, Bool, Bool) {
         var readSectionEnd = false
         var readMultipartEnd = false
-        if (let Some(index) <- buffer[curParse..curRead].indexOf(startBoundary)) {
+        if (let Some(index) <- buffer[curParse..curRead].indexOf(crlfBoundary)) {
             readSectionEnd = true
-            // -2 removes \r\n
-            let payload = buffer[curParse..curParse + index - 2]
-            curParse += index
+            let payload = buffer[curParse..curParse + index]
+            curParse += index + 2
             if (curRead >= curParse + startBoundary.size + 2) {
                 curParse += startBoundary.size + 2
                 // boundary--   ->   body end
                 readMultipartEnd = checkBoundaryEnd(buffer[curParse - 2], buffer[curParse - 1]).getOrThrow({ /*cjlint-ignore !G.ERR.03 */
                     => HttpStatusException(HttpStatusCode.STATUS_BAD_REQUEST, "Malformed multipart body.")
                 })
+                return (payload, readSectionEnd, readMultipartEnd)
             } else {
-                // not sure \r\n or -- after boundary
-                // need read again
+                // Clone pending payload before copyAndRead overwrites buffer[0..],
+                // and loop refills until both suffix bytes after startBoundary are present.
+                let savedPayload = payload.clone()
                 copyAndRead()
+                while (curRead < startBoundary.size + 2) {
+                    copyAndRead()
+                }
                 readMultipartEnd = checkBoundaryEnd(buffer[startBoundary.size], buffer[startBoundary.size + 1])
                     .getOrThrow({
                         => HttpStatusException(HttpStatusCode.STATUS_BAD_REQUEST, "Malformed multipart body.")
                     })
                 curParse = startBoundary.size + 2
+                return (savedPayload, readSectionEnd, readMultipartEnd)
             }
-            return (payload, readSectionEnd, readMultipartEnd)
         } else {
-            // Data with the end (boundarySize + CRLF.size) length cannot be written to the file.
+            // Data with the end (crlfBoundary.size + 2) length cannot be written to the file.
             // It needs to be moved to the head of the array for the next loop.
-            let writeLen = curRead - curParse - (startBoundary.size + 2)
+            let writeLen = curRead - curParse - (crlfBoundary.size + 2)
             let payload: Array<UInt8>
             if (writeLen > 0) {
                 payload = buffer[curParse..curParse + writeLen]
@@ -529,14 +538,19 @@ class MultipartReader {
      */
     private func copyAndRead(): Unit {
         let copyLen = curRead - curParse
-        buffer.copyTo(buffer, curParse, 0, copyLen)
+        if (curParse > 0 && copyLen > 0) {
+            buffer.copyTo(buffer, curParse, 0, copyLen)
+        }
         curRead = copyLen
+        curParse = 0
+        if (copyLen >= buffer.size) {
+            throw HttpStatusException(HttpStatusCode.STATUS_BAD_REQUEST, "Malformed multipart body.")
+        }
         let len = body.read(buffer[copyLen..])
         if (len == 0) {
             throw HttpStatusException(HttpStatusCode.STATUS_BAD_REQUEST, "Malformed multipart body.")
         }
         curRead += len
-        curParse = 0
     }
 
     // there are three statuses at boundary end
