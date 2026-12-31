@@ -47,7 +47,7 @@ func setProtoVersions(ctx: CPointer<Ctx>, supportedVersions: Array<TlsVersion>):
         return
     }
     let (minVersion, maxVersion) = match ((supportedVersions.contains(V1_2), supportedVersions.contains(V1_3))) {
-        case (false, false) => return
+        case (false, false) => throw TlsException("Unsupported TLS versions: expected at least one of V1_2 or V1_3.")
         case (true, false) => (V1_2, V1_2)
         case (false, true) => (V1_3, V1_3)
         case (true, true) => (V1_2, V1_3)
@@ -145,6 +145,20 @@ func hostnameInSNI(name: String): ?String {
  * fails closed.
  */
 func hostnameForVerify(name: String): String {
+    var host = name
+    // strip the brackets of an IPv6 literal, e.g. '[::1]' or '[fe80::1%eth0]'
+    if (host.size >= 2 && host[0] == b'[' && host[host.size - 1] == b']') {
+        host = host[1..host.size - 1]
+    }
+    // strip the zone identifier of an IPv6 literal, e.g. 'fe80::1%eth0'
+    if (let Some(zoneIndex) <- host.lastIndexOf(b'%')) {
+        if (zoneIndex > 0) {
+            host = host[..zoneIndex]
+        }
+    }
+    if (isIpLiteral(host)) {
+        return host
+    }
     let result = stripTrailingDots(name)
     if (result.isEmpty()) {
         return name

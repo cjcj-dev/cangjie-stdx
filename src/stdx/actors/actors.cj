@@ -32,6 +32,13 @@ public class SequentialDispatcher {
         spawn {
             while (true) {
                 if (Thread.currentThread.hasPendingCancellation) {
+                    while (let Some((_, f)) <- mailbox.remove(timeout: Duration.Zero)) {
+                        try {
+                            f()
+                        } catch (e: Exception) {
+                            e.printStackTrace()
+                        }
+                    }
                     return
                 }
 

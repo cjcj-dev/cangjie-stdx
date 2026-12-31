@@ -20,6 +20,7 @@ import std.collection.concurrent.ArrayBlockingQueue
 private type Item = (SequentialDispatcher, () -> Unit)
 
 private const DEFAULT_MAILBOX_CAPACITY = 1000
+private const MAX_MAILBOX_PRIORITY = 10
 
 interface Mailbox {
     func add(item: Item, priority: Int64): Unit
@@ -33,11 +34,17 @@ class BoundedMailbox <: Mailbox {
         this.queue = ArrayBlockingQueue<Item>(capacity)
     }
 
-    public func add(item: Item, _: Int64): Unit {
+    public func add(item: Item, priority: Int64): Unit {
+        if (priority <= 0 || priority > MAX_MAILBOX_PRIORITY) {
+            throw IllegalArgumentException("Invalid argument 'priority': expected a value in [1..${MAX_MAILBOX_PRIORITY}], got '${priority}'.")
+        }
         queue.add(item)
     }
 
     public func remove(timeout!: Duration = Duration.Zero): Option<Item> {
+        if (timeout <= Duration.Zero) {
+            return queue.tryRemove()
+        }
         queue.remove(timeout)
     }
 }

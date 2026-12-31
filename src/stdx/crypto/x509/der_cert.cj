@@ -555,35 +555,19 @@ public struct ExtKeyUsage <: ToString {
     ]
 
     public init(keys: Array<UInt16>) {
+        let copied = Array<UInt16>(keys.size, repeat: UnknownKey)
         for (i in 0..keys.size) {
-            keys[i] = if (keys[i] > TimeStamping) {
-                AnyKey
+            copied[i] = if (keys[i] > TimeStamping) {
+                UnknownKey
             } else {
                 keys[i]
             }
         }
-        this.keys = keys
-    }
-
-    private init(rawKeys: Array<UInt16>, preserveUnknown!: Bool) {
-        if (!preserveUnknown) {
-            for (i in 0..rawKeys.size) {
-                if (rawKeys[i] > TimeStamping) {
-                    rawKeys[i] = AnyKey
-                }
-            }
-        } else {
-            for (i in 0..rawKeys.size) {
-                if (rawKeys[i] > UnknownKey) {
-                    rawKeys[i] = UnknownKey
-                }
-            }
-        }
-        this.keys = rawKeys
+        this.keys = copied
     }
 
     static func fromNative(keys: Array<UInt16>): ExtKeyUsage {
-        ExtKeyUsage(keys, preserveUnknown: true)
+        ExtKeyUsage(keys)
     }
 
     public override func toString(): String {

@@ -46,11 +46,11 @@ public class ActorFuture<T> {
     }
 
     public func get(timeout: Duration): Option<T> {
-        if (timeout <= Duration.Zero) {
-            return Some(get())
-        }
         if (isReady.load()) {
             return Some(result.getOrThrow())
+        }
+        if (timeout <= Duration.Zero) {
+            return None
         }
         let start = MonoTime.now()
         synchronized(mtx) {

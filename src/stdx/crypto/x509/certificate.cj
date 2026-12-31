@@ -270,21 +270,79 @@ public class X509Certificate <: Certificate & Equatable<X509Certificate> & Hasha
         blob.hashCode()
     }
 
-    private func matchDnsName(dnsName: String): Bool {
-        let lowerDnsName = dnsName.toAsciiLower()
-        for (pattern in dnsNames) {
-            let lowerPattern = pattern.toAsciiLower()
-            if (lowerPattern == lowerDnsName) {
-                return true
+    internal static func normalizeDnsName(name: String): ?String {
+        if (name.isEmpty()) {
+            return None
+        }
+        var normalized = name.toAsciiLower()
+        if (normalized[normalized.size - 1] == b'.') {
+            normalized = normalized[..normalized.size - 1]
+        }
+        if (normalized.isEmpty() || normalized[normalized.size - 1] == b'.') {
+            return None
+        }
+        Some(normalized)
+    }
+
+    internal static func isIpLiteral(host: String): Bool {
+        if (host.isEmpty()) {
+            return false
+        }
+        var h = host
+        if (h.size >= 2 && h[0] == b'[' && h[h.size - 1] == b']') {
+            h = h[1..h.size - 1]
+        }
+        if (let Some(zoneIdx) <- h.lastIndexOf(b'%')) {
+            if (zoneIdx > 0) {
+                h = h[..zoneIdx]
             }
-            if (matchWildcard(lowerPattern, lowerDnsName)) {
+        }
+        if (h.indexOf(b':').isSome()) {
+            return true
+        }
+        var hasDot = false
+        var hasDigit = false
+        for (c in h) {
+            if (c == b'.') {
+                hasDot = true
+                continue
+            }
+            if (!c.isAsciiNumber()) {
+                return false
+            }
+            hasDigit = true
+        }
+        return hasDot && hasDigit
+    }
+
+    private func matchDnsName(dnsName: String): Bool {
+        let lowerDnsName = match (normalizeDnsName(dnsName)) {
+            case Some(n) => n
+            case None => return false
+        }
+        if (lowerDnsName.contains("*")) {
+            return false
+        }
+        for (pattern in dnsNames) {
+            let lowerPattern = match (normalizeDnsName(pattern)) {
+                case Some(p) => p
+                case None => continue
+            }
+            if (lowerPattern.contains("*")) {
+                if (matchWildcard(lowerPattern, lowerDnsName)) {
+                    return true
+                }
+            } else if (lowerPattern == lowerDnsName) {
                 return true
             }
         }
         return false
     }
 
-    private static func matchWildcard(pattern: String, dnsName: String): Bool {
+    internal static func matchWildcard(pattern: String, dnsName: String): Bool {
+        if (dnsName.contains("*") || isIpLiteral(dnsName)) {
+            return false
+        }
         let patternLabels = pattern.split(".")
         let dnsLabels = dnsName.split(".")
         if (patternLabels.size != dnsLabels.size) {
@@ -302,7 +360,7 @@ public class X509Certificate <: Certificate & Equatable<X509Certificate> & Hasha
             }
         }
         for (i in 1..patternLabels.size) {
-            if (patternLabels[i].isEmpty() || patternLabels[i] != dnsLabels[i]) {
+            if (patternLabels[i].isEmpty() || patternLabels[i].contains("*") || patternLabels[i] != dnsLabels[i]) {
                 return false
             }
         }

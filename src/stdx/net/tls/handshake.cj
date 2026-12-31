@@ -283,7 +283,6 @@ extend TlsContext {
                     throw TlsException("Invalid argument 'items': expected X509Certificate type.")})
 
                 configureCustomCA(context, ca, exception)
-                configureCustomCA(context, X509Certificate.systemRootCerts(), exception)
             case CustomVerify(callback) => setContextCustomVerify(callback)
             case _ => throw TlsException("Invalid argument 'verifyMode': unsupported verify mode.")
         }
@@ -524,9 +523,13 @@ func customVerifyCallback(context: CPointer<Ctx>, chain: CPointer<CertChainItem>
 
     if (let Some(bridge) <- Bridge.findByContext(context)) {
         if (let Some(verify) <- bridge.certificateVerifyCallback) {
-            let passed = verify(certificatesToVerify)
-            return if (passed) { 1 } else { 0 }
+            try {
+                let passed = verify(certificatesToVerify)
+                return if (passed) { 1 } else { 0 }
+            } catch (_: Exception) {
+                return 0
+            }
         }
     }
-    return 1
+    return 0
 }

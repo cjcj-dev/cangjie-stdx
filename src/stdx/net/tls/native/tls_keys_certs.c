@@ -11,6 +11,7 @@
 #include <limits.h>
 #include <string.h>
 #include <openssl/ssl.h>
+#include <openssl/err.h>
 #include <openssl/x509.h>
 #include <openssl/evp.h>
 #include <openssl/core_names.h>
@@ -181,9 +182,13 @@ extern int CJ_TLS_DYN_Add_CA(SSL_CTX* ctx, const void* ca, size_t length, Except
     }
 
     if (DYN_X509_STORE_add_cert(store, cert, dynMsg) == 0) {
-        HandleError(exception, "Failed to add CA: X509_STORE_add_cert() failed", dynMsg);
-        DYN_X509_free(cert, dynMsg);
-        return 0;
+        unsigned long err = DYN_ERR_get_error(dynMsg);
+        if (ERR_GET_REASON(err) != X509_R_CERT_ALREADY_IN_HASH_TABLE) {
+            HandleError(exception, "Failed to add CA: X509_STORE_add_cert() failed", dynMsg);
+            DYN_X509_free(cert, dynMsg);
+            return 0;
+        }
+        (void)DYN_ERR_clear_error(dynMsg);
     }
 
     DYN_X509_free(cert, dynMsg); // decrement refcount
@@ -685,6 +690,9 @@ typedef int (*CustomVerifyCallbackType)(SSL_CTX* context, struct CertChainItem* 
 
 extern int CJ_TLS_DYN_VerifyCallback(X509_STORE_CTX* storeCtx, void* arg) {
     CustomVerifyCallbackType customVerifyCallback = (CustomVerifyCallbackType)arg;
+    if (customVerifyCallback == NULL) {
+        return 0;
+    }
     SSL* ssl = DYN_X509_STORE_CTX_get_ex_data(storeCtx, DYN_SSL_get_ex_data_X509_STORE_CTX_idx(NULL), NULL);
     if (ssl == NULL) {
         return 0;
@@ -694,37 +702,65 @@ extern int CJ_TLS_DYN_VerifyCallback(X509_STORE_CTX* storeCtx, void* arg) {
         return 0;
     }
 
+    int ret = 0;
     STACK_OF(X509)* chain = DYN_X509_STORE_CTX_get0_untrusted(storeCtx, NULL);
     if (chain == NULL) {
-        return customVerifyCallback(ctx, NULL, 0);
-    }
-    int count = DYN_OPENSSL_sk_num((void*)chain, NULL);
-    if (count < 0) {
-        return 0;
-    } else if (count == 0) {
-        return customVerifyCallback(ctx, NULL, 0);
-    } else if (count > MAX_CERT_COUNT) {
-        return 0;
-    }
-
-    struct CertChainItem* certs = malloc(sizeof(struct CertChainItem) * (size_t)count);
-    if (certs == NULL) {
-        return 0;
-    }
-
-    for (int i = 0; i < count; ++i) {
-        X509* cert = (X509*)DYN_OPENSSL_sk_value((void*)chain, i, NULL);
-        if (cert == NULL) {
-            CJ_TLS_DYN_CertChainFree(certs, i, NULL);
+        ret = customVerifyCallback(ctx, NULL, 0);
+    } else {
+        int count = DYN_OPENSSL_sk_num((void*)chain, NULL);
+        if (count < 0 || count > MAX_CERT_COUNT) {
             return 0;
-        }
-
-        if (!EncodeCertTo(&certs[i], cert, NULL)) {
-            CJ_TLS_DYN_CertChainFree(certs, i, NULL);
-            return 0;
+        } else if (count == 0) {
+            ret = customVerifyCallback(ctx, NULL, 0);
+        } else {
+            struct CertChainItem* certs = malloc(sizeof(struct CertChainItem) * (size_t)count);
+            if (certs == NULL) {
+                return 0;
+            }
+            for (int i = 0; i < count; ++i) {
+                X509* cert = (X509*)DYN_OPENSSL_sk_value((void*)chain, i, NULL);
+                if (cert == NULL) {
+                    CJ_TLS_DYN_CertChainFree(certs, i, NULL);
+                    return 0;
+                }
+                if (!EncodeCertTo(&certs[i], cert, NULL)) {
+                    CJ_TLS_DYN_CertChainFree(certs, i, NULL);
+                    return 0;
+                }
+            }
+            ret = customVerifyCallback(ctx, certs, count);
         }
     }
-    return customVerifyCallback(ctx, certs, count);
+
+    if (ret == 1) {
+        X509* leaf = DYN_X509_STORE_CTX_get0_cert(storeCtx, NULL);
+        if (leaf != NULL) {
+            STACK_OF(X509)* verifiedChain = NULL;
+            bool leafAtHead = false;
+            if (chain == NULL) {
+                verifiedChain = (STACK_OF(X509)*)DYN_OPENSSL_sk_new_null(NULL);
+            } else {
+                int n = DYN_OPENSSL_sk_num((void*)chain, NULL);
+                if (n > 0 && (X509*)DYN_OPENSSL_sk_value((void*)chain, 0, NULL) == leaf) {
+                    leafAtHead = true;
+                }
+                verifiedChain = DYN_X509_chain_up_ref(chain, NULL);
+            }
+            if (verifiedChain != NULL) {
+                if (!leafAtHead) {
+                    if (DYN_X509_up_ref(leaf, NULL) == 1) {
+                        if (DYN_OPENSSL_sk_insert((void*)verifiedChain, leaf, 0, NULL) <= 0) {
+                            DYN_X509_free(leaf, NULL);
+                        }
+                    }
+                }
+                DYN_X509_STORE_CTX_set0_verified_chain(storeCtx, verifiedChain, NULL);
+            }
+        }
+        DYN_X509_STORE_CTX_set_error(storeCtx, X509_V_OK, NULL);
+    }
+
+    return ret;
 }
 
 extern int CJ_TLS_DYN_SetCustomVerifyMode(
@@ -732,7 +768,7 @@ extern int CJ_TLS_DYN_SetCustomVerifyMode(
     int (*verifyCallback)(SSL_CTX* context, struct CertChainItem* chain, int count),
     DynMsg* dynMsg)
 {
-    if (!LoadDynFuncForCustomVerifyCallback(dynMsg)) {
+    if (!LoadDynFuncForCustomVerifyCallback(dynMsg) || !LoadDynFuncCertVerifyCallback(dynMsg)) {
         return 0;
     }
 

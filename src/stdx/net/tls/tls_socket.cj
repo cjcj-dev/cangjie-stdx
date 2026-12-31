@@ -13,6 +13,7 @@ import stdx.crypto.x509.*
 import stdx.crypto.common.*
 import std.net.{StreamingSocket, SocketAddress}
 import std.sync.*
+import std.collection.HashMap
 import std.collection.concurrent.ConcurrentHashMap
 
 foreign {
@@ -29,11 +30,15 @@ public class TlsSocket <: TlsConnection & Equatable<TlsSocket> & Hashable {
     private static let idCounter = AtomicInt64(1)
 
     static let keylessCallback = ConcurrentHashMap<String, (KeylessSignFunc, ?KeylessDecryptFunc)>()
+    private static let keylessCallbackLock = Mutex()
+    private static let keylessCallbackRefCount = HashMap<String, Int64>()
 
     static let defaultTimeout: Duration = Duration.second * 30
 
     private let state: AtomicReference<TlsSocketState>
     private let id = idCounter.fetchAdd(1) // it is required for hashCode
+    private let keylessKeyId: ?String
+    private let keylessKeyReleased = AtomicBool(false)
 
     // for now it's size is 1 but in theory server may provide more sessions
     // and it actually does in TLS 1.3
@@ -43,8 +48,9 @@ public class TlsSocket <: TlsConnection & Equatable<TlsSocket> & Hashable {
     var resumedSessionId: ?Array<Byte> = None
     var newSessionId: ?Array<Byte> = None
 
-    private init(socket: StreamingSocket, handshake: HandshakeConfig) {
+    private init(socket: StreamingSocket, handshake: HandshakeConfig, keylessKeyId!: ?String = None) {
         this.state = AtomicReference<TlsSocketState>(SocketReady(socket, handshake))
+        this.keylessKeyId = keylessKeyId
     }
 
     /**
@@ -82,11 +88,11 @@ public class TlsSocket <: TlsConnection & Equatable<TlsSocket> & Hashable {
 
     public static func server(
         socket: StreamingSocket,
-        session!: ?TlsServerSession = None, // cjlint-ignore !G.FUN.02
+        session!: ?TlsServerSession = None,
         serverConfig!: KeylessTlsServerConfig
     ): TlsSocket {
         let (cert, _) = serverConfig.serverCertificate
-        unsafe {
+        let keyIdStr: String = unsafe {
             let data = cert[0].encodeToDer().body
             let cp = acquireArrayRawData(data)
             let keyId = CJ_TLS_GetCertId(cp.pointer, data.size)
@@ -95,13 +101,18 @@ public class TlsSocket <: TlsConnection & Equatable<TlsSocket> & Hashable {
                 throw TlsException("Failed to derive keyless certificate identifier.")
             }
             try {
-                TlsSocket.keylessCallback.add(keyId.toString(), (serverConfig._keylessSignFunc, serverConfig._keylessDecryptFunc))
+                keyId.toString()
             } finally {
                 LibC.free(keyId)
             }
         }
+        synchronized(keylessCallbackLock) {
+            let prev = keylessCallbackRefCount.get(keyIdStr) ?? 0
+            keylessCallbackRefCount.add(keyIdStr, prev + 1)
+            TlsSocket.keylessCallback.add(keyIdStr, (serverConfig._keylessSignFunc, serverConfig._keylessDecryptFunc))
+        }
 
-        TlsSocket(socket, HandshakeConfig.KeylessServer(serverConfig, None))
+        TlsSocket(socket, HandshakeConfig.KeylessServer(serverConfig, session), keylessKeyId: Some(keyIdStr))
     }
 
     /**
@@ -370,6 +381,23 @@ public class TlsSocket <: TlsConnection & Equatable<TlsSocket> & Hashable {
         close(selfClosed: false)
     }
 
+    private func releaseKeylessCallback(): Unit {
+        if (let Some(keyIdStr) <- keylessKeyId) {
+            if (keylessKeyReleased.compareAndSwap(false, true)) {
+                synchronized(keylessCallbackLock) {
+                    if (let Some(count) <- keylessCallbackRefCount.get(keyIdStr)) {
+                        if (count <= 1) {
+                            keylessCallbackRefCount.remove(keyIdStr)
+                            TlsSocket.keylessCallback.remove(keyIdStr)
+                        } else {
+                            keylessCallbackRefCount.add(keyIdStr, count - 1)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     private func close(selfClosed!: Bool) {
         _handshakeResult = None
         do {
@@ -377,7 +405,11 @@ public class TlsSocket <: TlsConnection & Equatable<TlsSocket> & Hashable {
                 case closed: SocketClosed where !closed.selfClosed => return
                 case currentState =>
                     if (state.compareAndSwap(currentState, SocketClosed.getInstance(selfClosed))) {
-                        currentState.close()
+                        try {
+                            currentState.close()
+                        } finally {
+                            releaseKeylessCallback()
+                        }
                         return
                     }
             }
@@ -538,8 +570,8 @@ public class TlsSocket <: TlsConnection & Equatable<TlsSocket> & Hashable {
             SocketConnected(stream, socket, myCertificate, true, bridge)
         } finally {
             if (!socket.isClosed()) {
-                readTimeout = timeoutsBefore[0]
-                writeTimeout = timeoutsBefore[1]
+                socket.readTimeout = timeoutsBefore[0]
+                socket.writeTimeout = timeoutsBefore[1]
             }
         }
     }

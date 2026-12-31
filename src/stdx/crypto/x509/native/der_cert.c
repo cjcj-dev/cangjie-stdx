@@ -10,6 +10,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <openssl/asn1.h>
+#include <openssl/err.h>
 #include <openssl/objects.h>
 #include <openssl/pem.h>
 #include <openssl/safestack.h>
@@ -391,20 +392,16 @@ extern uint16_t DYN_CJGetX509KeyUsage(const unsigned char* derBlob, size_t lengt
             if (usageLen > 0) {
                 keyUsage |= usageData[0];
             }
-            if (usageLen > 1) {
-                const uint16_t bitS8 = 8;
-                keyUsage |= (uint16_t)usageData[1] << bitS8;
+            if (usageLen > 1 && (usageData[1] & 0x80U) != 0) {
+                // Bit 8 (MSB of second byte) is decipherOnly -> 0x0100 for Cangjie KeyUsage.
+                // Reserved bits in byte 1 (0x7F) must not leak into DecipherOnly.
+                const uint16_t setMask = 0x0100;
+                keyUsage |= setMask;
             }
         }
         DYN_ASN1_BIT_STRING_free(usage, dynMsg);
     }
     DYN_X509_free(cert, dynMsg);
-    // Process the KU_DECIPHER_ONLY  -> 0x01xx for cangjie.
-    if ((keyUsage & (uint16_t)(KU_DECIPHER_ONLY)) != 0) {
-        const uint16_t setMask = 0x0100;
-        const uint16_t clearMask = 0x00FF;
-        keyUsage = (keyUsage & clearMask) | setMask;
-    }
     return keyUsage;
 }
 
@@ -521,8 +518,15 @@ static int X509StoreRawCert(X509_STORE* chains, const unsigned char** raw, size_
     if (root == NULL) {
         return -1;
     }
-    // Copy root into chains
+    // Copy root into chains; tolerate duplicate root CA entries cleanly.
     int status = DYN_X509_STORE_add_cert(chains, root, dynMsg);
+    if (status == 0) {
+        unsigned long err = DYN_ERR_get_error(dynMsg);
+        if (ERR_GET_REASON(err) == X509_R_CERT_ALREADY_IN_HASH_TABLE) {
+            (void)DYN_ERR_clear_error(dynMsg);
+            status = 1;
+        }
+    }
     DYN_X509_free(root, dynMsg);
     return status;
 }
