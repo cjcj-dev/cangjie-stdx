@@ -1,178 +1,41 @@
 # Cangjie stdx
 
-## Introduction
+[中文](README_zh.md) · [API reference](doc/summary_cjnative_EN.md) · [Package list](doc/libs_stdx_en/libs_overview.md#package-list)
 
-The extension library `stdx` is an extension module provided by the Cangjie programming language (i.e., a non-core standard library, but an official supplementary feature set). It is a key component of the language ecosystem, supplementing Cangjie with more practical capabilities covering multiple domains, including aspect-oriented programming, compression and decompression, security (secure encryption capabilities/message digest algorithms/Asymmetric encryption and decryption and signature algorithms/digital certificate processing functions), encoding and decoding (base64/hex/json/url), networking (http/tls), logging, syntax parsing, unit test extensions, concurrent programming model, non-local control operation and serialization.
+`stdx` extends Cangjie with packages for HTTP, TLS, compression, encoding, cryptography, logging, concurrency and testing.
 
-Architecture Diagram:
+![Architecture of the stdx packages](figures/stdx_Architecture_Diagram_en.png)
 
-![](figures/stdx_Architecture_Diagram_en.png)
+## Repository layout
 
-- actors: Provides a concurrent programming model designed to simplify the handling of concurrent tasks.
-- aspect_cj: Provides annotations related to aspect-oriented programming in Cangjie.
-- compress: Provides compression and decompression functions.
-- crypto: Provides a utility library for cryptographic operations.
-- effect: Provides a powerful non-local control operation.
-- encoding: Provides a basic utility library for data encoding and decoding.
-- fuzz: Provides an automated software testing method.
-- log: Provides a single logging API.
-- logger: Provides log printing functions in text format and JSON format.
-- net: Provides network communication and secure transmission functions.
-- serialization: Provides the capability of serialization and deserialization.
-- string_intern: Provides polled caching capability for string objects.
-- syntax: Provides Cangjie source code syntax parsing functions.
-- unittest: Provides the capability to supply test data in serialized input formats when writing unit test code for Cangjie projects.
+- `src/` contains the stdx packages and WASI implementations.
+- `build/` and `third_party/` contain build scripts, toolchain settings and dependency build rules.
+- `schema/` contains the FlatBuffers schema for syntax trees. The SDK supplies the CHIR schema.
+- `tests/` contains build, regression and platform tests.
+- `doc/` and `figures/` contain reference documentation and architecture diagrams.
 
-## Operating Instructions
+## Build from source
 
-For APIs related to stdx, please refer to [API Interface Description](./doc/summary_cjnative_EN.md).
-For relevant guidance, please refer to [Development Guide](https://gitcode.com/Cangjie/cangjie_docs/).
+Use a matching Cangjie SDK with the FlatBuffers tools and CHIR schema. API and ABI compatibility can vary across versions.
 
-## Quick Start
+### Linux x86_64
 
-This repository provides convenient scripts to quickly download and extract binary artifacts for a specific version.
-
-### Linux/macOS
-
-This requires `curl` and `unzip`. Please ensure these tools are installed in your environment.
-
-Execute directly in your command line (note the arguments at the end, modify as needed):
-
-```shell
-bash -c "$(curl -fsSL https://raw.gitcode.com/Cangjie/cangjie_stdx/raw/main/downloader.sh)" -- 1.0.0.1
-```
-
-### Windows
-
-Before running the script, you may need to adjust the PowerShell execution policy (only needs to be done once).
-
-Please open PowerShell as an administrator and run the following command:
-
-```powershell
-Set-ExecutionPolicy -ExecutionPolicy RemoteSigned -Scope CurrentUser
-```
-
-Then, run the script in a regular PowerShell window (note the arguments at the end, modify as needed):
-
-```powershell
-irm https://raw.gitcode.com/Cangjie/cangjie_stdx/raw/main/downloader.ps1 -OutFile "$env:TEMP\downloader.ps1"; & "$env:TEMP\downloader.ps1" 1.0.0.1
-```
-
-### Parameters
-
-- `<version>`: **Required**. Specifies the version to download, e.g., `1.0.0.1`.
-- `-p <platform-arch>`: **Optional**. Specifies the platform and architecture. If omitted, the script will auto-detect the current system.
-- `-d <extract-dir>`: **Optional**. Specifies the target path for extraction. If omitted, it defaults to the current directory.
-
-**Usage Examples:**
-
-```shell
-# On Linux/macOS, download the ohos-aarch64 version of v1.0.0.1 and extract it to the ./cangjie_libs directory
-bash -c "$(curl -fsSL https://raw.gitcode.com/Cangjie/cangjie_stdx/raw/main/downloader.sh)" -- 1.0.0.1 -p ohos-aarch64 -d ./cangjie_libs
-```
-
-```powershell
-# On Windows, download the windows-x64 version of v1.0.0.1 and extract it to the C:\cangjie_libs directory
-irm https://raw.gitcode.com/Cangjie/cangjie_stdx/raw/main/downloader.ps1 -OutFile "$env:TEMP\downloader.ps1"; & "$env:TEMP\downloader.ps1" 1.0.0.1 -p windows-x64 -d C:\cangjie_libs
-```
-
-### Supported \<platform-arch>
-
-The following platform and architecture combinations are currently supported:
-
-- `linux-aarch64`
-- `linux-x64`
-- `mac-aarch64`
-- `mac-x64`
-- `ohos-aarch64`
-- `ohos-x64`
-- `windows-x64`
-
-## Project Directory
-
-```text
-/stdx
-├─ build                        # Directory of Engineering Construction
-├─ doc                          # Directory of stdx library document
-├─ figures                      # architecture pictures
-├─ src                          # Directory of stdx package codes
-│   └─ stdx
-│       ├── actors              # Provides Actors
-│       ├── aspect_cj           # Provides AOP
-│       ├── compress            # Provides compression and decompression
-│       ├── crypto              # Provide security related capabilities
-│       ├── effect              # Provides user-level APIs for handling the Effect Handler feature. This is an experimental feature and requires the use of a Cangjie compiler that supports this mechanism.
-│       ├── dynamicLoader       # OpenSSL dynamic loading module
-│       ├── encoding            # Provide JSON and string encoding related capabilities
-│       ├── fuzz                # Provides the Cangjie fuzz engine based on coverage feedback
-│       ├── log                 # Provides logging related
-│       ├── logger              # Provides log printing functions in text format and JSON format
-│       ├── net                 # Provide network communication and other capabilities
-│       ├── serialization       # Provides serialization and deserialization
-│       ├── string_intern       # Provides polled caching capability for string objects
-│       ├── syntax              # Provides syntax parsing functions
-│       └── unittest            # Provides unit testing extension
-│
-├─ third_party                  # Directory of third-party components
-└─ target                       # Directory of constructed products
-```
-
-## Constraints
-
-Support for building `stdx` in Ubuntu/macOS (x86_64, aarch64), Cangjie SDK 1.0.0 and above versions, please refer to the [Build Dependency Tools](https://gitcode.com/Cangjie/cangjie_build/blob/main/doc_en/env.md).
-
-Note: Future versions of this extension library may contain incompatible changes, and cross-version backward compatibility is not guaranteed. Please fully assess the version adaptation risks before use.
-
-## Compilation and Building
-
-### Build Steps
-
-#### Configure Cangjie SDK
-
-Configure the Cangjie SDK environment:
-
-```shell
-source <cangjie sdk path>
-```
-
-Execute the following command to verify whether the installation is successful:
-
-```shell
-cjc -v
-```
-
-#### Prepare source code
-
-Download the source code
+Install Python 3, CMake, Ninja, Clang and the OpenSSL 3 development files. Run these commands from the repository root, adjusting the SDK and OpenSSL paths for your installation.
 
 ```bash
-git clone https://gitcode.com/Cangjie/cangjie_stdx.git
-```
-
-#### Build Command
-
-When building stdx with cjpm, only `stdx.encoding.json` enables local mode because it uses local-mode syntax. Since the compiler rejects local mode with mock enabled, cjpm compiles this package with `--mock=off` even during `cjpm build --mock` or `cjpm test`. You can mock classes in other packages, but not in `stdx.encoding.json`.
-
-##### Method 1
-
-Enter the project directory, and run the following commands:
-
-```shell
+source /path/to/cangjie/envsetup.sh
+cjc --version
 python3 build.py clean
-python3 build.py build -t release --target-lib=<absolute path of openssl lib>
+python3 build.py build -t release --include="$CANGJIE_HOME/include" \
+    --target-lib=/usr/lib/x86_64-linux-gnu \
+    --build-args=--experimental --build-args=--enable-local-mode \
+    --build-args=--cfg --build-args=local_mode_api=on --jobs 6
 python3 build.py install
 ```
 
-1. `build.py clean` command is used to clear temporary files in the workspace.
-2. `build.py build` command starts the compilation：
+The default install directory is `target/linux_x86_64_cjnative/`. Run `python3 build.py build --help` for other options.
 
-    - `-t` or `--build-type`，specifies the type of build artifact, which can be either `release` or `debug`
-    - `--target-lib` specifies the openssl lib directory
-    - `-W` builds without `-Werror` and `-Wall`. By default these warning options are enabled.
-
-3. `build.py install` command installs the build artifacts to the `target` directory.
-
-If the compilation is successful, a product directory named target by default will be obtained in the project directory.
+### Cross-compile for Apple platforms from Linux
 
 To build for macOS on Linux, copy a macOS SDK and an OpenSSL 3 built for the target to the Linux host. `CANGJIE_HOME` and `STDX_HOST_CANGJIE_HOME` name a Linux SDK that also contains the target standard library. LLVM with `clang`, `ld64.lld` and the LLVM binary tools is required:
 
@@ -182,53 +45,26 @@ python3 build.py build -t release --target darwin-aarch64 --target-toolchain=<LL
 
 Use `--target darwin-x86_64` for Intel Macs. Without `--target-toolchain`, `CC` and `CXX` select the compiler. `CMAKE_AR`, `CMAKE_RANLIB`, `CMAKE_STRIP`, `CMAKE_INSTALL_NAME_TOOL` and `CMAKE_LINKER` in the environment override individual tools. `OPENSSL_ROOT_DIR` can replace `--target-lib`. The `ios-*` targets accept an iOS SDK in the same way.
 
-For more information, please take a look at the [build.py](build.py) or use `--help`
+### Using cjpm
 
-##### Method 2
+Use [build.py](build.py) for the release package. Running `cjpm build` at the repository root currently fails on missing types in `stdx.unittest.concurrent`. CJPM applications can use the installed libraries as shown below.
 
-Currently, stdx (main branch) also supports building via cjpm, and the build command is as follows:
+For source builds, CJPM runs [build.cj](build.cj), which invokes [cjpm_build.py](cjpm_build.py). See the [build dependencies](doc/libs_stdx_en/source_code_dependency.md#dependencies).
 
-```shell
-cjpm build
-```
-
-For detailed usage of cjpm, refer to [cjpm Documentation](https://gitcode.com/Cangjie/cangjie_docs/blob/main/docs/tools/source_en/cmd-tools/cjpm_manual.md)
-
-Building via cjpm has some dependencies, see [dependency list](./doc/libs_stdx_en/source_code_dependency.md#Dependencies).
-
-Currently, the stdx binary packages built via cjpm do not include aspect_cj and syntax, and there are no fuzz packages on the Windows platform.
-
-### Integration Build Guide
-
-For integration building, please refer to the [Cangjie SDK Integration Build Guide](https://gitcode.com/Cangjie/cangjie_build/blob/main/README_zh.md).
+When building stdx with cjpm, only `stdx.encoding.json` enables local mode because it uses local-mode syntax. Since the compiler rejects local mode with mock enabled, cjpm compiles this package with `--mock=off` even during `cjpm build --mock` or `cjpm test`. You can mock classes in other packages, but not in `stdx.encoding.json`.
 
 ## Instructions for use
 
 ### Import stdx
 
-`stdx` provides two types of binaries: static and dynamic. Both are used independently and developers can reference them according to actual conditions.
-
-Add the following configuration to the `cjpm.toml` file of the code project:
+Run `cjc --version` to find your target. In your application's `cjpm.toml`, specify the target and the path to either the dynamic or static libraries. This example uses the Windows x86_64 dynamic libraries.
 
 ```toml
-[target.x86_64-w64-mingw32]                                                     # System architecture and OS information
-  [target.x86_64-w64-mingw32.bin-dependencies]
-    path-option = ["D:\\cangjiestdx\\windows_x86_64_cjnative\\stdx\\dynamic\\stdx"] # The stdx path is configured according to the actual situation
+[target.x86_64-w64-mingw32.bin-dependencies]
+  path-option = ["D:\\cangjiestdx\\windows_x86_64_cjnative\\dynamic\\stdx"]
 ```
 
-explain:
-
-- x86_64-w64-mingw32：This configuration item indicates the operating system architecture information of the machine where the code is compiled. This information can be obtained by executing `cjc -v`. Developers should configure according to the actual situation. For example, the output of executing `cjc -v` is as follows, and the configuration is `x86_64-w64-mingw32`.
-
-  ```text
-  Cangjie Compiler: 0.59.4 (cjnative)
-  Target: x86_64-w64-mingw32
-  ```
-
-- x86_64-w64-mingw32.bin-dependencies：Please replace x86_64-w64-mingw32 in the configuration with the actual operating system information.
-- path-option：`stdx` The path where the binary is located.
-
-> **illustrate:**
+> **Platform notes**
 >
 > - `cjpm.toml` is the configuration file of the Cangjie package management tool CJPM. For details, please refer to the Cangjie Programming Language Tool User Guide.
 > - The configuration method is the same for Windows, Linux, and macOS.
@@ -325,94 +161,38 @@ Typical OpenSSL-related libraries affected by this distinction include:
 
 Use `static-static-link-extern/stdx` when you want an explicit static-link contract with OpenSSL and do not want runtime fallback behavior. In this mode, OpenSSL archive location is controlled by the application's existing link flags such as `-L` and `link-option`.
 
-**Configuration example**：Assuming the development environment is Windows x86_64 and importing the dynamic binary of `stdx`, the `cjpm.toml` configuration example is as follows:
+### Static linking on Linux
+
+Add the static library directory to your application's `cjpm.toml`, adjusting the path for your installation. For the default OpenSSL runtime fallback, add `-ldl` to `compile-option` in the existing `[package]` section.
 
 ```toml
-[dependencies]
-
-[package]
-  cjc-version = "0.59.4"
-  compile-option = ""
-  description = "nothing here"
-  link-option = ""
-  name = "test"
-  output-type = "executable"
-  override-compile-option = ""
-  src-dir = ""
-  target-dir = ""
-  version = "1.0.0"
-  package-configuration = {}
-
-[target.x86_64-w64-mingw32]                                                     # System architecture and OS information
-  [target.x86_64-w64-mingw32.bin-dependencies]
-    path-option = ["D:\\cangjiestdx\\windows_x86_64_cjnative\\stdx\\dynamic\\stdx"] # The stdx path is configured according to the actual situation
+[target.x86_64-unknown-linux-gnu.bin-dependencies]
+  path-option = ["/path/to/cangjie-stdx/target/linux_x86_64_cjnative/static/stdx"]
 ```
 
-### Using stdx
-
-In the Cangjie source code file that needs to use `stdx`, import the corresponding package provided by `stdx` through import, and then call the API provided by the package. The import format is:
-
-**import stdx.fullPackageName.itemName**
-
-`fullPackageName` is the package name given in [package list](./doc/libs_stdx_en/libs_overview.md#package-list), `itemName` is the name of a visible declaration or definition,  `*` means importing all visible top-level declarations or definitions, for example:
-
-- import stdx.net.http.ServerBuilder：Import the top-level declaration of ServerBuilder in the net.http package of the stdx module.
-- import stdx.net.http.\* ：Import the net.http package of the stdx module.
-- import stdx.log.\* ：Import the log package from the stdx module.
-
-### Usage Examples
-
-Assuming that the developer is developing on Linux and wants to import the static binary of `stdx`, the `cjpm.toml` configuration reference is as follows:
-
-```toml
-[dependencies]
-
-[package]
-  cjc-version = "0.59.4"
-  compile-option = "-ldl"
-  description = "nothing here"
-  link-option = ""
-  name = "test"
-  output-type = "executable"
-  src-dir = ""
-  target-dir = ""
-  version = "1.0.0"
-  package-configuration = {}
-
-[target.x86_64-unknown-linux-gnu]
-  [target.x86_64-unknown-linux-gnu.bin-dependencies]
-    path-option = ["/target/linux_x86_64_cjnative/static/stdx"]  # stdx path is configured according to actual situation
-```
-
-Write code: Create an `HTTP` service using the `net.http` package.
+This example imports `ServerBuilder` from `stdx.net.http` and serves a response at `http://127.0.0.1:8080/index`.
 
 ```cangjie
 package test
 
 import stdx.net.http.ServerBuilder
 
-main () {
-    // 1. Build a Server instance
-    let server = ServerBuilder()
-                        .addr("127.0.0.1")
-                        .port(8080)
-                        .build()
-    // 2. Register HttpRequestHandler
-    server.distributor.register("/index", {httpContext =>
-        httpContext.responseBuilder.body("Hello 仓颉!")
+main() {
+    let server = ServerBuilder().addr("127.0.0.1").port(8080).build()
+    server.distributor.register("/index", {ctx =>
+        ctx.responseBuilder.body("Hello 仓颉!")
     })
-    // 3. Start the service
     server.serve()
 }
 ```
 
 ### Configure stdx source dependencies
 
-In addition to integrating stdx binaries, stdx currently supports source code dependency. For detailed usage, see [see Source Code Integration Guidance](./doc/libs_stdx_en/source_code_dependency.md)
+See the [source integration guide](doc/libs_stdx_en/source_code_dependency.md).
 
 ## License
 
-Please see [LICENSE](LICENSE) for more information.
+See the [project license](LICENSE) and [third-party software notice](Open_Source_Software_Notice.docx).
 
 ## Contribution Guidelines
 
