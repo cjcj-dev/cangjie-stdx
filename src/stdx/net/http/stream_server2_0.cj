@@ -815,7 +815,7 @@ class HttpEngineConn2 <: HttpEngineConn & InputStream {
     private func checkAndSetPseudoHeaders(pseudoHeaders: ArrayList<(String, String)>): Unit {
         var method: String = String.empty
         var scheme: String = String.empty
-        var authority: String = String.empty
+        var seenAuthority = false
         var path: String = String.empty
         for ((name, value) in pseudoHeaders) {
             match (name) {
@@ -837,11 +837,10 @@ class HttpEngineConn2 <: HttpEngineConn & InputStream {
                             "Malformed request: scheme of HTTP/2 request must be 'https'.")
                     }
                 case ":authority" =>
-                    if (!authority.isEmpty()) {
+                    if (seenAuthority) {
                         throw HttpStreamException(ProtocolError, "Pseudo header '${name}' is set more than once.")
-                    } else {
-                        authority = value
                     }
+                    seenAuthority = true
                     requestAuthority = value
                 case ":path" =>
                     if (value.isEmpty()) {

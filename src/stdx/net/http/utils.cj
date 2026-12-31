@@ -106,9 +106,17 @@ func canonicalPath(path: String): String {
         var i = 1
         while (i < raw.size) {
             if (raw[i - 1] == b'/') {
-                if (raw[i] == b'/' || (raw[i] == b'.' && i + 1 < raw.size &&
-                    (raw[i + 1] == b'/' || (raw[i + 1] == b'.' && i + 2 < raw.size && raw[i + 2] == b'/')))) {
+                if (raw[i] == b'/') {
                     break
+                }
+                if (raw[i] == b'.') {
+                    var end = i + 1
+                    if (end < raw.size && raw[end] == b'.') {
+                        end++
+                    }
+                    if (end == raw.size || raw[end] == b'/') {
+                        break
+                    }
                 }
             }
             i++
@@ -119,13 +127,11 @@ func canonicalPath(path: String): String {
     }
     let newPath = Array<Byte>(raw.size + 1, repeat: b'/')
     var partLeft = 0
-    var partRight = 0
     var writeIdx = 1
-    while (partRight < raw.size) {
-        let b = raw[partRight]
-        if (b != b'/') {
+    while (partLeft < raw.size) {
+        var partRight = partLeft
+        while (partRight < raw.size && raw[partRight] != b'/') {
             partRight++
-            continue
         }
         match (path[partLeft..partRight]) {
             case "" | "." => ()
@@ -133,15 +139,12 @@ func canonicalPath(path: String): String {
             case _ =>
                 raw.copyTo(newPath, partLeft, writeIdx, partRight - partLeft)
                 writeIdx += partRight - partLeft
-                newPath[writeIdx] = b'/'
-                writeIdx++
+                if (partRight < raw.size) {
+                    newPath[writeIdx] = b'/'
+                    writeIdx++
+                }
         }
-        partRight++
-        partLeft = partRight
-    }
-    if (partLeft < raw.size) {
-        raw.copyTo(newPath, partLeft, writeIdx, partRight - partLeft)
-        writeIdx += partRight - partLeft
+        partLeft = partRight + 1
     }
     return unsafe { String.fromUtf8Unchecked(newPath[..writeIdx]) }
 }
