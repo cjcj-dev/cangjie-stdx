@@ -14,4 +14,5 @@ set(JSON_SRCS
     to_json.cj
     json_exception.cj
     write_buffer.cj
+    json_tape.cj
     CACHE INTERNAL "")

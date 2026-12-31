@@ -31,6 +31,7 @@ JSON 数据转换标准可参考：[ECMA-404 The JSON Data Interchange Standard]
 | [JsonNull](./json_package_api/encoding_json_package_classes.md#class-jsonnull) | 用于封装 null 的 JSON 数据。 |
 | [JsonObject](./json_package_api/encoding_json_package_classes.md#class-jsonobject) | 用于封装 object 类型的 JSON 数据。 |
 | [JsonString](./json_package_api/encoding_json_package_classes.md#class-jsonstring) | 用于封装字符串类型的 JSON 数据。 |
+| [JsonTape](./json_package_api/encoding_json_package_classes.md#class-jsontape) | 用于原地读取 JSON 文档，不为每个值分配对象。 |
 | [JsonValue](./json_package_api/encoding_json_package_classes.md#class-jsonvalue) | 此类为 JSON 数据层，主要用于 JsonValue 和 String 数据之间的互相转换。 |
 
 ### 枚举

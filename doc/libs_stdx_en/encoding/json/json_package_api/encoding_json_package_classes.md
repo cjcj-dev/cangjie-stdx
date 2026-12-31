@@ -1182,3 +1182,43 @@ Function: Converts [JsonValue](encoding_json_package_classes.md#class-jsonvalue)
 Return Value:
 
 - String - The converted string.
+
+## class JsonTape
+
+```cangjie
+public class JsonTape {
+    public static func parse(text: String): JsonTape
+    public func root(): JsonTapeValue
+}
+
+public struct JsonTapeValue {
+    public prop size: Int64
+    public func kind(): JsonKind
+    public func asBool(): Bool
+    public func asInt(): Int64
+    public func asFloat(): Float64
+    public func asString(): String
+    public func get(key: String): ?JsonTapeValue
+    public func elements(): Iterator<JsonTapeValue>
+    public func members(): Iterator<(String, JsonTapeValue)>
+}
+```
+
+Function: Reads a JSON document in place. The document is stored as one flat array over the source text, so no object is allocated per JSON value. Use it instead of [JsonValue](encoding_json_package_classes.md#class-jsonvalue) to read a few fields of a large document without modifying it.
+
+- `parse` accepts strict RFC 8259 text only and throws [JsonException](encoding_json_package_exceptions.md#class-jsonexception) otherwise. The hexadecimal, octal and binary integers accepted by `JsonValue.fromStr` are rejected.
+- `asXxx`, `size`, `get`, `elements` and `members` throw [JsonException](encoding_json_package_exceptions.md#class-jsonexception) when the value has another type. `asFloat` also accepts integers.
+- `get` returns the last member when a name is repeated; `size` and `members` include every repetition.
+
+Example:
+
+```cangjie
+import stdx.encoding.json.*
+
+main() {
+    let users = JsonTape.parse("[{\"id\":1,\"name\":\"a\"},{\"id\":2,\"name\":\"b\"}]").root()
+    for (user in users.elements()) {
+        println("${user.get("id").getOrThrow().asInt()} ${user.get("name").getOrThrow().asString()}")
+    }
+}
+```

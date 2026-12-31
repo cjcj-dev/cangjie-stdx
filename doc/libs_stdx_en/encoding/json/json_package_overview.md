@@ -31,6 +31,7 @@ JSON data interchange standards can be found at: [ECMA-404 The JSON Data Interch
 | [JsonNull](./json_package_api/encoding_json_package_classes.md#class-jsonnull) | Converts JsonNull to a string. |
 | [JsonObject](./json_package_api/encoding_json_package_classes.md#class-jsonobject) | Creates an empty JsonObject. |
 | [JsonString](./json_package_api/encoding_json_package_classes.md#class-jsonstring) | Encapsulates a specified String type instance into a JsonString instance. |
+| [JsonTape](./json_package_api/encoding_json_package_classes.md#class-jsontape) | Reads a JSON document in place without allocating an object per value. |
 | [JsonValue](./json_package_api/encoding_json_package_classes.md#class-jsonvalue) | This class serves as the JSON data layer, primarily used for mutual conversion between JsonValue and String data. |
 
 ### Enums

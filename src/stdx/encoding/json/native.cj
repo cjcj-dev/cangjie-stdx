@@ -287,6 +287,11 @@ func parseString(str: String): JsonValue {
     if (str.size == 0) {
         throw JsonException("JSON string is empty.")
     }
+    // The tape engine only accepts strict RFC 8259 text. Everything else, including every
+    // diagnostic, is left to the general parser below.
+    if (let Some(value) <- tryParseWithTape(str)) {
+        return value
+    }
     let parser = JsonParser(str)
     try {
         let res = parseJson(parser)

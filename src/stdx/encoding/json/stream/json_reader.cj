@@ -8,6 +8,7 @@
 
 package stdx.encoding.json.stream
 
+import std.collection.ArrayList
 import std.convert.Parsable
 import std.io.InputStream
 import std.time.*
@@ -29,6 +30,7 @@ const HIGH_6_UInt8: UInt8 = 0b11111100 // 0xfc
 const MAX_JSON_STREAM_STRING_BUFFER_SIZE: Int64 = 32 * 1024 * 1024
 const INVALID_JSON_STRING_CONTROL_CHARACTER = "Unescaped control character in JSON string."
 const JSON_STRING_CONTROL_CHARACTER_INDEX: Int64 = -2
+const NAME_SLOTS: Int64 = 16
 
 // NaN and Infinity are not valid JSON number literals (RFC 8259). Call sites
 // keep their own exception type and message (read side and serialization side
@@ -56,6 +58,9 @@ public class JsonReader {
     var index: Int64 = 0 // The start position of valid data in the buffer
 
     var dateTimeFormat: ?DateTimeFormat = None
+
+    private let names: ArrayList<String> = ArrayList<String>() // recently read names, in reading order
+    private var nextNameSlot: Int64 = 0 // the slot expected to hold the next name
 
     public init(inputStream: InputStream) {
         this.inputStream = inputStream
@@ -290,7 +295,7 @@ public class JsonReader {
             case _ => // others
                 throw IllegalStateException("Failed to read name.")
         }
-        let result = readString()
+        let result = readPredictedName()
         if (nextNonJsonWhitespace() != b':') {
             throw IllegalStateException("Missing ':' after name.")
         }
@@ -939,6 +944,65 @@ public class JsonReader {
     }
 
     @OverflowWrapping
+    // Objects in an array usually repeat one layout, so the name after the last matched one is tried
+    // first. A match needs neither a scan nor a new String.
+    private func readPredictedName(): String {
+        if (nextNonJsonWhitespace() != b'\"') {
+            throw IllegalStateException("The next Token is not JSON String.")
+        }
+        let count = names.size
+        var slot = nextNameSlot
+        for (_ in 0..count) {
+            if (slot >= count) {
+                slot = 0
+            }
+            let name = names[slot]
+            if (isNameAhead(name)) {
+                nextNameSlot = slot + 1
+                index += name.size + 2
+                availLen -= name.size + 2
+                return name
+            }
+            slot++
+        }
+        let name = readString()
+        if (isLiteralName(name)) {
+            if (count < NAME_SLOTS) {
+                names.add(name)
+                nextNameSlot = count + 1
+            } else {
+                slot = if (nextNameSlot < count) { nextNameSlot } else { 0 }
+                names[slot] = name
+                nextNameSlot = slot + 1
+            }
+        }
+        return name
+    }
+
+    // index is at the opening quote.
+    private func isNameAhead(name: String): Bool {
+        let size = name.size
+        if (size + 2 > availLen || buffer[index + 1 + size] != b'\"') {
+            return false
+        }
+        for (i in 0..size) {
+            if (buffer[index + 1 + i] != name[i]) {
+                return false
+            }
+        }
+        return true
+    }
+
+    // Only a name that is spelled in the source exactly as it is decoded can be matched byte by byte.
+    private func isLiteralName(name: String): Bool {
+        for (b in name) {
+            if (b < 0x20 || b == b'\"' || b == b'\\') {
+                return false
+            }
+        }
+        return true
+    }
+
     func readString(): String {
         let nextByte = nextNonJsonWhitespace()
         if (nextByte != b'\"') {
