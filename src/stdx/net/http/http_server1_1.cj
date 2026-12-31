@@ -132,6 +132,10 @@ class HttpServer1 <: ProtocolService {
             return
         }
 
+        if (context.responded) {
+            return quitAndClose()
+        }
+
         // write response
         consumeRequestAndWriteResponse(context) ?? return ()
 
@@ -148,8 +152,26 @@ class HttpServer1 <: ProtocolService {
 
     func consumeRequestAndWriteResponse(context: HttpContext): ?Unit {
         try {
-            httpConn.consumeRequest(context)
-            httpConn.writeResponse(context)
+            // RFC 9110 §10.1.1: if the handler finished without reading an
+            // Expect: 100-continue body (e.g. rejected the request with 4xx/5xx),
+            // do not emit 100 Continue via consumeRequest; close after sending the final response.
+            let skipExpectConsume = match (context.request.body) {
+                case expectBody: HttpExpectBodyProvider where !expectBody.respondedContinue =>
+                    expectBody.timer.cancel()
+                    true
+                case _ => false
+            }
+            if (skipExpectConsume) {
+                httpConn.shouldClose = true
+                if (!context.responseFlushedByUser) {
+                    context.responseBuilder._headers?.del("connection")
+                    context.responseBuilder.header("connection", "close")
+                }
+                httpConn.writeResponse(context)
+            } else {
+                httpConn.consumeRequest(context)
+                httpConn.writeResponse(context)
+            }
         } catch (e: HttpException) {
             httpLogWarn(logger, "[HttpServer1#consumeRequestAndWriteResponse] failed: ${e}")
 
@@ -498,7 +520,9 @@ class HttpEngineConn1 <: HttpEngineConn & BodyProviderConn {
 
         // check content-length and chunked
         let (contentLength, chunked) = try {
-            checkClAndTe(headers)
+            checkClAndTe(headers, isReq: true)
+        } catch (e: HttpStatusException) {
+            throw e
         } catch (e: HttpException) {
             throw HttpStatusException(HttpStatusCode.STATUS_BAD_REQUEST,
                 "Invalid content-length and transfer-encoding combination.")
@@ -778,7 +802,7 @@ class HttpEngineConn1 <: HttpEngineConn & BodyProviderConn {
             return false
         }
 
-        if (!scheme.isEmpty() && !userInfo.isEmpty() && !path.isEmpty() && !query.isNone() && !fragment.isNone()) {
+        if (!scheme.isEmpty() || !userInfo.isEmpty() || !path.isEmpty() || !query.isNone() || !fragment.isNone()) {
             return false
         }
 

@@ -119,6 +119,9 @@ extend String {
     }
 
     func caseInsensitiveMatchAll(values: ArrayList<String>) {
+        if (values.isEmpty()) {
+            return false
+        }
         for (value in values) {
             if (value.toAsciiLower() != this) {
                 return false
@@ -128,6 +131,9 @@ extend String {
     }
 
     func matchAll(values: ArrayList<String>) {
+        if (values.isEmpty()) {
+            return false
+        }
         for (value in values) {
             if (value != this) {
                 return false
@@ -243,7 +249,7 @@ func checkFirstClStr(cl: String): ?Str {
     let clStr = Str(cl)
     let first = clStr.splitFirst(SYMBOL_COMMA) ?? return None
     let trim = first.trim()
-    if (first.size + 1 < cl.size) {
+    if (first.size < cl.size) {
         checkOtherClStr(cl[first.size + 1..], trim)
     }
     return trim

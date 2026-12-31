@@ -533,10 +533,10 @@ func chooseException(msg: String, isReq: Bool): Exception {
     }
 }
 
-func checkClAndTe(headers: HttpHeaders): (?Int64, Bool) {
+func checkClAndTe(headers: HttpHeaders, isReq!: Bool = false): (?Int64, Bool) {
     var isChunked = false
     if (let Some(teHv) <- headers.slot(HDR_TRANSFER_ENCODING)) {
-        checkTe(teHv)
+        checkTe(teHv, isReq: isReq)
         isChunked = true
     }
 
@@ -551,31 +551,41 @@ func checkClAndTe(headers: HttpHeaders): (?Int64, Bool) {
     return (contentLength, isChunked)
 }
 
-func checkTe(hv: HeaderValue): Unit {
+func checkTe(hv: HeaderValue, isReq!: Bool = false): Unit {
     if (hv.isSingle()) {
-        checkLastTeStr(hv.single)
+        checkLastTeStr(hv.single, isReq: isReq)
     } else {
-        checkLastTeStr(hv.extra[hv.extra.size - 1])
+        checkLastTeStr(hv.extra[hv.extra.size - 1], isReq: isReq)
         for (i in 0..hv.extra.size - 1) {
-            checkOtherTeStr(hv.extra[i])
+            checkOtherTeStr(hv.extra[i], isReq: isReq)
         }
-        checkOtherTeStr(hv.single)
+        checkOtherTeStr(hv.single, isReq: isReq)
     }
 }
 
-func checkLastTeStr(te: String): Unit {
+func checkLastTeStr(te: String, isReq!: Bool = false): Unit {
     let teStr = Str(te)
     let v = teStr.splitLast(SYMBOL_COMMA)
     if (v.trim() != Str("chunked")) {
         throw HttpException("Invalid transfer-encoding: last value must be 'chunked'.")
     }
-    checkOtherTeStr(te[..te.size - v.size])
+    if (v.size < te.size) {
+        // Strip the trailing comma before validating preceding codings.
+        checkOtherTeStr(te[..te.size - v.size - 1], isReq: isReq)
+    }
 }
 
-func checkOtherTeStr(te: String): Unit {
+func checkOtherTeStr(te: String, isReq!: Bool = false): Unit {
     let teStr = Str(te)
     if (!teStr.splitAllMatch(SYMBOL_COMMA, {v => v.trim() != Str("chunked")})) {
         throw HttpException("Invalid transfer-encoding: 'chunked' appears more than once.")
+    }
+    if (!teStr.splitAllMatch(SYMBOL_COMMA, {v => v.trim().isEmpty()})) {
+        if (isReq) {
+            throw HttpStatusException(HttpStatusCode.STATUS_NOT_IMPLEMENTED,
+                "Unsupported transfer-encoding coding.")
+        }
+        throw HttpException("Unsupported transfer-encoding coding.")
     }
 }
 

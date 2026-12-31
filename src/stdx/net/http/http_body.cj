@@ -360,6 +360,13 @@ class HttpChunkedBodyProvider <: InputStream & Resource {
     private func getRemainSize(remainChunkSize: Int64): Int64 {
         if (remainChunkSize == 0) {
             let chunkSize = readChunkSize()
+            if (chunkSize < 0 || this.contentLength > Int64.Max - chunkSize) {
+                if (isReq) {
+                    throw HttpStatusException(HttpStatusCode.STATUS_REQUEST_CONTENT_TOO_LARGE, "Content too large.")
+                } else {
+                    throw HttpException("Chunked body length overflow.")
+                }
+            }
             this.contentLength += chunkSize
             if (maxRequestBodySize != 0 && this.contentLength > maxRequestBodySize) {
                 throw HttpStatusException(HttpStatusCode.STATUS_REQUEST_CONTENT_TOO_LARGE, "Content too large.")
@@ -483,7 +490,15 @@ class HttpChunkedBodyProvider <: InputStream & Resource {
      */
     private func readChunkSize(): Int64 {
         let line = readLine()
-        let chunkSize = line.splitFirst(SEMICOLON) ?? throw HttpException("Failed to extract chunk-size from line '${line}'.") // extract chunk-size
+        let chunkSize = match (line.splitFirst(SEMICOLON)) {
+            case Some(s) => s
+            case None =>
+                if (isReq) {
+                    throw HttpStatusException(HttpStatusCode.STATUS_BAD_REQUEST, "Bad request.")
+                } else {
+                    throw HttpException("Failed to extract chunk-size from line '${line}'.")
+                }
+        }
         try {
             return Int64.fromHexStr(chunkSize)
         } catch (e: Exception) {
@@ -514,7 +529,7 @@ class HttpExpectBodyProvider <: InputStream {
                     HttpNormalBodyProvider(conn, length, timer)
                 case None =>
                     timer.cancel()
-                    throw HttpException("Content-length is missing.")
+                    throw HttpStatusException(HttpStatusCode.STATUS_LENGTH_REQUIRED, "Content-length is missing.")
             }
         }
     }

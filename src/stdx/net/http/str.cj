@@ -99,12 +99,18 @@ struct Str <: ToString & Equatable<Str> & Hashable {
     }
 
     func splitAllMatch(b: Byte, check: (Str) -> Bool): Bool {
+        if (size == 0) {
+            return check(Str.empty)
+        }
         var beg = 0
         while (let Some(sub) <- splitFirst(b, beg)) {
             if (!check(sub)) {
                 return false
             }
             beg += (sub.size + 1) // ignore b
+        }
+        if (raw[size - 1] == b) {
+            return check(Str.empty)
         }
         return true
     }

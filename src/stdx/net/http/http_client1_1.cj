@@ -1027,7 +1027,11 @@ class ConnNode <: BodyProviderConn {
         let response = responseOp ?? throw HttpException("Internal error, response is None.")
         response.connNode = this
         if (response.body is HttpEmptyBody) {
-            if (isUpgraded || request.method == "CONNECT") {
+            if (response.status == HttpStatusCode.STATUS_SWITCHING_PROTOCOLS && !isUpgraded) {
+                // Unsolicited 101 Switching Protocols on a non-upgrade request:
+                // the peer has switched protocols, so never return this socket to the pool.
+                h1Engine.closeConnInUse(this)
+            } else if (isUpgraded || request.method == "CONNECT") {
                 httpLogDebug(logger, "[ConnNode#sendRequestTimeout] connection was not returned to connPool")
             } else {
                 h1Engine.returnConn(this)
@@ -1136,7 +1140,9 @@ class ConnNode <: BodyProviderConn {
             // a 1xx response is terminated by the end of the header section
             // it cannot contain content or trailers.
             // RFC9110 15.2.
-            // there is no need to worry about the body on the connection
+            // Re-arm readTimer so the subsequent final response/body read retains timeout enforcement.
+            readTimer.cancel()
+            setReadTimer(request.readTimeout ?? readTimeout)
             response = readResponse(request)
             if (logger.enabled(LogLevel.DEBUG)) {
                 httpLogDebug(logger, "[ConnNode#sendRequestTimeout] Client1.1 read response ${response}")
@@ -1387,7 +1393,13 @@ class ConnNode <: BodyProviderConn {
         // received in such a message.
         // RFC 9112 6.3.1. and 6.3.2.
         // return connNode when no body
-        if (method == "HEAD" || (statusCode / 100 == 1) || statusCode == 204 || statusCode == 304) {
+        if (statusCode / 100 == 1) {
+            if (statusCode == HttpStatusCode.STATUS_SWITCHING_PROTOCOLS) {
+                readTimer.cancel()
+            }
+            return HttpEmptyBody.INSTANCE
+        }
+        if (method == "HEAD" || statusCode == 204 || statusCode == 304) {
             readTimer.cancel()
             return HttpEmptyBody.INSTANCE
         }

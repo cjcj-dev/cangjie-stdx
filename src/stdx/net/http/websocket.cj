@@ -134,9 +134,9 @@ public class WebSocket {
             }
             // if an unknown opcode is received, the receiving endpoint
             // must _fail the websocket connection_.
-            // RFC 6455 5.2.
+            // RFC 6455 5.2 / 7.4.1.
             if (frame.frameType == UnknownWebFrame) {
-                failTheWebSocketConnection(WebSocketStatusCode.UNSUPPORTED_DATA, "invalid frame type")
+                failTheWebSocketConnection(WebSocketStatusCode.PROTOCOL_ERROR, "invalid frame type")
             }
 
             updatePayloadLen(frame)
@@ -355,7 +355,7 @@ public class WebSocket {
      */
     // cjlint-ignore -end
     private func checkFramePayloadLimit(payloadLength: Int64) {
-        if (payloadLength >= MAX_FRAME_PAYLOAD_LENGTH) {
+        if (payloadLength > MAX_FRAME_PAYLOAD_LENGTH) {
             failTheWebSocketConnection(WebSocketStatusCode.MESSAGE_TOO_BIG,
                 "payload length '${payloadLength}' exceeds maximum '${MAX_FRAME_PAYLOAD_LENGTH}'")
         }
@@ -455,29 +455,32 @@ public class WebSocket {
         if (frameType == TextWebFrame && !isValidUtf8Message(byteArray)) {
             throw WebSocketException("Invalid UTF-8 in Text frame payload.")
         }
-        // unfragmented message: FIN = 1, Opcode != 0
-        if (byteArray.size <= frameSize) {
-            writeFrame(true, frameType, byteArray, isClient)
-            return
+        // Hold writeMutex across the entire fragmented message so concurrent
+        // data writes cannot interleave fragments on the wire (RFC 6455 §5.4/§5.6).
+        synchronized(writeMutex) {
+            // unfragmented message: FIN = 1, Opcode != 0
+            if (byteArray.size <= frameSize) {
+                writeFrameLocked(true, frameType, byteArray, isClient)
+                return
+            }
+            // first frame:        FIN = 0, Opcode != 0
+            writeFrameLocked(false, frameType, byteArray.slice(0, frameSize), isClient)
+            var sendLen = frameSize
+            // intermediate frame:  FIN = 0, Opcode = 0
+            while (sendLen + frameSize < byteArray.size) {
+                writeFrameLocked(false, ContinuationWebFrame, byteArray.slice(sendLen, frameSize), isClient)
+                sendLen += frameSize
+            }
+            // last frame:          FIN = 1, Opcode = 0
+            writeFrameLocked(true, ContinuationWebFrame, byteArray.slice(sendLen, (byteArray.size - sendLen)), isClient)
         }
-        // first frame:        FIN = 0, Opcode != 0
-        writeFrame(false, frameType, byteArray.slice(0, frameSize), isClient)
-        var sendLen = frameSize
-        // intermediate frame:  FIN = 0, Opcode = 0
-        while (sendLen + frameSize < byteArray.size) {
-            writeFrame(false, ContinuationWebFrame, byteArray.slice(sendLen, frameSize), isClient)
-            sendLen += frameSize
-        }
-        // last frame:          FIN = 1, Opcode = 0
-        writeFrame(true, ContinuationWebFrame, byteArray.slice(sendLen, (byteArray.size - sendLen)), isClient)
     }
 
     /**
      * write a single frame, atomic with the close-flag store under
      * writeMutex: a data frame (Text/Binary/Continuation) either reaches the
      * wire before the Close frame, or is rejected here once the close flag
-     * has been stored by the markClose store below. for a fragmented message
-     * this also re-checks the flag between fragments.
+     * has been stored by the markClose store below.
      * RFC 6455 5.5.1.
      *
      * @throws WebSocketException if data frames are sent after the Close
@@ -486,34 +489,40 @@ public class WebSocket {
     private func writeFrame(fin: Bool, frameType: WebSocketFrameType, byteArray: Array<UInt8>, isClient: Bool,
         markClose!: Bool = false) {
         synchronized(writeMutex) {
-            if (isDataWebFrame(frameType) && isSentCloseFrame.load()) {
-                throw WebSocketException("Cannot send data frames after Close frame.")
+            writeFrameLocked(fin, frameType, byteArray, isClient, markClose: markClose)
+        }
+    }
+
+    // Caller must hold writeMutex.
+    private func writeFrameLocked(fin: Bool, frameType: WebSocketFrameType, byteArray: Array<UInt8>, isClient: Bool,
+        markClose!: Bool = false) {
+        if (isDataWebFrame(frameType) && isSentCloseFrame.load()) {
+            throw WebSocketException("Cannot send data frames after Close frame.")
+        }
+        if (markClose && isSentCloseFrame.load()) {
+            return
+        }
+        let frameBytesExceptPayload = toWebSocketFrameBytesExceptPayload(fin, frameType, byteArray.size, isClient)
+        conn.writeRaw(frameBytesExceptPayload)
+        if (!byteArray.isEmpty()) {
+            // client must mask data frames sent to server.
+            let payload = if (isClient) {
+                // last 4 bytes is maskingKey.
+                maskOrUnmask(frameBytesExceptPayload[frameBytesExceptPayload.size - 4..], byteArray)
+            } else {
+                byteArray
             }
-            if (markClose && isSentCloseFrame.load()) {
-                return
-            }
-            let frameBytesExceptPayload = toWebSocketFrameBytesExceptPayload(fin, frameType, byteArray.size, isClient)
-            conn.writeRaw(frameBytesExceptPayload)
-            if (!byteArray.isEmpty()) {
-                // client must mask data frames sent to server.
-                let payload = if (isClient) {
-                    // last 4 bytes is maskingKey.
-                    maskOrUnmask(frameBytesExceptPayload[frameBytesExceptPayload.size - 4..], byteArray)
-                } else {
-                    byteArray
-                }
-                conn.writeRaw(payload)
-            }
-            if (markClose) {
-                // store the flag right after the Close frame is on the wire,
-                // within the same critical section: a concurrent data writer
-                // either precedes the Close frame on the wire, or is rejected
-                // by the check above. on a write failure the flag stays unset,
-                // so a retry re-attempts the send and later data writes
-                // surface the underlying socket error.
-                // RFC 6455 5.5.1.
-                isSentCloseFrame.store(true)
-            }
+            conn.writeRaw(payload)
+        }
+        if (markClose) {
+            // store the flag right after the Close frame is on the wire,
+            // within the same critical section: a concurrent data writer
+            // either precedes the Close frame on the wire, or is rejected
+            // by the check above. on a write failure the flag stays unset,
+            // so a retry re-attempts the send and later data writes
+            // surface the underlying socket error.
+            // RFC 6455 5.5.1.
+            isSentCloseFrame.store(true)
         }
     }
 
@@ -866,7 +875,8 @@ func validateUpgradeResponse(resp: HttpResponse, acceptValue: String, subProtoco
             // the client must _fail the websocket connection_.
             let upgradeValues = resp.headers.getInternal("upgrade") ?? failTheWebSocketConnection(resp,
                 "missing 'Upgrade: websocket' header field")
-            if (!(upgradeValues |> splitValuesByComma |> "websocket".caseInsensitiveMatchAll)) {
+            let parsedUpgradeValues = splitValuesByComma(upgradeValues)
+            if (parsedUpgradeValues.isEmpty() || !"websocket".caseInsensitiveMatchAll(parsedUpgradeValues)) {
                 failTheWebSocketConnection(resp, "invalid 'Upgrade' header field")
             }
 
@@ -884,7 +894,8 @@ func validateUpgradeResponse(resp: HttpResponse, acceptValue: String, subProtoco
             // the client must _fail the websocket connection_.
             let acceptValues = resp.headers.getInternal("sec-websocket-accept") ?? failTheWebSocketConnection(resp,
                 "missing 'Sec-WebSocket-Accept' header field")
-            if (!(acceptValues |> splitValuesByComma |> acceptValue.matchAll)) {
+            let parsedAcceptValues = splitValuesByComma(acceptValues)
+            if (parsedAcceptValues.size != 1 || !acceptValue.matchAll(parsedAcceptValues)) {
                 failTheWebSocketConnection(resp, "invalid 'Sec-WebSocket-Accept' header value")
             }
         case HTTP2_0 =>
@@ -1092,12 +1103,13 @@ func responseAndThrows(ctx: HttpContext, status: UInt16, message: String) {
         case httpConn: HttpEngineConn1 =>
             respBuilder.header("connection", "close")
             httpConn.writeResponse(respBuilder.build())
+            httpConn.close()
         case httpConn: HttpEngineConn2 =>
             httpConn.writeResponse(respBuilder)
             httpConn.responded = true
         case _ => ()
     }
-    ctx.upgraded = true
+    ctx.responded = true
     throw WebSocketException("WebSocket upgrade failed: ${message}.")
 }
 
