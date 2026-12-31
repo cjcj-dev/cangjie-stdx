@@ -520,36 +520,32 @@ sealed abstract class Type <: ToString & Hashable & Equatable<Type> {
     }
 
     /**
-     * Performs the public behavior of `isEqualOrSubTypeOf`.
-     * @param parent The `parent` parameter.
-     * @param visited The `visited ` parameter.
-     * @return The `Bool` result.
+     * Checks whether this type equals or is a subtype of the given parent.
+     * @param parent The candidate parent type.
+     * @param visited Active subtype comparisons on the current recursion path.
+     * @return true if this type equals or is a subtype of the parent.
      */
     public func isEqualOrSubTypeOf(parent: Type, visited !: ArrayList<(Type, Type)> = ArrayList<(Type, Type)>()): Bool {
         if (this == parent) {
             return true
         }
-        /**
-         *  there may be an unresolvable inheritance relationship:
-         *  interface I<T> {}
-         *  abstract class C<T> {}
-         *  extend<T> C<T> <: I<T> where T <: I<T> {}
-         *  class D <: C<D> {}
-         *  main() {0}
-         *
-         *  if you want to know if class D is sub type of I<D>, that will be a disaster, because
-         *  parent type of class D is C<D>, and in `extend<T> C<T> <: I<T>`, interface I is class C's parent type,
-         *  so you only need to know if `C<D> <: I<D>` satisfy generic constraints which `T <: I<T>`, then you need to
-         *  compute if the `T` can be class D, that means you have to know if class D is sub type of I<D>, tail bites head.
-         *  so we need to check if the sub type and parent type have been visited, if visited, we don't think they have a
-         *  parent-child relationship and Sema does the same
-         */
-        for (i in visited) {
-            if (i == (this, parent)) {
+        // For D <: C<D>, checking D <: I<D> through `extend<T> C<T> <: I<T> where T <: I<T>`
+        // requires checking D <: I<D> again. Reject only pairs active on this path.
+        let pair = (this, parent)
+        for (active in visited) {
+            if (active == pair) {
                 return false
             }
         }
-        visited.add((this, parent))
+        visited.add(pair)
+        try {
+            return checkSubType(parent, visited)
+        } finally {
+            visited.remove(at: visited.size - 1)
+        }
+    }
+
+    private func checkSubType(parent: Type, visited: ArrayList<(Type, Type)>): Bool {
         if (!this.modalInfo.isEqualOrSubModal(parent.modalInfo)) {
             return false
         }
