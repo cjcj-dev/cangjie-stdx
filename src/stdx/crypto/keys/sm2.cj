@@ -371,7 +371,7 @@ func signSM2(pkey: CPointer<UInt64>, data: Array<Byte>, uid: Array<Byte>) {
         var sig: Array<UInt8> = Array<UInt8>()
         var ctx = CPointer<UInt64>()
         var mdctx = CPointer<UInt64>()
-        try (sizePtr = LibC.malloc<Int64>().asResource()) {
+        try (sizePtr = LibC.malloc<UIntNative>().asResource()) {
             if (sizePtr.value.isNull()) {
                 throw CryptoException("Failed to allocate memory during digest sign initialization.")
             }
@@ -388,7 +388,7 @@ func signSM2(pkey: CPointer<UInt64>, data: Array<Byte>, uid: Array<Byte>) {
             if (digestSignFinal(mdctx, CPointer<Byte>(), sizePtr.value) != 1) {
                 throw CryptoException("Failed to prepare signing.")
             }
-            let reqSize = sizePtr.value.read()
+            let reqSize = Int64(sizePtr.value.read())
             if (reqSize <= 0) {
                 throw CryptoException("Failed to prepare signing.")
             }
@@ -398,7 +398,7 @@ func signSM2(pkey: CPointer<UInt64>, data: Array<Byte>, uid: Array<Byte>) {
                 if (digestSignFinal(mdctx, sigHandle.pointer, sizePtr.value) != 1) {
                     throw CryptoException("Failed to sign data.")
                 }
-                buffSize = sizePtr.value.read()
+                buffSize = Int64(sizePtr.value.read())
                 if (buffSize < 0 || buffSize > sig.size) {
                     throw CryptoException("Failed to sign data.")
                 }

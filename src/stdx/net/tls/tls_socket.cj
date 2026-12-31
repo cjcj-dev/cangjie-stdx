@@ -18,7 +18,7 @@ import std.collection.concurrent.ConcurrentHashMap
 
 foreign {
     /* For keyless provider */
-    func CJ_TLS_GetCertId(data: CPointer<Byte>, len: Int64): CString
+    func CJ_TLS_GetCertId(data: CPointer<Byte>, len: UIntNative): CString
     func CJ_TLS_GetKeylessKeyId(ctx: CPointer<Ctx>): CString
     func CJ_TLS_FreeKeylessId(id: CString): Unit
     func DYN_CJ_TLS_InitEmbeddedKeylessProvider(dynMsg: CPointer<DynMsg>): Int8
@@ -95,7 +95,7 @@ public class TlsSocket <: TlsConnection & Equatable<TlsSocket> & Hashable {
         let keyIdStr: String = unsafe {
             let data = cert[0].encodeToDer().body
             let cp = acquireArrayRawData(data)
-            let keyId = CJ_TLS_GetCertId(cp.pointer, data.size)
+            let keyId = CJ_TLS_GetCertId(cp.pointer, UIntNative(data.size))
             releaseArrayRawData(cp)
             if (keyId.isNull()) {
                 throw TlsException("Failed to derive keyless certificate identifier.")

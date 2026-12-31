@@ -35,7 +35,7 @@ const CJ_NEED_WRITE: Int32 = -3
 const CJ_OK: Int32 = 1
 
 // sm2
-foreign func DYN_EVP_PKEY_CTX_set1_id(ctx: CPointer<UInt64>, id: CPointer<Byte>, len: Int64, msg: CPointer<DynMsg>): Int32
+foreign func DYN_EVP_PKEY_CTX_set1_id(ctx: CPointer<UInt64>, id: CPointer<Byte>, len: UIntNative, msg: CPointer<DynMsg>): Int32
 
 foreign func DYN_EVP_DigestVerifyInit(ctx: CPointer<UInt64>, pctx: CPointer<UInt64>, md: CPointer<UInt64>,
     e: CPointer<UInt64>, pkey: CPointer<UInt64>, msg: CPointer<DynMsg>): Int32
@@ -55,7 +55,7 @@ foreign func DYN_EVP_DigestSignInit(ctx: CPointer<UInt64>, pctx: CPointer<UInt64
 
 foreign func DYN_EVP_DigestSignUpdate(ctx: CPointer<UInt64>, data: CPointer<Byte>, len: UIntNative, msg: CPointer<DynMsg>): Int32
 
-foreign func DYN_EVP_DigestSignFinal(ctx: CPointer<UInt64>, sig: CPointer<Byte>, len: CPointer<Int64>,
+foreign func DYN_EVP_DigestSignFinal(ctx: CPointer<UInt64>, sig: CPointer<Byte>, len: CPointer<UIntNative>,
     msg: CPointer<DynMsg>): Int32
 
 foreign func DYN_EVP_PKEY_keygen(ctx: CPointer<UInt64>, ppkey: CPointer<CPointer<UInt64>>, msg: CPointer<DynMsg>): Int32
@@ -142,9 +142,9 @@ foreign func DYN_EVP_PKEY_get_size(pkey: CPointer<UInt64>, msg: CPointer<DynMsg>
 foreign func DYN_i2d_PrivateKey(pkey: CPointer<UInt64>, c: CPointer<CPointer<Byte>>, msg: CPointer<DynMsg>): Int32
 
 foreign func DYN_d2i_PrivateKey(id: Int32, ppkey: CPointer<CPointer<UInt64>>, c: CPointer<CPointer<Byte>>,
-    length: Int64, msg: CPointer<DynMsg>): CPointer<UInt64>
+    length: IntNative, msg: CPointer<DynMsg>): CPointer<UInt64>
 
-foreign func DYN_d2i_PUBKEY(ppkey: CPointer<CPointer<UInt64>>, c: CPointer<CPointer<Byte>>, length: Int64,
+foreign func DYN_d2i_PUBKEY(ppkey: CPointer<CPointer<UInt64>>, c: CPointer<CPointer<Byte>>, length: IntNative,
     msg: CPointer<DynMsg>): CPointer<UInt64>
 
 foreign func DYN_i2d_PUBKEY(pkey: CPointer<UInt64>, c: CPointer<CPointer<Byte>>, msg: CPointer<DynMsg>): Int32
@@ -397,14 +397,14 @@ func privateKey2d(pkey: CPointer<UInt64>, c: CPointer<CPointer<Byte>>): Int32 {
 
 func d2PrivateKey(id: Int32, ppkey: CPointer<CPointer<UInt64>>, c: CPointer<CPointer<Byte>>, length: Int64): CPointer<UInt64> {
     var dynMsg = DynMsg()
-    let res = unsafe { DYN_d2i_PrivateKey(id, ppkey, c, length, inout dynMsg) }
+    let res = unsafe { DYN_d2i_PrivateKey(id, ppkey, c, IntNative(length), inout dynMsg) }
     checkDynMsg(dynMsg)
     return res
 }
 
 func d2Pubkey(ppkey: CPointer<CPointer<UInt64>>, c: CPointer<CPointer<Byte>>, length: Int64): CPointer<UInt64> {
     var dynMsg = DynMsg()
-    let res = unsafe { DYN_d2i_PUBKEY(ppkey, c, length, inout dynMsg) }
+    let res = unsafe { DYN_d2i_PUBKEY(ppkey, c, IntNative(length), inout dynMsg) }
     checkDynMsg(dynMsg)
     return res
 }
@@ -488,7 +488,7 @@ func sm3(): CPointer<UInt64> {
 
 func keyCtxSetId(ctx: CPointer<UInt64>, id: CPointer<Byte>, len: Int64): Int32 {
     var dynMsg = DynMsg()
-    let res = unsafe { DYN_EVP_PKEY_CTX_set1_id(ctx, id, len, inout dynMsg) }
+    let res = unsafe { DYN_EVP_PKEY_CTX_set1_id(ctx, id, UIntNative(len), inout dynMsg) }
     checkDynMsg(dynMsg)
     return res
 }
@@ -549,7 +549,7 @@ func digestSignUpdate(ctx: CPointer<UInt64>, data: CPointer<Byte>, len: UIntNati
     return res
 }
 
-func digestSignFinal(ctx: CPointer<UInt64>, sig: CPointer<Byte>, len: CPointer<Int64>): Int32 {
+func digestSignFinal(ctx: CPointer<UInt64>, sig: CPointer<Byte>, len: CPointer<UIntNative>): Int32 {
     var dynMsg = DynMsg()
     let res = unsafe { DYN_EVP_DigestSignFinal(ctx, sig, len, inout dynMsg) }
     checkDynMsg(dynMsg)

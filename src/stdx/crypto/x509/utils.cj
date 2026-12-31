@@ -330,11 +330,11 @@ foreign {
 
     func DYN_CJKeyFree(key: CPointer<Unit>, msg: CPointer<DynMsg>): Unit
 
-    func DYN_CJGetPubKeyPtr(pubKey: CPointer<CPointer<Byte>>, length: Int64, msg: CPointer<DynMsg>): CPointer<Unit>
+    func DYN_CJGetPubKeyPtr(pubKey: CPointer<CPointer<Byte>>, length: IntNative, msg: CPointer<DynMsg>): CPointer<Unit>
 
-    func DYN_CJGetPriKeyPtr(priKey: CPointer<CPointer<Byte>>, length: Int64, msg: CPointer<DynMsg>): CPointer<Unit>
+    func DYN_CJGetPriKeyPtr(priKey: CPointer<CPointer<Byte>>, length: IntNative, msg: CPointer<DynMsg>): CPointer<Unit>
 
-    func DYN_CJGetNamePtr(nameKey: CPointer<CPointer<Byte>>, lenght: Int64, msg: CPointer<DynMsg>): CPointer<Unit>
+    func DYN_CJGetNamePtr(nameKey: CPointer<CPointer<Byte>>, lenght: IntNative, msg: CPointer<DynMsg>): CPointer<Unit>
 
     func DYN_CJCheckKeyType(key: CPointer<Unit>, keyType: Int32, msg: CPointer<DynMsg>): Bool
 
@@ -491,7 +491,7 @@ func getNameDer(name: CPointer<Unit>, c: CPointer<CPointer<Byte>>): Int32 {
 
 func getNamePtr(nameKey: CPointer<CPointer<Byte>>, lenght: Int64): CPointer<Unit> {
     var dynMsg = DynMsg()
-    let res = unsafe { DYN_CJGetNamePtr(nameKey, lenght, inout dynMsg) }
+    let res = unsafe { DYN_CJGetNamePtr(nameKey, IntNative(lenght), inout dynMsg) }
     checkDynMsg(dynMsg)
     return res
 }
@@ -674,7 +674,7 @@ func getX509DnsNames(derBlob: CPointer<Byte>, length: UIntNative, result: CPoint
 
 func getPriKeyPtr(priKey: CPointer<CPointer<Byte>>, length: Int64) {
     var dynMsg = DynMsg()
-    let res = unsafe { DYN_CJGetPriKeyPtr(priKey, length, inout dynMsg) }
+    let res = unsafe { DYN_CJGetPriKeyPtr(priKey, IntNative(length), inout dynMsg) }
     checkDynMsg(dynMsg)
     return res
 }
@@ -700,7 +700,7 @@ func keyFree(cert: CPointer<Unit>): Unit {
 
 func getPubKeyPtr(pubKey: CPointer<CPointer<Byte>>, length: Int64): CPointer<Unit> {
     var dynMsg = DynMsg()
-    let res = unsafe { DYN_CJGetPubKeyPtr(pubKey, length, inout dynMsg) }
+    let res = unsafe { DYN_CJGetPubKeyPtr(pubKey, IntNative(length), inout dynMsg) }
     checkDynMsg(dynMsg)
     return res
 }

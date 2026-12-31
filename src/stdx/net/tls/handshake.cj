@@ -517,7 +517,7 @@ func customVerifyCallback(context: CPointer<Ctx>, chain: CPointer<CertChainItem>
             let certificates = unsafe { TlsRawSocket.convertNativeChain(chain, Int64(count)) } ?? []
             certificatesToVerify = certificates.map({c => c})
         } finally {
-            unsafe { CJ_TLS_DYN_CertChainFree(chain, Int64(count), CPointer()) }
+            unsafe { CJ_TLS_DYN_CertChainFree(chain, count, CPointer()) }
         }
     }
 
