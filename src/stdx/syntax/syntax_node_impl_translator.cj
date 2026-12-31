@@ -1959,7 +1959,7 @@ class SyntaxNodeImplTranslator {
                     if (let Some(rt) <- (child as RepeatedTerminal)) {
                         delimiterNum = rt.repeat
                     }
-                case SyntaxNodeKind.SingleQuoteToken => isSingleQuote = true
+                case SyntaxNodeKind.SingleQuoteToken | SyntaxNodeKind.TripleSingleQuoteToken => isSingleQuote = true
                 case SyntaxNodeKind.InterpolationExpr =>
                     if (!findStart) {
                         findStart = true
@@ -2008,6 +2008,14 @@ class SyntaxNodeImplTranslator {
             identifierPos = startPos + lp.offset
             lp.offset.move(v.offset)
             name = getValue(v)
+        } else if (let Some(v) <- lp.lookAndConsume(SyntaxNodeKind.ThisToken)) {
+            identifierPos = startPos + lp.offset
+            lp.offset.move(v.offset)
+            name = "this"
+        } else if (let Some(v) <- lp.lookAndConsume(SyntaxNodeKind.SuperToken)) {
+            identifierPos = startPos + lp.offset
+            lp.offset.move(v.offset)
+            name = "super"
         }
         if (let Some(v) <- lp.lookAndConsume(SyntaxNodeKind.TypeArguments)) {
             typeArgumentsPropInfo = PropInfo(lp.cur - 1, lp.offset)
@@ -2292,8 +2300,10 @@ class SyntaxNodeImplTranslator {
             case _ => throw IllegalArgumentException("Failed to translate node: expected a terminal node for unary operator, found kind '${op.kind}'.")
         }
         let opPos = startPos + lp.offset
+        lp.offset.move(op.offset)
         let curNode = lp.consume()
         let operandPropInfo = PropInfo(lp.cur - 1, lp.offset)
+        lp.offset.move(curNode?.offset)
         let posInfo = UnaryExprPosInfos(opPos)
         let propInfo = UnaryExprPropInfos(operandPropInfo)
         lp.consumeToEnd()

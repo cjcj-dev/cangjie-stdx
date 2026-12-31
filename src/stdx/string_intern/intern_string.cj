@@ -61,10 +61,9 @@ class InternStringPoolHolder {
         match (poolRef.load()) {
             case Some(pool) => return pool.intern(value)
             case None =>
-            let raw = unsafe {
-                String.withRawData(value)
-            }
-            return raw
+                return unsafe {
+                    String.withRawData(value.clone())
+                }
         }
     }
 

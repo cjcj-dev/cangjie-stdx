@@ -52,7 +52,7 @@ public class ImportAlias <: ImportContent {
      * @return A CodePositionRange representing the position range of the identifier.
      */
     public func getIdentifierPos(): CodePositionRange {
-        let endPos = posInfos.identifierPos + identifier.size
+        let endPos = posInfos.identifierPos + identifier.toRuneArray().size
         return CodePositionRange(posInfos.identifierPos, endPos)
     }
 
@@ -72,7 +72,7 @@ public class ImportAlias <: ImportContent {
      * @return A CodePositionRange representing the position range of the alias name.
      */
     public func getAliasNamePos(): CodePositionRange {
-        let endPos = posInfos.aliasNamePos + aliasName.size
+        let endPos = posInfos.aliasNamePos + aliasName.toRuneArray().size
         return CodePositionRange(posInfos.aliasNamePos, endPos)
     }
 
@@ -220,7 +220,7 @@ public open class ImportContent <: SyntaxTreeNode {
         let size = posInfos.prefixesPos.size
         let ret = Array<CodePositionRange>(size, repeat: CodePositionRange())
         for (i in 0..size) {
-            let endPos = posInfos.prefixesPos[i] + prefixes[i].size
+            let endPos = posInfos.prefixesPos[i] + prefixes[i].toRuneArray().size
             ret[i] = CodePositionRange(posInfos.prefixesPos[i], endPos)
         }
         ret
@@ -494,7 +494,7 @@ public class ImportSingle <: ImportContent {
      * @return A CodePositionRange representing the position range of the identifier.
      */
     public func getIdentifierPos(): CodePositionRange {
-        let endPos = posInfos.identifierPos + identifier.size
+        let endPos = posInfos.identifierPos + identifier.toRuneArray().size
         return CodePositionRange(posInfos.identifierPos, endPos)
     }
 
@@ -725,7 +725,7 @@ public class PackageHeader <: SyntaxTreeNode {
         let size = posInfos.pkgIdentifiersPos.size
         let ret = Array<CodePositionRange>(size, repeat: CodePositionRange())
         for (i in 0..size) {
-            let endPos = posInfos.pkgIdentifiersPos[i] + packageNameIdentifiers[i].size
+            let endPos = posInfos.pkgIdentifiersPos[i] + packageNameIdentifiers[i].toRuneArray().size
             ret[i] = CodePositionRange(posInfos.pkgIdentifiersPos[i], endPos)
         }
         ret
@@ -875,7 +875,7 @@ public class FeatureId <: SyntaxTreeNode {
         let size = posInfos.ftrIdIdentifiersPos.size
         let ret = Array<CodePositionRange>(size, repeat: CodePositionRange())
         for (i in 0..size) {
-            let endPos = posInfos.ftrIdIdentifiersPos[i] + featureNameIdentifiers_[i].size
+            let endPos = posInfos.ftrIdIdentifiersPos[i] + featureNameIdentifiers_[i].toRuneArray().size
             ret[i] = CodePositionRange(posInfos.ftrIdIdentifiersPos[i], endPos)
         }
         ret

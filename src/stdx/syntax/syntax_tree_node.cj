@@ -14,7 +14,7 @@ import std.ast.ToTokens
 
 extend Token {
     func addPosition(pos: CodePosition) {
-        this.addPosition(0, pos.line, pos.column)
+        this.addPosition(pos.fileInfo.fileID, pos.line, pos.column)
     }
 }
 /**
@@ -334,7 +334,7 @@ public class Annotation <: SyntaxTreeNode {
      * @return CodePositionRange representing the position range of the identifier.
      */
     public func getIdentifierPos(): CodePositionRange {
-        return CodePositionRange(posInfos.identifierPos, posInfos.identifierPos + identifier.size)
+        return CodePositionRange(posInfos.identifierPos, posInfos.identifierPos + identifier.toRuneArray().size)
     }
 
     /**
@@ -483,7 +483,7 @@ public class Argument <: SyntaxTreeNode {
      */
     public func getIdentifierPos(): Option<CodePositionRange> {
         if (let Some(identifierPos) <- posInfos.identifierPos && let Some(id) <- identifier) {
-            let endPos = identifierPos + id.size
+            let endPos = identifierPos + id.toRuneArray().size
             return CodePositionRange(identifierPos, endPos)
         }
         return None

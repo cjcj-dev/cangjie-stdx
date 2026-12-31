@@ -211,7 +211,7 @@ public class ClassDecl <: Decl {
         CodePositionRange(posInfos.classKeyWordPos, endPos)
     }
     public func getIdentifierPos(): CodePositionRange {
-        return createPositionRange(posInfos.identifierPos, name.size)
+        return createPositionRange(posInfos.identifierPos, name.toRuneArray().size)
     }
     public func getGenericParamsLAnglePos(): Option<CodePositionRange> {
         return createOptionalTokenRange(posInfos.genericParamsLAnglePos, SyntaxNodeKind.LtToken.size)
@@ -363,7 +363,7 @@ public class EnumConstructor <: Decl {
      * @brief Get the position range of the identifier.
      */
     public func getIdentifierPos(): CodePositionRange {
-        let endPos = posInfos.identifierPos + name.size
+        let endPos = posInfos.identifierPos + name.toRuneArray().size
         return CodePositionRange(posInfos.identifierPos, endPos)
     }
 
@@ -533,7 +533,7 @@ public class EnumDecl <: Decl {
      * @brief Get the position range of the identifier.
      */
     public func getIdentifierPos(): CodePositionRange {
-        return createPositionRange(posInfos.identifierPos, name.size)
+        return createPositionRange(posInfos.identifierPos, name.toRuneArray().size)
     }
 
     /**
@@ -1045,7 +1045,7 @@ public class FuncDecl <: Decl {
      * @return CodePositionRange representing the position range of the identifier.
      */
     public func getIdentifierPos(): CodePositionRange {
-        var nameSize = name.size
+        var nameSize = name.toRuneArray().size
         if (name == "~init") {
             nameSize = nameSize - 1
         }
@@ -1233,7 +1233,7 @@ public open class LambdaParam <: Parameter {
      * @return CodePositionRange representing the identifier's position.
      */
     public func getIdentifierPos(): CodePositionRange {
-        return CodePositionRange(posInfos.identifierPos, posInfos.identifierPos + name.size)
+        return CodePositionRange(posInfos.identifierPos, posInfos.identifierPos + name.toRuneArray().size)
     }
     /**
      * @brief Get the position range of the type annotation colon.
@@ -1366,7 +1366,7 @@ public open class FuncParam <: Parameter {
      * @return CodePositionRange representing the position range of the identifier.
      */
     public func getIdentifierPos(): CodePositionRange {
-        return CodePositionRange(posInfos.identifierPos, posInfos.identifierPos + name.size)
+        return CodePositionRange(posInfos.identifierPos, posInfos.identifierPos + name.toRuneArray().size)
     }
 
     /**
@@ -1608,7 +1608,7 @@ public class InterfaceDecl <: Decl {
      * @brief Get the position range of the identifier.
      */
     public func getIdentifierPos(): CodePositionRange {
-        return createPositionRange(posInfos.identifierPos, name.size)
+        return createPositionRange(posInfos.identifierPos, name.toRuneArray().size)
     }
 
     /**
@@ -1785,7 +1785,7 @@ public class MacroDecl <: Decl {
      * @brief Get the position range of the identifier.
      */
     public func getIdentifierPos(): CodePositionRange {
-        let endPos = posInfos.identifierPos + name.size
+        let endPos = posInfos.identifierPos + name.toRuneArray().size
         return CodePositionRange(posInfos.identifierPos, endPos)
     }
 
@@ -2056,7 +2056,7 @@ public class PropDecl <: Decl {
      * @brief Get the position range of the identifier.
      */
     public func getIdentifierPos(): CodePositionRange {
-        let endPos = posInfos.identifierPos + name.size
+        let endPos = posInfos.identifierPos + name.toRuneArray().size
         return CodePositionRange(posInfos.identifierPos, endPos)
     }
 
@@ -2270,7 +2270,7 @@ public class PropGetterOrSetter <: Decl {
      */
     public func getIdentifierPos(): Option<CodePositionRange> {
         if (let Some(v) <- posInfos.identifierPos && let Some(name) <- identifier) {
-            let endPos = v + name.size
+            let endPos = v + name.toRuneArray().size
             return CodePositionRange(v, endPos)
         }
         return None
@@ -2541,7 +2541,7 @@ public class StructDecl <: Decl {
      * @brief Get the position range of the identifier.
      */
     public func getIdentifierPos(): CodePositionRange {
-        return createPositionRange(posInfos.identifierPos, name.size)
+        return createPositionRange(posInfos.identifierPos, name.toRuneArray().size)
     }
 
     /**
@@ -2720,7 +2720,7 @@ public class TypeAlias <: Decl {
      * @return A CodePositionRange representing the position range of the identifier.
      */
     public func getIdentifierPos(): CodePositionRange {
-        let endPos = posInfos.identifierPos + aliasName.size
+        let endPos = posInfos.identifierPos + aliasName.toRuneArray().size
         return CodePositionRange(posInfos.identifierPos, endPos)
     }
 
@@ -2896,7 +2896,7 @@ public class VarDecl <: Decl {
      */
     public func getIdentifierPos(): Option<CodePositionRange> {
         if (let Some(identifierPos) <- posInfos.identifierPos) {
-            let endPos = identifierPos + name.size
+            let endPos = identifierPos + name.toRuneArray().size
             return CodePositionRange(identifierPos, endPos)
         }
         return None

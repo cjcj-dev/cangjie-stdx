@@ -125,7 +125,7 @@ class Parser {
             }
             if (startIndex < tokens.size) {
                 let startPos = CodePosition(tokens.get(startIndex).pos.line, tokens.get(startIndex).pos.column,
-                    FileInfos("", ""))
+                    FileInfos("", "", fileID: tokens.get(startIndex).pos.fileID))
                 return (buildSyntaxTree(root, startPos: startPos), diags)
             }
         }

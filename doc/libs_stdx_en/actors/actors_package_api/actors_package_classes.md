@@ -57,7 +57,7 @@ Execution result:
 public func get(timeout: Duration): Option<T>
 ```
 
-Function: Blocks the current thread until either the specified timeout has expired or the result is ready. If the result is already prepared, it will return the result; otherwise, it will return `None`. If an exception or error is thrown, this method will propagate the same exception or error. If the timeout is set to zero, it means there is no time limit.
+Function: Blocks the current thread until either the specified timeout has expired or the result is ready. If the result is already prepared, it will return the result; otherwise, it will return `None`. If an exception or error is thrown, this method will propagate the same exception or error. If the timeout is less than or equal to zero, it polls non-blockingly and returns `None` when the result is still pending.
 
 Parameters:
 

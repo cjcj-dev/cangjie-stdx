@@ -1198,6 +1198,25 @@ class SyntaxNodeImplCreator {
         builder.buildNonTerminal(SyntaxNodeKind.RefExpr, ret.toArray())
     }
 
+    private static func needsUnaryParens(operand: Expr, opKind: UnaryOpKind): Bool {
+        match (operand) {
+            case _: BinaryExpr | _: AssignExpr | _: IsExpr | _: AsExpr | _: RangeExpr => true
+            case u: UnaryExpr =>
+                match ((opKind, u.opKind)) {
+                    case (UnaryOpKind.Sub, UnaryOpKind.Sub) => true
+                    case _ => false
+                }
+            case _ => false
+        }
+    }
+
+    private static func needsPostfixParens(base: Expr): Bool {
+        match (base) {
+            case _: BinaryExpr | _: UnaryExpr | _: AssignExpr | _: IsExpr | _: AsExpr | _: RangeExpr => true
+            case _ => false
+        }
+    }
+
     static func createMemberAccessImpl(base: SyntaxTreeNode, field: SymbolRef, comments!: Array<Comment> = []) {
         if (!base.nodeImpl.kind.isTypeAnnotation() && !base.nodeImpl.kind.isExpr()) {
             throw IllegalArgumentException("Invalid input 'base' for 'MemberAccess' init.")
@@ -1206,7 +1225,11 @@ class SyntaxNodeImplCreator {
         let ret = ArrayList<SyntaxNodeImpl>()
         addCommentToNode(ret, comments)
 
-        ret.add(base.nodeImpl)
+        if (let Some(baseExpr) <- (base as Expr) && needsPostfixParens(baseExpr)) {
+            ret.add(createParenExprImpl(baseExpr))
+        } else {
+            ret.add(base.nodeImpl)
+        }
         ret.add(builder.buildBasicTerminal(SyntaxNodeKind.DotToken))
         ret.add(field.nodeImpl)
 
@@ -1278,7 +1301,11 @@ class SyntaxNodeImplCreator {
         let ret = ArrayList<SyntaxNodeImpl>()
         addCommentToNode(ret, comments)
 
-        ret.add(base.nodeImpl)
+        if (needsPostfixParens(base)) {
+            ret.add(createParenExprImpl(base))
+        } else {
+            ret.add(base.nodeImpl)
+        }
         ret.add(builder.buildBasicTerminal(SyntaxNodeKind.LSquareToken))
 
         for (i in 0..indices.size) {
@@ -1883,7 +1910,11 @@ class SyntaxNodeImplCreator {
             case UnaryOpKind.Sub => parts.add(builder.buildBasicTerminal(SyntaxNodeKind.SubToken))
             case _ => throw IllegalArgumentException("Invalid value of 'opKind' for 'UnaryExpr' init.")
         }
-        parts.add(operand.nodeImpl)
+        if (needsUnaryParens(operand, opKind)) {
+            parts.add(createParenExprImpl(operand))
+        } else {
+            parts.add(operand.nodeImpl)
+        }
         builder.buildNonTerminal(SyntaxNodeKind.UnaryExpr, parts.toArray())
     }
 

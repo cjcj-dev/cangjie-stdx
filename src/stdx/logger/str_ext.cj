@@ -66,7 +66,7 @@ func needsQuoting(s: String): Bool {
     }
     for (b in s) {
         if (b < 0x80) {
-            if (b != b'\\' && (b == b' ' || b == b'=' || JsonUtils.needEscape[Int64(b)])) {
+            if (b != b'\\' && (b == b' ' || b == b'=' || b == b':' || b == b',' || JsonUtils.needEscape[Int64(b)])) {
                 return true
             }
             continue

@@ -22,7 +22,7 @@ private func createTokenRanges(positions: Array<CodePosition>, kind: SyntaxNodeK
 private func createTextRanges(positions: Array<CodePosition>, texts: Array<String>): Array<CodePositionRange> {
     let ranges: ArrayList<CodePositionRange> = ArrayList<CodePositionRange>()
     for (i in 0..positions.size) {
-        ranges.add(CodePositionRange(positions[i], positions[i] + texts[i].size))
+        ranges.add(CodePositionRange(positions[i], positions[i] + texts[i].toRuneArray().size))
     }
     return ranges.toArray()
 }

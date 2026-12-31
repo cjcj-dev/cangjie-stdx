@@ -3371,7 +3371,7 @@ public class SymbolRef <: Expr {
      * @return A CodePositionRange representing the position range of the identifier.
      */
     public func getIdentifierPos(): CodePositionRange {
-        let endPos = posInfos.identifierPos + name.size
+        let endPos = posInfos.identifierPos + name.toRuneArray().size
         return CodePositionRange(posInfos.identifierPos, endPos)
     }
 

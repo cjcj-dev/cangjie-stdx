@@ -9,10 +9,10 @@
 package stdx.syntax
 
 class FileInfos {
-    FileInfos(let name: String, let path: String) {}
+    FileInfos(let name: String, let path: String, let fileID!: UInt32 = 0) {}
 
     operator func ==(right: FileInfos): Bool {
-        if (this.name == right.name && this.path == right.path) {
+        if (this.name == right.name && this.path == right.path && this.fileID == right.fileID) {
             true
         } else {
             false
