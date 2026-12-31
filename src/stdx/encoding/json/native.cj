@@ -714,11 +714,7 @@ func parseDigit(parser: JsonParser): Bool {
 }
 
 func isHexNum(char: UInt8): Bool {
-    if (!((char >= b'0' && char <= b'9') || (char >= b'a' && char <= b'f') ||
-        (char >= b'A' && char <= b'F'))) {
-        return false
-    }
-    return true
+    (char >= b'0' && char <= b'9') || (char >= b'a' && char <= b'f') || (char >= b'A' && char <= b'F')
 }
 
 @OverflowWrapping

@@ -116,26 +116,19 @@ public class TarReader<T> <: Iterable<TarEntry> where T <: InputStream {
         }
     }
 
-    private func applyGnuData(header: TarHeader): Bool {
-        var hasGnuData = false
+    private func applyGnuData(header: TarHeader): Unit {
         if (let Some(longName) <- gnuLongName && !longName.isEmpty()) {
             header.name = longName
             gnuLongName = None
-            hasGnuData = true
         }
         if (let Some(longLink) <- gnuLongLink && !longLink.isEmpty()) {
             header.linkName = longLink
             gnuLongLink = None
-            hasGnuData = true
         }
-        return hasGnuData
     }
 
     private func applyPaxData(header: TarHeader): Bool {
-        var hasPaxData = false
-        if (paxGlobalData.size > 0 || paxData.size > 0) {
-            hasPaxData = true
-        }
+        let hasPaxData = !paxGlobalData.isEmpty() || !paxData.isEmpty()
         paxGlobalData |> concat(paxData) |> forEach(header.addPaxData)
         paxData.clear()
         return hasPaxData

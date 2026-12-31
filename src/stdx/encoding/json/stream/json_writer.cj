@@ -41,8 +41,7 @@ public class JsonWriter {
     }
 
     public func flush(): Unit {
-        out.write(buffer[0..curPos])
-        curPos = 0
+        flushOutBuf()
         out.flush()
     }
 
@@ -62,10 +61,9 @@ public class JsonWriter {
         this
     }
 
-    func flushOutBuf() {
+    func flushOutBuf(): Unit {
         out.write(buffer[0..curPos])
         curPos = 0
-        0
     }
 
     @Frozen

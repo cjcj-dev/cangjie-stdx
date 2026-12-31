@@ -66,19 +66,11 @@ private class PaxExtensionTarEntry {
         while (index < item.size) {
             let remainWrite = item.size - index
             let remainSpace = TAR_BLOCK_SIZE - lastDataIndex
-            let canWriteComplete = remainSpace >= remainWrite
-            let writeSize = if (canWriteComplete) {
-                remainWrite
-            } else {
-                remainSpace
-            }
-            let last = datas[datas.size - 1]
-            for (i in 0..writeSize) {
-                last[lastDataIndex] = item[index]
-                lastDataIndex++
-                index++
-            }
-            if (!canWriteComplete) {
+            let writeSize = if (remainWrite <= remainSpace) { remainWrite } else { remainSpace }
+            item.copyTo(datas[datas.size - 1], index, lastDataIndex, writeSize)
+            lastDataIndex += writeSize
+            index += writeSize
+            if (index < item.size) {
                 datas.add(Array(TAR_BLOCK_SIZE, repeat: 0))
                 lastDataIndex = 0
             }

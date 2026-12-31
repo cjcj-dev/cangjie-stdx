@@ -208,7 +208,7 @@ extend<T> HashMap<String, T> <: JsonDeserializable<HashMap<String, T>> where T <
             return result
         }
         while (true) {
-            let key = (r.readName() as String).getOrThrow()
+            let key = r.readName()
             let value = r.readValue<T>()
             result.add(key, value)
             if (r.peeked == PEEK_STATE_OBJECT_END) {
@@ -343,7 +343,7 @@ extend<T> TreeMap<String, T> <: JsonDeserializable<TreeMap<String, T>> where T <
             return result
         }
         while (true) {
-            let key = (r.readName() as String).getOrThrow()
+            let key = r.readName()
             let value = r.readValue<T>()
             result.add(key, value)
             if (r.peeked == PEEK_STATE_OBJECT_END) {
@@ -364,7 +364,7 @@ extend<T> ConcurrentHashMap<String, T> <: JsonDeserializable<ConcurrentHashMap<S
             return result
         }
         while (true) {
-            let key = (r.readName() as String).getOrThrow()
+            let key = r.readName()
             let value = r.readValue<T>()
             result.add(key, value)
             if (r.peeked == PEEK_STATE_OBJECT_END) {

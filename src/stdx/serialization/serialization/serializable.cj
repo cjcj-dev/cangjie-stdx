@@ -591,6 +591,11 @@ extend<T> Option<T> <: Serializable<Option<T>> where T <: Serializable<T> {
     }
 }
 
+private func sequenceItems(dm: DataModel): ArrayList<DataModel> {
+    let sequence = dm as DataModelSeq ?? throw DataModelException("Expected DataModelSeq.")
+    return sequence.getItems()
+}
+
 /**
  * Extended Array to implement Serializable.
  */
@@ -617,16 +622,8 @@ extend<T> Array<T> <: Serializable<Array<T>> where T <: Serializable<T> {
      * @throws DataModelException if data is not DataModelSeq
      */
     public static func deserialize(dm: DataModel): Array<T> {
-        let data: ArrayList<DataModel> = match (dm) {
-            case dms: DataModelSeq => dms.getItems()
-            case _ => throw DataModelException("Expected DataModelSeq.")
-        }
-        let dataSize = data.size
-        if (dataSize == 0) {
-            return Array<T>()
-        }
-        let arr: Array<T> = Array<T>(dataSize, {i => T.deserialize(data[i])})
-        return arr
+        let items = sequenceItems(dm)
+        return Array<T>(items.size, {i => T.deserialize(items[i])})
     }
 }
 
@@ -656,15 +653,12 @@ extend<T> ArrayList<T> <: Serializable<ArrayList<T>> where T <: Serializable<T> 
      * @throws DataModelException if data is not DataModelSeq
      */
     public static func deserialize(dm: DataModel): ArrayList<T> {
-        var data: ArrayList<DataModel> = match (dm) {
-            case dms: DataModelSeq => dms.getItems()
-            case _ => throw DataModelException("Expected DataModelSeq.")
+        let items = sequenceItems(dm)
+        let result = ArrayList<T>(items.size)
+        for (item in items) {
+            result.add(T.deserialize(item))
         }
-        var arr: ArrayList<T> = ArrayList<T>()
-        for (i in data) {
-            arr.add(T.deserialize(i))
-        }
-        return arr
+        return result
     }
 }
 
@@ -694,15 +688,12 @@ extend<T> HashSet<T> <: Serializable<HashSet<T>> where T <: Serializable<T> & Ha
      * @throws DataModelException if data is not DataModelSeq
      */
     public static func deserialize(dm: DataModel): HashSet<T> {
-        var data: DataModelSeq = match (dm) {
-            case dms: DataModelSeq => dms
-            case _ => throw DataModelException("Expected DataModelSeq.")
+        let items = sequenceItems(dm)
+        let result = HashSet<T>(items.size)
+        for (item in items) {
+            result.add(T.deserialize(item))
         }
-        var arr: HashSet<T> = HashSet<T>()
-        for (i in data.getItems()) {
-            arr.add(T.deserialize(i))
-        }
-        return arr
+        return result
     }
 }
 
@@ -721,7 +712,7 @@ extend<K, V> HashMap<K, V> <: Serializable<HashMap<K, V>> where K <: Serializabl
      * @throws DataModelException if the type of key of this hashmap is not String
      */
     public func serialize(): DataModel {
-        var dms: DataModelStruct = DataModelStruct()
+        let dms = DataModelStruct()
         for ((k, v) in this) {
             match (k) {
                 case k: String => dms.add(field<V>(k, v))
@@ -742,17 +733,15 @@ extend<K, V> HashMap<K, V> <: Serializable<HashMap<K, V>> where K <: Serializabl
      * @throws DataModelException if dm is not DataModelStruct type or the field of dm is not String type
      */
     public static func deserialize(dm: DataModel): HashMap<K, V> {
-        var data: DataModelStruct = match (dm) {
-            case dms: DataModelStruct => dms
-            case _ => throw DataModelException("Expected DataModelStruct.")
-        }
-        var arr: HashMap<K, V> = HashMap<K, V>()
-        for (i in data.getFields()) {
-            match (i.getName()) {
-                case k: K => arr.add(k, V.deserialize(i.getData()))
+        let data = dm as DataModelStruct ?? throw DataModelException("Expected DataModelStruct.")
+        let fields = data.getFields()
+        let result = HashMap<K, V>(fields.size)
+        for (field in fields) {
+            match (field.getName()) {
+                case k: K => result.add(k, V.deserialize(field.getData()))
                 case _ => throw DataModelException("HashMap deserialization requires the key type to be String.")
             }
         }
-        return arr
+        return result
     }
 }

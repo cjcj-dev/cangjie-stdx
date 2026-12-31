@@ -31,29 +31,16 @@ public class UstarTarEntry <: PosixTarEntry {
     }
 
     private func writeNameUsePrefix(buffer: TarHeaderBuffer) {
-        var findFeasibleSeparator = false
-        var name = ""
-        var prefix = ""
-        let fullSize = _header.name.size
-        for (i in 0..fullSize) {
-            if (_header.name[i] != b'/') {
-                continue
-            }
-            let prefixLen = i
-            let nameLen = fullSize - i - 1
-            if (prefixLen > 0 && prefixLen <= FieldLocation.PREFIX.length &&
-                nameLen > 0 && nameLen <= FieldLocation.NAME.length) {
-                prefix = _header.name[0..i]
-                name = _header.name[i + 1..fullSize]
-                findFeasibleSeparator = true
-                break
+        let fullName = _header.name
+        for (i in 1..fullName.size where fullName[i] == b'/') {
+            let nameLen = fullName.size - i - 1
+            if (i <= FieldLocation.PREFIX.length && nameLen > 0 && nameLen <= FieldLocation.NAME.length) {
+                fullName[i + 1..].encodeTo(buffer[FieldLocation.NAME])
+                fullName[..i].encodeTo(buffer[FieldLocation.PREFIX])
+                return
             }
         }
-        if (!findFeasibleSeparator) {
-            throw TarException("Cannot split name '${_header.name}' into name and prefix within USTAR limits.")
-        }
-        name.encodeTo(buffer[FieldLocation.NAME])
-        prefix.encodeTo(buffer[FieldLocation.PREFIX])
+        throw TarException("Cannot split name '${fullName}' into name and prefix within USTAR limits.")
     }
 
     public override func writeTo(target: OutputStream): Unit {

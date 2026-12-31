@@ -8,7 +8,7 @@
 
 package stdx.compress.tar
 
-import std.io.{InputStream, OutputStream}
+import std.io.InputStream
 import std.fs.Path
 
 public abstract class PosixTarEntry <: TarEntry {

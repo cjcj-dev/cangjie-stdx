@@ -116,20 +116,11 @@ public class URL <: ToString {
 
     public prop query: ?String {
         get() {
-            match (_query) {
-                case Some(q) => Some(q)
-                case None =>
-                    if (let Some(rq) <- _rawQuery) {
-                        let decoded = if (rq.isEmpty()) {
-                            String.empty
-                        } else {
-                            checkAndDecode(VALID_QUERY, rq)
-                        }
-                        _query = Some(decoded)
-                        return Some(decoded)
-                    }
-                    return None
+            if (_query.isNone()) {
+                let raw = _rawQuery ?? return None
+                _query = if (raw.isEmpty()) { String.empty } else { checkAndDecode(VALID_QUERY, raw) }
             }
+            return _query
         }
     }
 
@@ -354,7 +345,7 @@ public class URL <: ToString {
         match (_rawUrl[i]) { // parse remaining
             case ':' =>
                 parsePort(i + 1, findPath(i + 1))
-                if (!_portEnd.isNone()) {
+                if (_portEnd.isSome()) {
                     throw UrlSyntaxException(_rawUrl[i + 1..], "Invalid URL part.")
                 }
             case '/' => parsePath(i, findQuery(i + 1))
@@ -768,8 +759,7 @@ public class URL <: ToString {
     }
 
     private func strToUserInfo(userinfo: String): UserInfo {
-        let symbolPos = userinfo.indexOf(b':') ?? -1
-        if (symbolPos >= 0) {
+        if (let Some(symbolPos) <- userinfo.indexOf(b':')) {
             UserInfo(userinfo[0..symbolPos], userinfo[symbolPos + 1..])
         } else {
             UserInfo(userinfo)
@@ -856,14 +846,8 @@ public class URL <: ToString {
         if (let Some(v) <- path) {
             replacePath(newUrl, v)
         }
-        var noUserInfo = true
-        if (let Some(v) <- newUrl._userInfo) {
-            if (!v.username().isEmpty() || (v.password().isSome() && !(v.password().getOrThrow().isEmpty()))) {
-                noUserInfo = false
-            }
-        }
-        match ((newUrl._scheme.isEmpty(), noUserInfo, newUrl._host.hostname.isEmpty(), newUrl._port.isEmpty(),
-            newUrl._path.isEmpty())) {
+        match ((newUrl._scheme.isEmpty(), newUrl.userInfo.isEmpty(), newUrl._host.hostname.isEmpty(),
+            newUrl._port.isEmpty(), newUrl._path.isEmpty())) {
             case (true, _, false, _, _) => throw UrlSyntaxException("Hostname exists but scheme is empty.")
             case (_, false, true, _, _) => throw UrlSyntaxException(
                 "Userinfo exists but hostname is empty.")
@@ -1016,18 +1000,6 @@ public class URL <: ToString {
         return removeDotSegments(absPath)
     }
 
-    private func hasRawUserInfo(): Bool {
-        if (let Some(v) <- _rawUserInfo) {
-            if (!v.username().isEmpty()) {
-                return true
-            }
-            if (let Some(p) <- v.password() && !p.isEmpty()) {
-                return true
-            }
-        }
-        return false
-    }
-
     /**
      * Reassembles the URL into a valid URL string.
      *
@@ -1064,19 +1036,16 @@ public class URL <: ToString {
     }
 
     private func hasAuthorityComponent(): Bool {
-        return _hasAuthority || !_host.hostname.isEmpty() || !_port.isEmpty() || hasRawUserInfo()
+        return _hasAuthority || !_host.hostname.isEmpty() || !_port.isEmpty() || !rawUserInfo.isEmpty()
     }
 
     private func writeUserHostPath(result: StringBuilder): Unit {
-        let hasUserInfo = hasRawUserInfo()
         let hasAuthority = hasAuthorityComponent()
         if (hasAuthority) {
             result.append("//")
-            if (hasUserInfo) {
-                if (let Some(v) <- _rawUserInfo) {
-                    result.append(v.toString())
-                    result.append(r'@')
-                }
+            if (let Some(info) <- _rawUserInfo && !info.isEmpty()) {
+                result.append(info.toString())
+                result.append(r'@')
             }
             if (!_host.hostname.isEmpty()) {
                 var host = _host.hostname
@@ -1302,6 +1271,10 @@ public class UserInfo <: ToString {
     public init(userName: String, passWord: Option<String>) {
         this.userName = userName
         this.passWord = passWord
+    }
+
+    func isEmpty(): Bool {
+        userName.isEmpty() && (passWord ?? String.empty).isEmpty()
     }
 
     public func toString(): String {

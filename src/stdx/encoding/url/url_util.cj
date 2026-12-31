@@ -560,34 +560,26 @@ func parseIPv6(src: String): (Array<UInt8>, String, Bool) {
     var offset = 0
     var zone = ""
     var s = src
-    match (src.indexOf(b'%')) {
-        case Some(v) =>
-            zone = s[v + 1..]
-            s = s[..v]
-            if (zone.size == 0) {
-                throw UrlSyntaxException(s, "Zone is empty.")
-            }
-        case _ => ()
+    if (let Some(v) <- src.indexOf(b'%')) {
+        zone = src[v + 1..]
+        s = src[..v]
+        if (zone.isEmpty()) {
+            throw UrlSyntaxException(s, "Zone is empty.")
+        }
     }
 
     if (s.size < 2) {
         throw UrlSyntaxException(src, "Invalid IPv6 address.")
     }
-    if (s[0] == b':' && s[1] != b':') {
-        throw UrlSyntaxException(src, "Each colon-separated field must have at least one digit.", s[offset..])
-    }
-
     var ellipsis: ?Int64 = None
-
-    if (s.size >= 2 && s[0] == b':') {
-        if (s[1] == b':') {
-            ellipsis = 0
-            offset += 2
-            if (s[offset..].size == 0) {
-                return (Array<UInt8>(SOCK_ADDR_IPV6_LEN, repeat: 0), zone, false)
-            }
-        } else {
-            throw UrlSyntaxException(src, "Unexpected character, expected colon.", s[1..])
+    if (s[0] == b':') {
+        if (s[1] != b':') {
+            throw UrlSyntaxException(src, "Each colon-separated field must have at least one digit.", s)
+        }
+        ellipsis = 0
+        offset = 2
+        if (offset == s.size) {
+            return (Array<UInt8>(SOCK_ADDR_IPV6_LEN, repeat: 0), zone, false)
         }
     }
     let (ok, o, i, e, ip) = innerParseIPv6(s, src, offset, ellipsis)

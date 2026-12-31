@@ -293,53 +293,34 @@ public class DataModelStruct <: DataModel {
     }
 
     private func getOrBuildIndex(): HashMap<String, Int64> {
-        if (let Some(map) <- fieldIndex) {
-            if (indexedSize == fields.size) {
-                return map
-            }
+        if (let Some(map) <- fieldIndex && indexedSize == fields.size) {
+            return map
         }
         return buildIndex()
     }
 
     private func addIndexed(fie: Field, key: String): DataModelStruct {
         let size = fields.size
-        let map = getOrBuildIndex()
-        match (map.addIfAbsent(key, size)) {
-            case None =>
-                this.fields.add(fie)
-                indexedSize = size + 1
-                return this
-            case Some(idx) =>
-                if (idx < size && fields[idx].getName() == key) {
-                    fields[idx] = fie
-                    return this
-                }
-                let rebuilt = buildIndex()
-                match (rebuilt.addIfAbsent(key, size)) {
-                    case None =>
-                        this.fields.add(fie)
-                        indexedSize = size + 1
-                    case Some(newIdx) =>
-                        fields[newIdx] = fie
-                }
-                return this
+        var index = getOrBuildIndex().addIfAbsent(key, size)
+        if (let Some(i) <- index && (i >= size || fields[i].getName() != key)) {
+            index = buildIndex().addIfAbsent(key, size)
         }
+        if (let Some(i) <- index) {
+            fields[i] = fie
+        } else {
+            fields.add(fie)
+            indexedSize = size + 1
+        }
+        return this
     }
 
     private func getIndexed(key: String): DataModel {
-        let size = fields.size
-        let map = getOrBuildIndex()
-        if (let Some(idx) <- map.get(key)) {
-            if (idx < size && fields[idx].getName() == key) {
-                return fields[idx].getData()
-            }
-            let rebuilt = buildIndex()
-            if (let Some(newIdx) <- rebuilt.get(key)) {
-                return fields[newIdx].getData()
-            }
-            return DataModelNull()
+        let index = getOrBuildIndex().get(key) ?? return DataModelNull()
+        if (index < fields.size && fields[index].getName() == key) {
+            return fields[index].getData()
         }
-        return DataModelNull()
+        let rebuiltIndex = buildIndex().get(key) ?? return DataModelNull()
+        return fields[rebuiltIndex].getData()
     }
 
     /**

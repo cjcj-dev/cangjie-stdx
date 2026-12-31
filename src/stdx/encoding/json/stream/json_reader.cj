@@ -122,10 +122,7 @@ public class JsonReader {
                 case Name =>
                     nextName(stringBuffer)
                     nextNonJsonWhitespace(stringBuffer) // keep the whitespaces between ':' to start of the next token
-                    let token = peek().getOrThrow(
-                        {
-                            => throw IllegalStateException("The JSON stream ends at an incorrect location.")
-                        })
+                    let token = peek() ?? throw IllegalStateException("The JSON stream ends at an incorrect location.")
                     match (token) {
                         case JsonNull | JsonBool | JsonNumber => nextValue(stringBuffer)
                         case JsonString => nextString(stringBuffer)
@@ -153,11 +150,7 @@ public class JsonReader {
             return PEEKSTATE2TOKEN[peeked]
         }
 
-        let nextByte: Byte = if (let Some(v) <- tryNextNonJsonWhitespace()) {
-            v
-        } else {
-            return None
-        }
+        let nextByte = tryNextNonJsonWhitespace() ?? return None
         match (stacks.top) {
             case 1 where peeked == PEEK_STATE_NAME || peeked == PEEK_STATE_NONE => // json object
                 if (nextByte == b'"') {
@@ -868,15 +861,11 @@ public class JsonReader {
     }
 
     func nextArray(sb: StringBuffer) {
-        nextSymmetrySegment(sb, start: b'[', end: b']')
+        consumeSegment(sb, stacks.depth, b']')
     }
 
     func nextObject(sb: StringBuffer) {
-        nextSymmetrySegment(sb, start: b'{', end: b'}')
-    }
-
-    func nextSymmetrySegment(sb: StringBuffer, start!: Byte, end!: Byte) {
-        consumeSegment(sb, stacks.depth, end)
+        consumeSegment(sb, stacks.depth, b'}')
     }
 
     func tagStackState(stackTag: Byte) {
@@ -1112,7 +1101,7 @@ public class JsonReader {
 
     @OverflowWrapping
     func readInt(): (Int64, Bool) {
-        var nextByte = if (peeked == PEEK_STATE_NONE || peeked == PEEK_STATE_VALUE) {
+        let nextByte = if (peeked == PEEK_STATE_NONE || peeked == PEEK_STATE_VALUE) {
             nextNonJsonWhitespace()
         } else if (peeked == PEEK_STATE_NUMBER) {
             checkBuffer()
@@ -1121,14 +1110,13 @@ public class JsonReader {
             throw IllegalStateException("Failed to read JSON number.")
         }
 
-        var isNegative = false
-        if (nextByte == b'-') {
-            isNegative = true
+        let isNegative = nextByte == b'-'
+        if (isNegative) {
             index++
             availLen--
         }
         peeked = PEEK_STATE_NUMBER
-        var (result, overflow) = readUInt()
+        let (result, overflow) = readUInt()
         if (overflow) {
             return (0, true)
         }

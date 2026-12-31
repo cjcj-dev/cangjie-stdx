@@ -10,7 +10,6 @@ package stdx.encoding.json.stream
 
 import std.collection.*
 import std.collection.concurrent.ConcurrentHashMap
-import std.convert.Parsable
 
 @FastNative
 foreign func CJ_JSON_FloatPrint(num: Float64, dest: CPointer<UInt8>, destSize: Int64): Int64

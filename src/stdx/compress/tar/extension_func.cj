@@ -101,18 +101,10 @@ extend Directory {
 
 extend Array<Byte> {
     func equalsIgnoreCaseAndSlash(that: String): Bool {
-        // size is the same, and not 0
-        var (b1, b2): (Byte, Byte)
         for (i in 0..this.size) {
-            b1 = this[i]
-            b2 = that[i]
-            if (isSlash(b1)) {
-                if (!isSlash(b2)) {
-                    return false
-                }
-                continue
-            }
-            if (!byteEqualsIgnoreAsciiCase(b1, b2)) {
+            let left = this[i]
+            let right = that[i]
+            if (!byteEqualsIgnoreAsciiCase(left, right) && !(isSlash(left) && isSlash(right))) {
                 return false
             }
         }
@@ -120,17 +112,7 @@ extend Array<Byte> {
     }
 
     func byteEqualsIgnoreAsciiCase(b1: Byte, b2: Byte): Bool {
-        if (b1 == b2) {
-            return true
-        }
-        // b1 in 'A' ~ 'Z', and the lower case of b1 equals to b2
-        if (b1 >= b'A' && b1 <= b'Z' && (b1 + 32) == b2) {
-            return true
-        }
-        if (b2 >= b'A' && b2 <= b'Z' && (b2 + 32) == b1) {
-            return true
-        }
-        return false
+        b1 == b2 || (b1.isAsciiUpperCase() && b1 + 32 == b2) || (b2.isAsciiUpperCase() && b2 + 32 == b1)
     }
 }
 
