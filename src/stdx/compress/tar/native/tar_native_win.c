@@ -8,7 +8,7 @@
 
 #include <windows.h>
 #include <wchar.h>
-#include <time.h>
+#include <stdlib.h>
 #include <stdint.h>
 
 static wchar_t *ToWString(const char *str) {
@@ -21,15 +21,22 @@ static wchar_t *ToWString(const char *str) {
     return wstr;
 }
 
-static FILETIME ToFileTime(time_t t) {
-    LONGLONG ll = ((LONGLONG)t + 11644473600LL) * 10000000LL;
-    FILETIME ft;
-    ft.dwLowDateTime  = (DWORD)ll;
-    ft.dwHighDateTime = (DWORD)(ll >> 32);
-    return ft;
+static int ToFileTime(int64_t t, FILETIME *ft) {
+    // Exclude zero FILETIME (leave unchanged) and keep the tick count within LONGLONG.
+    if (t < -11644473599LL || t > 910692730085LL) {
+        return -1;
+    }
+    LONGLONG ticks = ((LONGLONG)t + 11644473600LL) * 10000000LL;
+    ft->dwLowDateTime = (DWORD)ticks;
+    ft->dwHighDateTime = (DWORD)(ticks >> 32);
+    return 0;
 }
 
 extern int CJ_TAR_SetModificationTime(const char *path, int64_t timestamp) {
+    FILETIME ft;
+    if (ToFileTime(timestamp, &ft) != 0) {
+        return -1;
+    }
     wchar_t *wpath = ToWString(path);
     if (wpath == NULL) {
         return -1;
@@ -40,16 +47,16 @@ extern int CJ_TAR_SetModificationTime(const char *path, int64_t timestamp) {
         return -1;
     }
 
-    FILETIME ft = ToFileTime((time_t)timestamp);
     int ok = SetFileTime(hFile, NULL, NULL, &ft);
     CloseHandle(hFile);
-    if (!ok) {
-        return -1;
-    }
-    return 0;
+    return ok ? 0 : -1;
 }
 
 extern int CJ_TAR_SetAccessTime(const char *path, int64_t timestamp) {
+    FILETIME ft;
+    if (ToFileTime(timestamp, &ft) != 0) {
+        return -1;
+    }
     wchar_t *wpath = ToWString(path);
     if (wpath == NULL) {
         return -1;
@@ -60,28 +67,27 @@ extern int CJ_TAR_SetAccessTime(const char *path, int64_t timestamp) {
         return -1;
     }
 
-    FILETIME ft = ToFileTime((time_t)timestamp);
     int ok = SetFileTime(hFile, NULL, &ft, NULL);
     CloseHandle(hFile);
-    if (!ok) {
-        return -1;
-    }
-    return 0;
+    return ok ? 0 : -1;
 }
 
 extern int CJ_TAR_SetChangeTime(const char *path, int64_t timestamp) {
-    wchar_t* wpath = ToWString(path);
+    FILETIME ft;
+    if (ToFileTime(timestamp, &ft) != 0) {
+        return -1;
+    }
+    wchar_t *wpath = ToWString(path);
+    if (wpath == NULL) {
+        return -1;
+    }
     HANDLE hFile = CreateFileW(wpath, FILE_WRITE_ATTRIBUTES, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
     free(wpath);
     if (hFile == INVALID_HANDLE_VALUE) {
         return -1;
     }
 
-    FILETIME ft = ToFileTime((time_t)timestamp);
     int ok = SetFileTime(hFile, &ft, NULL, NULL);
     CloseHandle(hFile);
-    if (!ok) {
-        return -1;
-    }
-    return 0;
+    return ok ? 0 : -1;
 }
