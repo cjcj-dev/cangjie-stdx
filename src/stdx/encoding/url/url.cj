@@ -555,12 +555,21 @@ public class URL <: ToString {
      */
     private func parsePath(start: Int64, end: Int64): Unit {
         let rawPath = _rawUrl[start..end]
+        // Validate raw path characters, percent-encoding, and UTF-8 before dot-segment
+        // normalization so malformed segments like /%GG/../a cannot be erased.
+        let decodedRaw = checkAndDecode(VALID_PATH, rawPath)
         // Normalize dot-segments for absolute URIs (RFC 3986 Section 5.2.4)
         // Only normalize if we have a scheme and the path is absolute (starts with /)
         if (!_scheme.isEmpty() && !rawPath.isEmpty() && rawPath[0] == b'/') {
             _rawPath = normalizePath(rawPath)
+            if (_rawPath == rawPath) {
+                _path = decodedRaw
+                return
+            }
         } else {
             _rawPath = rawPath
+            _path = decodedRaw
+            return
         }
         _path = checkAndDecode(VALID_PATH, _rawPath)
     }
@@ -1046,7 +1055,7 @@ public class URL <: ToString {
     private func writeUserHostPath(result: StringBuilder): Unit {
         let hasUserInfo = hasRawUserInfo()
         let hasAuthority = hasAuthorityComponent()
-        if (hasAuthority || (!_scheme.isEmpty() && !_rawPath.isEmpty())) {
+        if (hasAuthority) {
             result.append("//")
             if (hasUserInfo) {
                 if (let Some(v) <- _rawUserInfo) {

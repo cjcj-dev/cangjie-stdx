@@ -24,7 +24,17 @@ public abstract class DataModel {}
 /**
  * DataModelNull class used for encapsulate null.
  */
-public class DataModelNull <: DataModel {}
+public class DataModelNull <: DataModel {
+    let nullDepth: Int64
+
+    public init() {
+        this.nullDepth = 0
+    }
+
+    init(nullDepth: Int64) {
+        this.nullDepth = nullDepth
+    }
+}
 
 /**
  * DataModelBool class used for encapsulate Bool.

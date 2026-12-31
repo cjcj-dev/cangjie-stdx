@@ -561,7 +561,11 @@ extend<T> Option<T> <: Serializable<Option<T>> where T <: Serializable<T> {
      */
     public func serialize(): DataModel {
         return match (this) {
-            case Some(x) => x.serialize()
+            case Some(x) =>
+                match (x.serialize()) {
+                    case dmn: DataModelNull => DataModelNull(dmn.nullDepth + 1)
+                    case dm => dm
+                }
             case None => DataModelNull()
         }
     }
@@ -576,7 +580,12 @@ extend<T> Option<T> <: Serializable<Option<T>> where T <: Serializable<T> {
      */
     public static func deserialize(dm: DataModel): Option<T> {
         return match (dm) {
-            case dmn: DataModelNull => Option<T>.None
+            case dmn: DataModelNull =>
+                if (dmn.nullDepth > 0) {
+                    Option<T>.Some(T.deserialize(DataModelNull(dmn.nullDepth - 1)))
+                } else {
+                    Option<T>.None
+                }
             case _ => Option<T>.Some(T.deserialize(dm))
         }
     }
