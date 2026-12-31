@@ -257,8 +257,8 @@ public class ClientBuilder {
      */
     public func build(): Client {
         // check values
-        if (_initialWindowSize == 0 || _initialWindowSize > MAX_WINDOW) {
-            throw IllegalArgumentException("Invalid initialWindowSize: must be between 1 and ${MAX_WINDOW}, got ${_initialWindowSize}.")
+        if (_initialWindowSize > MAX_WINDOW) {
+            throw IllegalArgumentException("Invalid initialWindowSize: must be between 0 and ${MAX_WINDOW}, got ${_initialWindowSize}.")
         }
         if (_maxFrameSize < MIN_FRAME_SIZE || _maxFrameSize > MAX_FRAME_SIZE) {
             throw IllegalArgumentException("Invalid maxFrameSize: must be between 2^14 and 2^24-1, got ${_maxFrameSize}.")
@@ -553,7 +553,7 @@ public class Client { // cjlint-ignore !G.ENU.01
                     let tmpBuf = Array<UInt8>(64, repeat: 0)
                     while (body.read(tmpBuf) > 0) {}
             }
-            if (reqsCnt > 10) {
+            if (reqsCnt >= 10) {
                 throw HttpException("Redirect loop exceeded 10 times.")
             }
             reqsCnt++

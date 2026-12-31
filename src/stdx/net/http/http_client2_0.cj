@@ -978,7 +978,8 @@ class HttpClientEngine2 {
         var createdStream: ?ClientStream = None
         // Serialize initial HEADERS enqueue with the GOAWAY closing transition.
         synchronized(streamsLock) {
-            if (!closing.load() && !quit.load() && !conn.isClosed()) {
+            // Another request may have taken the final stream ID after this engine was selected.
+            if (!closing.load() && !quit.load() && !conn.isClosed() && lastStreamId.load() < maxStreamId.load()) {
                 let streamId: UInt32
                 if (lastStreamId.compareAndSwap(0, 1)) {
                     streamId = lastStreamId.load()

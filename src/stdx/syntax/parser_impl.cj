@@ -185,7 +185,7 @@ private class NodeLoader {
 
     private func getDiags(diagNode: CPointer<UInt8>) {
         let dataSize = Int64(getInt32(Array<UInt8>(HEADER_SIZE, {x: Int64 => unsafe { diagNode.read(x) }})))
-        if (dataSize > 0) {
+        if (dataSize >= HEADER_SIZE) {
             let flatBuf = Array<UInt8>(dataSize, {x: Int64 => unsafe { diagNode.read(x) }})
             diagInfo = transDiags(SyntaxFormat_Diags(flatBuf[HEADER_SIZE..], 0), filePath)
         }
@@ -193,7 +193,7 @@ private class NodeLoader {
 
     private func getNode(pnode: CPointer<UInt8>): ?SyntaxFormat_Node {
         let dataSize = Int64(getInt32(Array<UInt8>(HEADER_SIZE, {x: Int64 => unsafe { pnode.read(x) }})))
-        if (dataSize <= 0) {
+        if (dataSize < HEADER_SIZE) {
             return None
         }
         let flatBuf = Array<UInt8>(dataSize, {x: Int64 => unsafe { pnode.read(x) }})

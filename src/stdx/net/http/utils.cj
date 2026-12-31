@@ -59,13 +59,19 @@ extend Int64 {
         if (hexRaw.isEmpty()) {
             throw IllegalArgumentException("Invalid argument 'hexRaw': string is empty.")
         }
-        if (hexRaw.size > 16 || (hexRaw.size == 16 &&
-            (fromHexByte(hexRaw[0]) ?? throw IllegalArgumentException(
+        // RFC 9112 7.1: chunk-size may have any number of leading zeros.
+        var start = 0
+        while (start < hexRaw.size && hexRaw[start] == b'0') {
+            start++
+        }
+        let digits = hexRaw.size - start
+        if (digits > 16 || (digits == 16 &&
+            (fromHexByte(hexRaw[start]) ?? throw IllegalArgumentException(
             "Invalid argument 'hexRaw': '${hexRaw}' contains invalid hex character.")) > 7)) { // cjlint-ignore !G.EXP.03
             throw IllegalArgumentException("Invalid argument 'hexRaw': '${hexRaw}' is too large for Int64.")
         }
         var number: Int64 = 0
-        for (i in 0..hexRaw.size) {
+        for (i in start..hexRaw.size) {
             match (fromHexByte(hexRaw[i])) {
                 case Some(v) =>
                     number <<= 4

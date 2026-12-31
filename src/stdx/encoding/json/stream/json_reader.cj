@@ -358,6 +358,12 @@ public class JsonReader {
         } else if (nextByte == b'}' && stacks.top == JsonStateStack.JSON_OBJECT) {
             peeked = PEEK_STATE_OBJECT_END
             return
+        } else if (nextByte.isSome() && nextByte != b']' && nextByte != b'}') {
+            match (stacks.top) {
+                case 1 => throw IllegalStateException("Missing comma between values in object.")
+                case 2 => throw IllegalStateException("Missing comma between values in array.")
+                case _ => () // top level value
+            }
         }
         peeked = PEEK_STATE_NONE
     }

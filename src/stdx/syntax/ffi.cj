@@ -76,12 +76,12 @@ func genSyntaxFormatNode(pNode: CPointer<UInt8>, pTokensBytes: CPointer<UInt8>) 
         throw IllegalMemoryException("The node pointer in 'genSyntaxFormatNode' is null.")
     }
     let bufferSize: Int64 = Int64(getInt32FromUnsafePointer(pNode))
-    if (bufferSize <= 0) {
+    if (bufferSize < BUFFER_HEADER_SIZE) {
         unsafe {
             LibC.free(pNode)
             LibC.free(pTokensBytes)
         }
-        throw IllegalMemoryException("Invalid buffer size: expected a positive value, got '${bufferSize}'.")
+        throw IllegalMemoryException("Invalid buffer size: expected at least ${BUFFER_HEADER_SIZE} bytes, got '${bufferSize}'.")
     }
     let flatBuf = Array<UInt8>(bufferSize, {x: Int64 => unsafe { pNode.read(x) }})
     unsafe {

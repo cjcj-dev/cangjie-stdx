@@ -330,11 +330,11 @@ class Stream {
             case Idle => throw HttpConnectionException(ProtocolError, "Received window update frame on idle stream.")
             case _ => ()
         }
-        remoteWindow.fetchAdd(Int64(frame.increment))
-        if (remoteWindow.load() > Int64(MAX_WINDOW)) {
+        if (remoteWindow.load() + Int64(frame.increment) > Int64(MAX_WINDOW)) {
             throw HttpStreamException(FlowControlError,
                 "WINDOW_UPDATE frame causes remote window on stream '${streamId}' to exceed 2^31-1.")
         }
+        remoteWindow.fetchAdd(Int64(frame.increment))
         windowMonitor.lock()
         windowMonitor.notifyAll()
         windowMonitor.unlock()

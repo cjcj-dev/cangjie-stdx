@@ -70,7 +70,8 @@ public open class ASTRewriter {
                 if (child.kind == SyntaxNodeKind.CommentGroupList || child.kind == SyntaxNodeKind.AnnotationList ||
                     child.kind == SyntaxNodeKind.ModifierList || child.kind == SyntaxNodeKind.TypeArguments ||
                     child.kind == SyntaxNodeKind.MatchCaseBody || child.kind == SyntaxNodeKind.TokenList) {
-                    hasRewritedChild = walkAndRewriteSpecialNode(child, newNodeImpl, collectChildNodeList, comments)
+                    let specialRewrited = walkAndRewriteSpecialNode(child, newNodeImpl, collectChildNodeList, comments)
+                    hasRewritedChild = hasRewritedChild || specialRewrited
                     continue
                 }
                 let n = collectChildNodeList.remove(at: 0)
