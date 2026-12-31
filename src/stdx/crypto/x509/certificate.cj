@@ -320,7 +320,8 @@ public class X509Certificate <: Certificate & Equatable<X509Certificate> & Hasha
             case Some(n) => n
             case None => return false
         }
-        if (lowerDnsName.contains("*")) {
+        // An IP address is never a DNS name, even if a DNS entry holds the same text (RFC 9525).
+        if (lowerDnsName.contains("*") || isIpLiteral(lowerDnsName)) {
             return false
         }
         for (pattern in dnsNames) {

@@ -75,6 +75,30 @@ func freeTlsCipherSuite(suite: CPointer<TlsCipherSuite>): Unit {
     unsafe { LibC.free(suite) }
 }
 
+/*
+ * Frees a null-terminated cipher suite list. It does not throw, so that it can run before a loader error is thrown.
+ */
+func freeTlsCipherSuites(suites: CPointer<CPointer<TlsCipherSuite>>): Unit {
+    if (suites.isNull()) {
+        return
+    }
+    unsafe {
+        // CRYPTO_free can be missing too. Then the names cannot be freed, but everything else can.
+        var ignored = DynMsg()
+        var idx: Int64 = 0
+        while (true) {
+            let suite = suites.read(idx)
+            if (suite.isNull()) {
+                break
+            }
+            CJ_TLS_DYN_CRYPTO_free(suite.read().name.getChars(), inout ignored)
+            LibC.free(suite)
+            idx++
+        }
+        LibC.free(suites)
+    }
+}
+
 func cipherToOpenSslFormat(stdName: String): String {
     if (!stdName.startsWith("TLS_")) {
         return stdName
@@ -204,6 +228,9 @@ func CJ_TLS_GetAllCipherSuites(): CPointer<CPointer<TlsCipherSuite>> {
     unsafe {
         var dynMsg = DynMsg()
         let res = CJ_TLS_DYN_GetAllCipherSuites(inout dynMsg)
+        if (!dynMsg.found) {
+            freeTlsCipherSuites(res)
+        }
         checkDynMsg(dynMsg)
         return res
     }
