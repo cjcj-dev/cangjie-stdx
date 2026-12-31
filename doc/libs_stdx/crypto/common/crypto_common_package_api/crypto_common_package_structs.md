@@ -337,7 +337,7 @@ Pem对象大小: 1
 public static func decode(text: String): Pem
 ```
 
-功能：将 PEM 文本解码为条目序列。
+功能：将 PEM 文本解码为条目序列。若条目不含 Base64 数据，其 `body` 为 `None`。
 
 参数：
 
@@ -349,7 +349,7 @@ public static func decode(text: String): Pem
 
 异常：
 
-- [X509Exception](./../../x509/x509_package_api/x509_package_exceptions.md#class-x509exception) - 数据为空时，或解码失败抛出异常。
+- [CryptoException](./crypto_common_package_exceptions.md#class-cryptoexception) - 输入文本为空或解码失败时抛出异常。
 
 示例：
 
@@ -395,7 +395,7 @@ SGVsbG8sIFBFTSE=
 public func encode(): String
 ```
 
-功能：返回 PEM 格式的字符串。行结束符将根据当前操作系统生成。
+功能：返回使用 LF 换行的 PEM 格式字符串。正文缺失或长度为零时，均不生成 Base64 数据行。
 
 返回值：
 
@@ -1128,7 +1128,7 @@ PemEntry对象创建成功
 public func encode(): String
 ```
 
-功能：返回 PEM 格式的字符串。行结束符将根据当前操作系统生成。
+功能：返回使用 LF 换行的 PEM 格式字符串。正文缺失或长度为零时，均不生成 Base64 数据行。
 
 返回值：
 

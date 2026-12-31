@@ -43,15 +43,17 @@ func parsePem(content: Array<Byte>): Array<PemEntry> {
             []
         }
         checkIndex(content, current, bodyEnd)
-        let body = String.fromUtf8(trimInnerSpaces(content[current..bodyEnd]))
-        if (body.isEmpty()) {
-            throw CryptoException("Failed to parse PEM: PEM body is empty.")
+        let text = String.fromUtf8(trimInnerSpaces(content[current..bodyEnd]))
+        let body: ?DerBlob = if (text.isEmpty()) {
+            None
+        } else {
+            let bytes = fromBase64String(text) ?? throw CryptoException( // cjlint-ignore !G.EXP.03
+                "Failed to parse PEM: invalid base64 content.")
+            Some(DerBlob(bytes))
         }
-        let bodyBytes = fromBase64String(body) ?? throw CryptoException( // cjlint-ignore !G.EXP.03
-            "Failed to parse PEM: invalid base64 content.")
 
         current = afterEnd
-        result.append(PemEntry(label, headers, DerBlob(bodyBytes)))
+        result.append(PemEntry(label, headers, body))
     }
 
     if (result.isEmpty()) {

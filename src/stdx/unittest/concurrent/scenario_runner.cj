@@ -74,7 +74,7 @@ protected class ScenarioRunner<S> {
         )
         ScenarioIterationResult(
             iteration: iteration,
-            failedAfter: true,
+            failedAfter: false, // The synthetic actor already accounts for this exception.
             actorResults: [setup],
             consistencyValidation: None,
             pctSchedule: pctSchedule,
@@ -165,19 +165,6 @@ protected class ScenarioRunner<S> {
             }
         }
         results.toArray()
-    }
-
-    // Whether any actor recorded a user exception among its operation
-    // results (see firstUserExceptionOf); the DPOR verdict consumes it.
-    internal func userExceptionRecorded(): Bool {
-        if (let Some(recorders) <- actors) {
-            for (rec in recorders) {
-                if (firstUserExceptionOf(rec.invocations).isSome()) {
-                    return true
-                }
-            }
-        }
-        return false
     }
 
     // The stress mode's actor execution.

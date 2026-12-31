@@ -107,7 +107,8 @@ struct DerField <: ToString {
             case false => UInt8(1)
             case true => UInt8(0)
         }
-        first = (first << 2) | pc
+        // The two class bits precede one constructed bit and five tag bits.
+        first = (first << 1) | pc
         // low tag number in the range 0 to 30 (inclusive).
         if (identifier <= 30) {
             first = (first << 5) | UInt8(identifier)

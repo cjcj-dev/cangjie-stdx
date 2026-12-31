@@ -15,15 +15,15 @@ public struct Pem <: Collection<PemEntry> & ToString {
      * Encodes to a textual PEM format.
      *
      * The content will be encoded in UTF-8, DER bodies will be encoded in BASE64.
-     * The line endings will be generated according to the current operating system.
+     * Lines end with LF. Absent and zero-length bodies both produce no Base64 lines.
      */
     public func encode(): String {
         format(items)
     }
 
     /**
-     * Decode a PEM text into sequence of entries
-     * @throw CryptoException - if text is without valid LABLE or is not encoded in base64.
+     * Decode PEM text into a sequence of entries. An entry without Base64 data has body None.
+     * @throw CryptoException - if the input is empty, has no valid entries or contains invalid Base64.
      */
     public static func decode(text: String): Pem {
         Pem(parsePem(text.toArray()))

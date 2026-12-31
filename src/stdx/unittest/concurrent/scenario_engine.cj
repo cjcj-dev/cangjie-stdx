@@ -431,7 +431,7 @@ internal class DporEngine<S> <: ModeEngine<S> {
                     ctx.results[previous] = ctx.results[previous].withoutArtifacts()
                 }
                 ctx.results.add(iterResult)
-                if (iterResult.failedAfter) {
+                if (!iterResult.allSucceeded) {
                     ctx.stopped = true
                 }
             }
@@ -545,20 +545,13 @@ internal class DporEngine<S> <: ModeEngine<S> {
             tailCons
         }
 
-        // A user exception captured as an operation result (see
-        // firstUserExceptionOf) also fails the schedule.
-        if (runner.userExceptionRecorded()) {
-            failed = true
-        }
-
         if (windowRaces.size > 0) {
             ctx.stoppedOnRace = true
             ctx.stopped = true // first race stops the exploration
         }
 
-        // This schedule's own iteration result, delivered by run; the
-        // loop reads its failedAfter as the stop signal. An actor-level
-        // exception rides as the synthesized failed result, as in PCT.
+        // The loop checks allSucceeded, so actor exceptions only need
+        // to be recorded in the actor rows, including the synthetic one.
         if (let Some(e) <- report.firstException) {
             return runner.failedIterationResult(iteration, e, pctSchedule: Some(report.schedule))
         }

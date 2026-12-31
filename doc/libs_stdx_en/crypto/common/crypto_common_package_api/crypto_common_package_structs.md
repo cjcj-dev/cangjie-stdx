@@ -134,7 +134,7 @@ Parameters:
 public static func decode(text: String): Pem
 ```
 
-Functionality: Decodes PEM text into a sequence of entries.
+Functionality: Decodes PEM text into a sequence of entries. If an entry contains no Base64 data, its `body` is `None`.
 
 Parameters:
 
@@ -146,7 +146,7 @@ Return Value:
 
 Exceptions:
 
-- [X509Exception](./x509_package_exceptions.md#class-x509exception) - Throws an exception when data is empty or decoding fails.
+- [CryptoException](./crypto_common_package_exceptions.md#class-cryptoexception) - Thrown when the input text is empty or decoding fails.
 
 ### func encode()
 
@@ -154,7 +154,7 @@ Exceptions:
 public func encode(): String
 ```
 
-Functionality: Returns a PEM-formatted string. Line endings are generated according to the current operating system.
+Functionality: Returns a PEM-formatted string with LF line endings. An absent body and a zero-length body both produce no Base64 lines.
 
 Return Value:
 
@@ -410,7 +410,7 @@ Parameters:
 public func encode(): String
 ```
 
-Function: Returns a string in PEM format. Line terminators will be generated according to the current operating system.
+Function: Returns a PEM-formatted string with LF line endings. An absent body and a zero-length body both produce no Base64 lines.
 
 Return Value:
 
