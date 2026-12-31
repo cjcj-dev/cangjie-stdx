@@ -404,6 +404,7 @@ class HttpClientEngine2 {
         encoder.setHeaderTableSizeLimit(Int64(localSettings[SettingsHeaderTableSize.code]))
         // SETTINGS_MAX_HEADER_LIST_SIZE
         decoder.maxHeaderListSize = Int64(localSettings[SettingsMaxHeaderListSize.code])
+        remoteSettings[SettingsMaxConcurrentStreams.code] = DEFAULT_MAX_CONCURRENT_STREAMS
 
         startSendLoop()
         exchangePreface(conn)
@@ -772,6 +773,10 @@ class HttpClientEngine2 {
             // on arrival. Re-crediting on arrival lets a malicious server grow the
             // buffered response body unboundedly when the user never reads it.
             case df: DataFrame =>
+                if (localWindow.load() < df.payloadLen) {
+                    throw HttpConnectionException(FlowControlError,
+                        "DATA frame payload length '${df.payloadLen}' exceeds local window '${localWindow.load()}' on connection level.")
+                }
                 localWindow.fetchSub(df.payloadLen)
                 processStream(df)
             case _ => processStream(frame)
@@ -1336,8 +1341,10 @@ class HttpClientEngine2 {
             return
         }
         // non ack (RFC 9113 §6.5.3: process in order before sending ACK)
-        var seenServerMaxStreamsSetting = false
         for ((k, v) in frame.orderedSettings) {
+            if (let UnknownSettings <- getSettingByCode(k)) {
+                continue
+            }
             validSetting(k, v)
             if (k == SettingsHeaderTableSize.code) {
                 // receive SETTINGS_HEADER_TABLE_SIZE by peer Decoder
@@ -1346,21 +1353,12 @@ class HttpClientEngine2 {
             if (k == SettingsMaxHeaderListSize.code) {
                 encoder.maxHeaderListSize = Int64(v)
             }
-            if (k == SettingsMaxConcurrentStreams.code) {
-                seenServerMaxStreamsSetting = true
-            }
             if (k == SettingsInitialWindowSize.code) {
                 setActiveStreamWindow(v)
             } else {
                 synchronized(streamsLock) {
                     remoteSettings[k] = v
                 }
-            }
-        }
-
-        if (!seenServerMaxStreamsSetting) {
-            synchronized(streamsLock) {
-                remoteSettings[SettingsMaxConcurrentStreams.code] = DEFAULT_MAX_CONCURRENT_STREAMS
             }
         }
 

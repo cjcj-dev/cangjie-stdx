@@ -96,7 +96,7 @@ public class CompressInputStream <: InputStream {
      * @throws ZlibException if outBuf is empty or failed to encode stream.
      */
     public func read(outBuf: Array<Byte>): Int64 {
-        if (deflater.isFinished() || closed || (!readStarted && readEnd)) {
+        if (deflater.isFinished() || closed) {
             return 0
         }
         if (outBuf.isEmpty()) {
@@ -105,11 +105,7 @@ public class CompressInputStream <: InputStream {
         var outBufCursor = 0
         while (outBufCursor < outBuf.size && !deflater.isFinished()) {
             if (deflater.needsInput()) {
-                if (!getInput()) {
-                    if (!readStarted) {
-                        return outBufCursor
-                    }
-                } else {
+                if (getInput()) {
                     var singleInLen = min(inBufEnd - inBufCursor, MAX_BUFFER_LENGTH_IN)
                     deflater.addInputBytes(inBuf, inBufCursor, singleInLen)
                     inBufCursor += singleInLen
@@ -260,9 +256,7 @@ public class CompressOutputStream <: OutputStream {
         }
         closed = true
         try {
-            if (writeStarted) {
-                finishDeflate()
-            }
+            finishDeflate()
         } finally {
             deflater.deflateEnd()
         }

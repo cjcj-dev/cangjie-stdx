@@ -131,12 +131,16 @@ static int AlpnSelectCallback(
 static int AlpnClear(SSL_CTX* ctx, int index, DynMsg* dynMsg)
 {
     struct AlpnArg* data = DYN_SSL_CTX_get_ex_data(ctx, index, dynMsg);
+    int ret = DYN_SSL_CTX_set_ex_data(ctx, index, NULL, dynMsg);
+    if (ret <= 0) {
+        return ret;
+    }
     if (data != NULL) {
         free(data->protos);
         free(data);
     }
 
-    return DYN_SSL_CTX_set_ex_data(ctx, index, NULL, dynMsg);
+    return ret;
 }
 
 extern int CJ_TLS_DYN_SetServerAlpnProtos(

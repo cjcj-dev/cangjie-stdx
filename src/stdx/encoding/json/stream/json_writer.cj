@@ -194,7 +194,8 @@ public class JsonWriter {
                 newlineWithIndent(stack.size - 1)
             case NoEmptyText => throw IllegalStateException("Invalid state: JSON text can have only one top-level value.")
             case EmptyText => stack[stack.size - 1] = NoEmptyText
-            case EmptyObject => stack[stack.size - 1] = NoEmptyObject
+            case EmptyObject =>
+                throw IllegalStateException("Cannot write value in JSON object: value is not after a name.")
             case NoEmptyObject => // write value in object must write name first
                 if (!haveName) {
                     throw IllegalStateException("Cannot write value in JSON object: value is not after a name.")

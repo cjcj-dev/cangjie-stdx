@@ -6,6 +6,7 @@
  * See https://cangjie-lang.cn/pages/LICENSE for license information.
  */
 
+#include <limits.h>
 #include <stddef.h>
 #include <stdlib.h>
 #include <pthread.h>
@@ -72,10 +73,15 @@ extern const TlsCipherSuite** CJ_TLS_DYN_GetAllCipherSuites(DynMsg* dynMsg)
 
     STACK_OF(SSL_CIPHER)* ciphers = (STACK_OF(SSL_CIPHER)*)DYN_SSL_CTX_get_ciphers(ctx, dynMsg);
     if (ciphers == NULL) {
+        DYN_SSL_CTX_free(ctx, dynMsg);
         return NULL;
     }
 
     int ciphersCount = DYN_OPENSSL_sk_num((void*)ciphers, dynMsg);
+    if (ciphersCount < 0 || ciphersCount == INT_MAX) {
+        DYN_SSL_CTX_free(ctx, dynMsg);
+        return NULL;
+    }
     size_t initialSize = (size_t)(ciphersCount + 1) * sizeof(TlsCipherSuite*);
     if (initialSize == 0) {
         DYN_SSL_CTX_free(ctx, dynMsg);

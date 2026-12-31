@@ -6,6 +6,7 @@
  * See https://cangjie-lang.cn/pages/LICENSE for license information.
  */
 
+#include <limits.h>
 #include <stdint.h>
 #include <string.h>
 #include <pthread.h>
@@ -48,7 +49,7 @@ static int BioCreate(BIO* bio)
 static int BioDestroy(BIO* bio)
 {
     if (bio == NULL) {
-        return 1;
+        return 0;
     }
 
     BioData* data = (BioData*)DYN_BIO_get_data(bio, NULL);
@@ -58,7 +59,7 @@ static int BioDestroy(BIO* bio)
         free(data);
     }
 
-    return 0;
+    return 1;
 }
 
 static long BioCtl(BIO* bio, int cmd, long num, void* ptr)
@@ -179,7 +180,14 @@ static int BioWrite(BIO* bio, const char* sourceBuffer, int length)
 
 static int BioPuts(BIO* bio, const char* text)
 {
-    return BioWrite(bio, text, (int)strlen(text));
+    if (bio == NULL || text == NULL) {
+        return -1;
+    }
+    size_t len = strlen(text);
+    if (len > (size_t)INT_MAX) {
+        return -1;
+    }
+    return BioWrite(bio, text, (int)len);
 }
 
 static BIO_METHOD* CreateMethod(ExceptionData* exception, DynMsg* dynMsg)
@@ -249,6 +257,7 @@ int CJ_TLS_BIO_Map(BIO* bio, void* pointer, size_t length, int eof, ExceptionDat
 {
     NOT_NULL_OR_FAIL(exception, bio, dynMsg);
     CHECK_OR_FAIL(exception, pointer != NULL || length == 0, dynMsg);
+    CHECK_OR_FAIL(exception, length <= (size_t)INT_MAX, dynMsg);
 
     BioData* data = (BioData*)DYN_BIO_get_data(bio, dynMsg);
     if (data == NULL) {
@@ -274,12 +283,17 @@ int CJ_TLS_BIO_Unmap(BIO* bio, int eof, ExceptionData* exception, DynMsg* dynMsg
         return CJTLS_FAIL;
     }
 
-    int position = (int)data->position;
+    size_t rawPos = data->position;
 
     data->buffer = NULL;
     data->position = 0;
     data->length = 0;
     data->eof = eof;
 
-    return position;
+    if (rawPos > (size_t)INT_MAX) {
+        HandleError(exception, "BIO position exceeds INT_MAX", dynMsg);
+        return CJTLS_FAIL;
+    }
+
+    return (int)rawPos;
 }

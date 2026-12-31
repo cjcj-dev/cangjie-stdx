@@ -906,6 +906,23 @@ class ClientStream {
     }
 
     private func onDataRead(frame: DataFrame): Unit {
+        match (status) {
+            case Open | HalfClosedLocal => ()
+            case HalfClosedRemote | Closed => throw HttpStreamException(StreamClosed,
+                "Received data when remote closed.")
+            case _ => throw HttpConnectionException(ProtocolError, "Received data in state '${status}'.")
+        }
+        if (frame.payloadLen > 0) {
+            if (localWindow.load() < frame.payloadLen) {
+                throw HttpStreamException(FlowControlError,
+                    "Payload length of data frame exceeds window on stream '${streamId}'.")
+            }
+            // NOTE: the stream window is re-credited only when the user consumes the
+            // data (see onDataConsumed), never on arrival. Re-crediting on arrival
+            // lets a malicious peer grow the buffered data unboundedly when the user
+            // never reads the body.
+            localWindow.fetchSub(frame.payloadLen)
+        }
         streamEnd = frame.streamEnd
         if (streamEnd) {
             readTimer.cancel()
@@ -920,16 +937,7 @@ class ClientStream {
                     status = Closed
                     engine.purgeStream(streamId)
                 }
-            case HalfClosedRemote | Closed => throw HttpStreamException(StreamClosed,
-                "Received data when remote closed.")
-            case _ => throw HttpConnectionException(ProtocolError, "Received data in state '${status}'.")
-        }
-        if (frame.payloadLen > 0) {
-            // NOTE: the stream window is re-credited only when the user consumes the
-            // data (see onDataConsumed), never on arrival. Re-crediting on arrival
-            // lets a malicious peer grow the buffered data unboundedly when the user
-            // never reads the body.
-            localWindow.fetchSub(frame.payloadLen)
+            case _ => ()
         }
         if (frame.payloadLen == 0 && !frame.streamEnd) {
             // zero-length DATA without END_STREAM carries no data and consumes no

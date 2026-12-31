@@ -221,7 +221,8 @@ class TextLogWriter <: LogWriter {
             case EmptyArray => stack[stack.size - 1] = NoEmptyArray
             case NoEmptyText => throw IllegalStateException("Cannot write value: text already has a top-level value.")
             case EmptyText => stack[stack.size - 1] = NoEmptyText
-            case EmptyObject => stack[stack.size - 1] = NoEmptyObject
+            case EmptyObject =>
+                throw IllegalStateException("Cannot write value in object: name must be written first.")
             case NoEmptyObject => // write value in object must write name first
                 if (!haveName) {
                     throw IllegalStateException("Cannot write value in object: name must be written first.")

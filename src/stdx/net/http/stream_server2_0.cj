@@ -567,7 +567,18 @@ class Stream {
                     purgeStream()
                 }
             case ReservedLocal => // push response headers
-                status = HalfClosedRemote
+                if (frame.streamEnd) {
+                    status = Closed
+                    if (server.logger.enabled(LogLevel.DEBUG)) {
+                        httpLogDebug(
+                            server.logger,
+                            "[Stream#onHeadersFieldsWrite] purge stream when write push response headers with streamEnd on stream ${streamId}"
+                        )
+                    }
+                    purgeStream()
+                } else {
+                    status = HalfClosedRemote
+                }
             case _ => throw HttpStreamException(ProtocolError, "Write headers frame on '${status}' stream.")
         }
     }

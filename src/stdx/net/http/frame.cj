@@ -505,14 +505,14 @@ class SettingsFrame <: Frame {
             throw HttpConnectionException(ProtocolError, "Settings frame stream identifier is '${id}', expected 0.")
         }
         if (payloadLen64 % 6 != 0) {
-            throw HttpConnectionException(ProtocolError, "Settings frame payload length '${payloadLen64}' is not a multiple of 6.")
+            throw HttpConnectionException(FrameSizeError, "Settings frame payload length '${payloadLen64}' is not a multiple of 6.")
         }
         this.flags = flag
         parseFlag()
         this.payloadLen = UInt32(payloadLen64)
         this.payloadWrapper = payloadWrapper
         if (ack && payloadLen != 0) {
-            throw HttpConnectionException(ProtocolError,
+            throw HttpConnectionException(FrameSizeError,
                 "Settings ACK frame payload length is '${payloadLen}', expected 0.")
         }
         this.frameType = Settings
@@ -771,14 +771,14 @@ class WindowUpdateFrame <: Frame {
     let increment: UInt32
     init(id: UInt32, payloadWrapper: ArrayWrapper, payloadLen64: Int64) {
         if (payloadLen64 != 4) {
-            throw HttpConnectionException(ProtocolError, "WindowUpdate frame payload length is '${payloadLen64}', expected 4.")
+            throw HttpConnectionException(FrameSizeError, "WindowUpdate frame payload length is '${payloadLen64}', expected 4.")
         }
         // WindowUpdateFrame payload is a 4Bytes number
         this.payloadLen = 4
         this.payloadWrapper = payloadWrapper
         this.frameType = WindowUpdate
         this.streamId = id
-        this.increment = readUInt32(payloadWrapper.data[..4])
+        this.increment = readUInt32(payloadWrapper.data[..4]) & 0x7FFFFFFF
         if (this.increment == 0 || increment > MAX_WINDOW) {
             if (id == 0) {
                 throw HttpConnectionException(ProtocolError, "Window increment '${increment}' is invalid.")

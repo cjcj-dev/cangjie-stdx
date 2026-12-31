@@ -97,16 +97,20 @@ func setServerAlpnProtos(serverCtx: CPointer<Ctx>, alpnList: Array<String>): Uni
 }
 
 /*
- * @throws TlsException while The length of the alpn protocol is more than 255.
+ * @throws TlsException while an ALPN protocol name is empty, longer than 255 bytes,
+ * or the total wire-encoded list length exceeds 65535 bytes (RFC 7301 §3.1).
  */
 func alpnListToByteArray(alpnList: Array<String>): Array<Byte> {
     var bufLen = 0
     for (s in alpnList) {
         var ss = s.size
-        if (ss > 255) {
-            throw TlsException("ALPN protocol string length '${ss}' exceeds maximum 255.")
+        if (ss == 0 || ss > 255) {
+            throw TlsException("ALPN protocol string length '${ss}' must be between 1 and 255.")
         }
         bufLen = bufLen + 1 + ss
+        if (bufLen > 65535) {
+            throw TlsException("ALPN protocol list wire length '${bufLen}' exceeds maximum 65535.")
+        }
     }
     var buf = Array<Byte>(bufLen, repeat: 0)
 

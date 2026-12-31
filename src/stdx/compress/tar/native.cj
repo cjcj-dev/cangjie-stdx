@@ -50,7 +50,11 @@ private func callNativeGetFunc(nativeFunc: CFunc<(CString) -> CString>, funcName
         if (result.isNull()) {
             throw TarException("Failed to call native function '${funcName}' for path: '${path}'.")
         }
-        return result.toString()
+        try {
+            return result.toString()
+        } finally {
+            unsafe { LibC.free(result) }
+        }
     }
     throw TarException("Internal error: unreachable code in native function call.")
 }

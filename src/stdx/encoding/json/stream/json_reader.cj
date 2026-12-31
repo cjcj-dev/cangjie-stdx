@@ -152,7 +152,7 @@ public class JsonReader {
                 if (nextByte == b'"') {
                     peeked = PEEK_STATE_NAME
                     return JsonToken.Name
-                } else if (nextByte == b'}') {
+                } else if (nextByte == b'}' && peeked != PEEK_STATE_NAME) {
                     peeked = PEEK_STATE_OBJECT_END
                     return JsonToken.EndObject
                 }

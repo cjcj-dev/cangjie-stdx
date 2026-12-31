@@ -58,7 +58,7 @@ static void* DataClone(const uint8_t* source, size_t size)
 
 static int AddExt(X509* cert, int type, const char* value, DynMsg* dynMsg)
 {
-    if (strlen(value) == 0) {
+    if (value == NULL || strlen(value) == 0) {
         return 1;
     }
     X509V3_CTX ctx = {0};
@@ -240,6 +240,7 @@ static void StoreResultByType(
     }
     result->size = validCnt;
     int index = 0;
+    int failed = 0;
     // parse string names
     for (int i = 0; i < cnt; i++) {
         GENERAL_NAME* name = DYN_OPENSSL_sk_value((void*)subjectAltNames, i, dynMsg);
@@ -248,11 +249,23 @@ static void StoreResultByType(
             result->buffer[index].size = 0;
             result->buffer[index].buffer =
                 (uint8_t*)DataClone(DYN_ASN1_STRING_get0_data(name->d.dNSName, dynMsg), len);
+            if (len > 0 && result->buffer[index].buffer == NULL) {
+                failed = 1;
+                break;
+            }
             if (result->buffer[index].buffer != NULL) {
                 result->buffer[index].size = len;
             }
             index++;
         }
+    }
+    if (failed) {
+        for (int j = 0; j < index; j++) {
+            free(result->buffer[j].buffer);
+        }
+        free(result->buffer);
+        result->buffer = NULL;
+        result->size = 0;
     }
 }
 
@@ -272,6 +285,7 @@ static void StoreIPResult(GENERAL_NAMES* subjectAltNames, struct ByteArrayResult
     }
     result->size = validCnt;
     int index = 0;
+    int failed = 0;
     // parse IP names
     for (int i = 0; i < cnt; i++) {
         GENERAL_NAME* name = DYN_OPENSSL_sk_value((void*)subjectAltNames, i, dynMsg);
@@ -280,11 +294,23 @@ static void StoreIPResult(GENERAL_NAMES* subjectAltNames, struct ByteArrayResult
             result->buffer[index].size = 0;
             result->buffer[index].buffer =
                 (uint8_t*)DataClone(DYN_ASN1_STRING_get0_data(name->d.iPAddress, dynMsg), len);
+            if (len > 0 && result->buffer[index].buffer == NULL) {
+                failed = 1;
+                break;
+            }
             if (result->buffer[index].buffer != NULL) {
                 result->buffer[index].size = len;
             }
             index++;
         }
+    }
+    if (failed) {
+        for (int j = 0; j < index; j++) {
+            free(result->buffer[j].buffer);
+        }
+        free(result->buffer);
+        result->buffer = NULL;
+        result->size = 0;
     }
 }
 
@@ -390,6 +416,7 @@ extern uint16_t DYN_CJGetX509KeyUsage(const unsigned char* derBlob, size_t lengt
 #define CJ_CODE_SIGNING 4
 #define CJ_OCSP_SIGNING 5
 #define CJ_TIME_STAMPING 6
+#define CJ_UNKNOWN_EXT_KEY_USAGE 7
 
 static int MapExtKeyUsageNid(int nid, uint16_t* out)
 {
@@ -437,6 +464,14 @@ static void StoreExtKeyUsageResult(EXTENDED_KEY_USAGE* extusage, struct UInt16Re
         }
     }
     if (validCnt == 0) {
+        // EKU extension is present and non-empty, but contains only unknown OIDs.
+        // Emit a dedicated unknown sentinel rather than an empty list (which denotes unrestricted).
+        result->buffer = (uint16_t*)malloc(sizeof(uint16_t));
+        if (result->buffer == NULL) {
+            return;
+        }
+        result->buffer[0] = CJ_UNKNOWN_EXT_KEY_USAGE;
+        result->size = 1;
         return;
     }
     result->buffer = (uint16_t*)malloc(sizeof(uint16_t) * validCnt);
@@ -457,6 +492,9 @@ static void StoreExtKeyUsageResult(EXTENDED_KEY_USAGE* extusage, struct UInt16Re
 extern void DYN_CJGetX509ExtKeyUsage(
     const unsigned char* derBlob, size_t length, struct UInt16Result* result, DynMsg* dynMsg)
 {
+    if (result == NULL) {
+        return;
+    }
     result->size = 0;
     result->buffer = NULL;
     X509* cert = DYN_d2i_X509(NULL, &derBlob, (long)length, dynMsg);
@@ -478,7 +516,8 @@ extern void DYN_CJGetX509ExtKeyUsage(
 
 static int X509StoreRawCert(X509_STORE* chains, const unsigned char** raw, size_t size, DynMsg* dynMsg)
 {
-    X509* root = DYN_d2i_X509(NULL, raw, (long)size, dynMsg);
+    const unsigned char* ptr = *raw;
+    X509* root = DYN_d2i_X509(NULL, &ptr, (long)size, dynMsg);
     if (root == NULL) {
         return -1;
     }
@@ -493,7 +532,8 @@ extern int DYN_CJVerifyX509Cert(struct RawX509Cert* rawCert, struct RawX509CertA
     struct RawX509CertArray* rawIntermediates, int64_t verifyTime, DynMsg* dynMsg)
 {
     // The rawCert, rawRoots and rawIntermediates is not null guard by cangjie side.
-    X509* cert = DYN_d2i_X509(NULL, &rawCert->content, (long)rawCert->size, dynMsg);
+    const unsigned char* certPtr = rawCert->content;
+    X509* cert = DYN_d2i_X509(NULL, &certPtr, (long)rawCert->size, dynMsg);
     if (cert == NULL) {
         return -1;
     }
@@ -520,7 +560,8 @@ extern int DYN_CJVerifyX509Cert(struct RawX509Cert* rawCert, struct RawX509CertA
             status = -1;
         } else {
             for (size_t i = 0; i < rawIntermediates->size; i++) {
-                X509* intermediate = DYN_d2i_X509(NULL, &rawIntermediates->buffer[i].content,
+                const unsigned char* interPtr = rawIntermediates->buffer[i].content;
+                X509* intermediate = DYN_d2i_X509(NULL, &interPtr,
                     (long)rawIntermediates->buffer[i].size, dynMsg);
                 if (intermediate == NULL) {
                     status = -1;

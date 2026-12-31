@@ -271,6 +271,9 @@ public class Tar {
         if (!isPathWithinDirectory(linkTarget, destDir)) {
             throw TarException("Hard link target points outside destination directory.")
         }
+        if (exists(linkTarget) && FileInfo(linkTarget).isSymbolicLink()) {
+            throw TarException("Hard link target cannot be a symbolic link.")
+        }
         return linkTarget
     }
 

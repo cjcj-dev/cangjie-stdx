@@ -37,6 +37,7 @@ public class URL <: ToString {
     private var _rawQuery: ?String = None
     private var _fragment: ?String = None
     private var _rawFragment: ?String = None
+    private var _hasAuthority = false
     /* variables used when parsing raw url */
     private var _rawUrl = String.empty
     private var _portEnd: ?Int64 = None
@@ -181,6 +182,9 @@ public class URL <: ToString {
             checkIPv6(hostName)
         }
         this._host.hostname = hostName.ensureAsciiLower()
+        if (!hostName.isEmpty()) {
+            this._hasAuthority = true
+        }
         if (!scheme.isEmpty() && !path.isEmpty() && path[0] != b'/') {
             throw UrlSyntaxException("Absolute URL requires an absolute path.")
         }
@@ -294,6 +298,7 @@ public class URL <: ToString {
             case _rawUrl[i] != b'/' => parsePath(i - 1, findQuery(i))
             // scheme://...
             case _ =>
+                _hasAuthority = true
                 i++
                 if (i == _rawUrl.size) {
                     throw UrlSyntaxException(_rawUrl, "Missing authority component.")
@@ -906,6 +911,7 @@ public class URL <: ToString {
         url._rawQuery = _rawQuery
         url._fragment = _fragment
         url._rawFragment = _rawFragment
+        url._hasAuthority = _hasAuthority
         return url
     }
 
@@ -920,15 +926,22 @@ public class URL <: ToString {
     public func resolveURL(ref: URL): URL {
         let result = ref.shallowCopy()
         if (!ref.opaque.isEmpty()) {
+            result._opaque = removeDotSegments(ref.opaque)
             return result
         }
         if (!ref.scheme.isEmpty()) {
             result._rawPath = toAbsolutePath(mergePaths(ref.rawPath, ""))
             result._path = decode(result._rawPath)
         } else {
-            let refHasAuthority = !ref.hostName.isEmpty() || !ref.port.isEmpty() || ref.hasRawUserInfo()
+            let refHasAuthority = ref.hasAuthorityComponent()
             if (!refHasAuthority) {
-                result._rawPath = toAbsolutePath(mergePaths(_rawPath, ref.rawPath))
+                let mergedPath = if (!ref.rawPath.isEmpty() && ref.rawPath[0] != b'/' && _rawPath.isEmpty() &&
+                    hasAuthorityComponent()) {
+                    removeDotSegments("/" + ref.rawPath)
+                } else {
+                    mergePaths(_rawPath, ref.rawPath)
+                }
+                result._rawPath = toAbsolutePath(mergedPath)
                 result._path = decode(result._rawPath)
                 if (ref.rawPath.isEmpty() && ref._rawQuery.isNone() && _rawQuery.isSome()) {
                     result._rawQuery = _rawQuery
@@ -938,6 +951,7 @@ public class URL <: ToString {
                 result._rawUserInfo = _rawUserInfo
                 result._host = _host
                 result._port = _port
+                result._hasAuthority = _hasAuthority
             } else {
                 result._rawPath = toAbsolutePath(mergePaths(ref.rawPath, ""))
                 result._path = decode(result._rawPath)
@@ -1025,9 +1039,13 @@ public class URL <: ToString {
         return result.toString()
     }
 
+    private func hasAuthorityComponent(): Bool {
+        return _hasAuthority || !_host.hostname.isEmpty() || !_port.isEmpty() || hasRawUserInfo()
+    }
+
     private func writeUserHostPath(result: StringBuilder): Unit {
         let hasUserInfo = hasRawUserInfo()
-        let hasAuthority = hasUserInfo || !_host.hostname.isEmpty() || !_port.isEmpty()
+        let hasAuthority = hasAuthorityComponent()
         if (hasAuthority || (!_scheme.isEmpty() && !_rawPath.isEmpty())) {
             result.append("//")
             if (hasUserInfo) {

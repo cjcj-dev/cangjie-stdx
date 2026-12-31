@@ -34,19 +34,23 @@ public class UstarTarEntry <: PosixTarEntry {
         var findFeasibleSeparator = false
         var name = ""
         var prefix = ""
-        for (i in 0.._header.name.size) {
+        let fullSize = _header.name.size
+        for (i in 0..fullSize) {
             if (_header.name[i] != b'/') {
                 continue
             }
-            if (i < FieldLocation.NAME.length && _header.name.size - i - 1 < FieldLocation.PREFIX.length) {
-                name = _header.name[0..i]
-                prefix = _header.name[i + 1..name.size]
+            let prefixLen = i
+            let nameLen = fullSize - i - 1
+            if (prefixLen > 0 && prefixLen <= FieldLocation.PREFIX.length &&
+                nameLen > 0 && nameLen <= FieldLocation.NAME.length) {
+                prefix = _header.name[0..i]
+                name = _header.name[i + 1..fullSize]
                 findFeasibleSeparator = true
                 break
             }
         }
         if (!findFeasibleSeparator) {
-            throw TarException("Cannot split name '${name}' into name and prefix within USTAR limits.")
+            throw TarException("Cannot split name '${_header.name}' into name and prefix within USTAR limits.")
         }
         name.encodeTo(buffer[FieldLocation.NAME])
         prefix.encodeTo(buffer[FieldLocation.PREFIX])

@@ -541,6 +541,7 @@ public struct ExtKeyUsage <: ToString {
     public static let CodeSigning: UInt16 = 4
     public static let OCSPSigning: UInt16 = 5
     public static let TimeStamping: UInt16 = 6
+    static let UnknownKey: UInt16 = 7
 
     static let keyStrings: Array<String> = [
         "AnyKey",
@@ -549,7 +550,8 @@ public struct ExtKeyUsage <: ToString {
         "EmailProtection",
         "CodeSigning",
         "OCSPSigning",
-        "TimeStamping"
+        "TimeStamping",
+        "Unknown"
     ]
 
     public init(keys: Array<UInt16>) {
@@ -561,6 +563,27 @@ public struct ExtKeyUsage <: ToString {
             }
         }
         this.keys = keys
+    }
+
+    private init(rawKeys: Array<UInt16>, preserveUnknown!: Bool) {
+        if (!preserveUnknown) {
+            for (i in 0..rawKeys.size) {
+                if (rawKeys[i] > TimeStamping) {
+                    rawKeys[i] = AnyKey
+                }
+            }
+        } else {
+            for (i in 0..rawKeys.size) {
+                if (rawKeys[i] > UnknownKey) {
+                    rawKeys[i] = UnknownKey
+                }
+            }
+        }
+        this.keys = rawKeys
+    }
+
+    static func fromNative(keys: Array<UInt16>): ExtKeyUsage {
+        ExtKeyUsage(keys, preserveUnknown: true)
     }
 
     public override func toString(): String {
@@ -600,5 +623,5 @@ func getX509ExtKeyUsage(content: DerBlob): ExtKeyUsage {
         freeX509Result(result)
         throw e
     }
-    ExtKeyUsage(cloneAndFreeX509Result(result))
+    ExtKeyUsage.fromNative(cloneAndFreeX509Result(result))
 }

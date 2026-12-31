@@ -172,6 +172,9 @@ func parsePaxTimestamp(buffer: Array<UInt8>): DateTime {
     while (i < buffer.size) {
         let c = buffer[i]
         if (c == b'.') {
+            if (isDecimal) {
+                throw TarException("Invalid PAX timestamp value: '${buffer}'.")
+            }
             isDecimal = true
             i++
             continue

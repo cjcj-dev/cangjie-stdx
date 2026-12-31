@@ -98,9 +98,12 @@ struct TarHeaderBuffer {
     }
 
     func readChecksumAndValidate(): ?Int32 {
+        if (buffer.isAllZero()) {
+            return None
+        }
         let checksumBuffer = this[FieldLocation.CHECKSUM]
         if (checksumBuffer.isAllZero()) {
-            return None
+            throw TarException("Invalid checksum: checksum field is all zero in non-empty header.")
         }
         let actural = Int32.parseOctal(checksumBuffer)
         let expected = calaulateChecksum()

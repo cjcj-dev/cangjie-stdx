@@ -122,11 +122,12 @@ extern void CJ_TLS_DYN_SetSessionCallback(
     g_assignSession = assign;
 }
 
-extern void CJ_TLS_DYN_IncrementUse(SSL_SESSION* session, DynMsg* dynMsg)
+extern int CJ_TLS_DYN_IncrementUse(SSL_SESSION* session, DynMsg* dynMsg)
 {
-    if (session != NULL) {
-        DYN_SSL_SESSION_up_ref(session, dynMsg);
+    if (session == NULL) {
+        return 0;
     }
+    return DYN_SSL_SESSION_up_ref(session, dynMsg);
 }
 
 int NewSessionCallback(SSL* ssl, SSL_SESSION* session) // (SSL *ssl, SSL_SESSION *session)

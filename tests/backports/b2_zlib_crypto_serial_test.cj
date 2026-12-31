@@ -117,9 +117,13 @@ func testZlib(): Unit {
         for (wrap in [DeflateFormat, GzipFormat]) {
             let empty = Array<Byte>()
             let c1 = compressViaIn(empty, wrap, DefaultCompression, 16384, 64)
-            expect(c1.isEmpty(), "CompressInputStream empty")
+            expect(!c1.isEmpty(), "CompressInputStream empty emits valid member")
+            expect(decompressViaIn(c1, wrap, 16384, 64).isEmpty(), "CompressInputStream empty roundtrip via in")
+            expect(decompressViaOut(c1, wrap, 16384, 64).isEmpty(), "CompressInputStream empty roundtrip via out")
             let c2 = compressViaOut(empty, wrap, DefaultCompression, 16384, 64)
-            expect(c2.isEmpty(), "CompressOutputStream empty")
+            expect(!c2.isEmpty(), "CompressOutputStream empty emits valid member")
+            expect(decompressViaIn(c2, wrap, 16384, 64).isEmpty(), "CompressOutputStream empty roundtrip via in")
+            expect(decompressViaOut(c2, wrap, 16384, 64).isEmpty(), "CompressOutputStream empty roundtrip via out")
             let d1 = decompressViaIn(empty, wrap, 16384, 64)
             expect(d1.isEmpty(), "DecompressInputStream empty")
             var threw = false

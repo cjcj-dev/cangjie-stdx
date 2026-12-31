@@ -93,7 +93,9 @@ class SessionHolder {
 
         // the increment should be before assigning to the field
         // but after checking the pointer for NULL
-        unsafe { CJ_TLS_IncrementUse(pointer) }
+        if (unsafe { !CJ_TLS_IncrementUse(pointer) }) {
+            throw TlsException("Failed to increment TLS session reference count.")
+        }
 
         this.pointer = pointer
     }
@@ -166,15 +168,18 @@ class SessionHolder {
     /**
      * Returns SSL_SESSION* pointer having incremented use-count
      */
-    func getIncremented(): CPointer<NativeSession> {
+    func getIncremented(): ?CPointer<NativeSession> {
         unsafe {
             refCount.enter()
             let pointer = pointer
-            CJ_TLS_IncrementUse(pointer)
+            let ok = CJ_TLS_IncrementUse(pointer)
             if (refCount.leave()) {
                 free(pointer)
             }
-            return pointer
+            if (!ok) {
+                return None
+            }
+            return Some(pointer)
         }
     }
 
@@ -230,7 +235,7 @@ foreign {
 
     func CJ_TLS_DYN_SetSession(context: CPointer<Ssl>, session: CPointer<NativeSession>, dynMsgPtr: CPointer<DynMsg>): Int32
 
-    func CJ_TLS_DYN_IncrementUse(session: CPointer<NativeSession>, dynMsgPtr: CPointer<DynMsg>): Unit
+    func CJ_TLS_DYN_IncrementUse(session: CPointer<NativeSession>, dynMsgPtr: CPointer<DynMsg>): Int32
 
     func CJ_TLS_DYN_GetSessionId(
         session: CPointer<NativeSession>,
@@ -287,12 +292,12 @@ func CJ_TLS_SetSession(context: CPointer<Ssl>, session: CPointer<NativeSession>)
     }
 }
 
-func CJ_TLS_IncrementUse(session: CPointer<NativeSession>): Unit {
+func CJ_TLS_IncrementUse(session: CPointer<NativeSession>): Bool {
     unsafe {
         var dynMsg = DynMsg()
         let res = CJ_TLS_DYN_IncrementUse(session, inout dynMsg)
         checkDynMsg(dynMsg)
-        return res
+        return res == 1
     }
 }
 
@@ -479,7 +484,7 @@ struct SessionKey <: Hashable & Equatable<SessionKey> {
 struct WaitQueueEntry {
     private let createdAt = MonoTime.now()
 
-    WaitQueueEntry(let key: SessionKey) {}
+    WaitQueueEntry(let key: SessionKey, let holder: SessionHolder) {}
 
     prop age: Duration {
         get() {
@@ -523,10 +528,10 @@ struct SessionStore {
     }
 
     func remove(key: SessionKey) {
-        sessions.remove(key)
-        // it is probably still remaining in the queue but we don't care
-        // as it will be pushed away at some point later by the watchdog
-        // or by another put operation
+        synchronized(queueMutex) {
+            sessions.remove(key)
+        }
+        // stale WaitQueueEntry items are ignored on eviction/expiry via holder identity check
     }
 
     /*
@@ -535,7 +540,10 @@ struct SessionStore {
      * and the invoker of function MUST handle this extra-increment after applying a session
      */
     func find(key: SessionKey): ?CPointer<NativeSession> {
-        sessions.get(key)?.getIncremented()
+        match (sessions.get(key)) {
+            case Some(holder) => holder.getIncremented()
+            case None => None
+        }
     }
 
     func clear() {
@@ -552,10 +560,12 @@ struct SessionStore {
 
     private func enqueue(key: SessionKey, holder: SessionHolder): Unit {
         synchronized(queueMutex) {
-            let entry = WaitQueueEntry(key)
+            let entry = WaitQueueEntry(key, holder)
             while (!queue.tryAdd(entry)) {
                 if (let Some(old) <- queue.tryRemove()) {
-                    sessions.remove(old.key)
+                    if (let Some(current) <- sessions.get(old.key) && refEq(current, old.holder)) {
+                        sessions.remove(old.key)
+                    }
                 }
             }
             sessions.add(key, holder)
@@ -568,7 +578,9 @@ struct SessionStore {
             let age = head.age
             if (age >= timeout) {
                 if (let Some(removed) <- queue.tryRemove()) {
-                    sessions.remove(removed.key)
+                    if (let Some(current) <- sessions.get(removed.key) && refEq(current, removed.holder)) {
+                        sessions.remove(removed.key)
+                    }
                 }
             } else {
                 return Some(timeout - age)

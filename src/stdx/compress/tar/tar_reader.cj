@@ -144,9 +144,10 @@ public class TarReader<T> <: Iterable<TarEntry> where T <: InputStream {
     private func mergePaxGlobalData(newData: HashMap<String, String>): Unit {
         var nextPaxGlobalDataBytes = paxGlobalDataBytes
         for ((key, value) in newData) {
-            nextPaxGlobalDataBytes += key.size
             if (let Some(oldValue) <- paxGlobalData.get(key)) {
                 nextPaxGlobalDataBytes -= oldValue.size
+            } else {
+                nextPaxGlobalDataBytes += key.size
             }
             nextPaxGlobalDataBytes += value.size
         }
@@ -224,7 +225,7 @@ public class TarReader<T> <: Iterable<TarEntry> where T <: InputStream {
                     }
             }
         }
-        if (state != PaxDataState.Length) { 
+        if (state != PaxDataState.Length || position != current) {
             throw TarException("Invalid PAX record: incomplete record.")
         }
         return result
@@ -233,7 +234,11 @@ public class TarReader<T> <: Iterable<TarEntry> where T <: InputStream {
     private static func parseInt64(data: Array<UInt8>): Int64 {
         var result: Int64 = 0
         for (digit in data) {
-            result = result * 10 + Int64(digit - b'0')
+            let d = Int64(digit - b'0')
+            if (result > (Int64.Max - d) / 10) {
+                throw TarException("Invalid PAX record: length overflows Int64.")
+            }
+            result = result * 10 + d
         }
         return result
     }

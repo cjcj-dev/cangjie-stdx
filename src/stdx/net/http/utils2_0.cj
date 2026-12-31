@@ -98,7 +98,7 @@ func validSetting(setting: H2Setting, value: UInt32) {
         case SettingsMaxHeaderListSize => () // no limit
         case SettingsEnableConnectProtocol => zeroOrOne(value)
         case SettingsNoRfc7540Priorities => zeroOrOne(value)
-        case _ => throw HttpException("Unknown HTTP/2 setting.")
+        case _ => () // RFC 9113 §6.5.2: ignore unknown settings identifiers
     }
 }
 

@@ -24,6 +24,7 @@
 #include <utime.h>
 #include <time.h>
 #include <stdint.h>
+#include <limits.h>
 #if defined(__wasi__)
 extern int32_t CJ_TAR_GetMode(const char *path) {
     if (!path) {
@@ -70,7 +71,7 @@ extern char *CJ_TAR_GetUserName(const char *path) {
     if (lstat(path, &st) != 0) {
         return NULL;
     }
-    return "";
+    return strdup("");
 }
 
 extern char *CJ_TAR_GetGroupName(const char *path) {
@@ -81,7 +82,7 @@ extern char *CJ_TAR_GetGroupName(const char *path) {
     if (lstat(path, &st) != 0) {
         return NULL;
     }
-    return "";
+    return strdup("");
 }
 
 extern int32_t CJ_TAR_GetDeviceMajor(const char *path) {
@@ -187,6 +188,111 @@ extern int32_t CJ_TAR_GetGid(const char *path) {
     return (int32_t)st.st_gid;
 }
 
+#define CJ_TAR_PWD_GRP_BUF_INIT 1024U
+#define CJ_TAR_PWD_GRP_BUF_MAX (1024U * 1024U)
+
+static char *LookupUserNameByUid(uid_t uid) {
+    size_t bufSize = CJ_TAR_PWD_GRP_BUF_INIT;
+    while (bufSize <= CJ_TAR_PWD_GRP_BUF_MAX) {
+        char *buf = (char *)malloc(bufSize);
+        if (!buf) {
+            return NULL;
+        }
+        struct passwd pwd;
+        struct passwd *result = NULL;
+        int rc = getpwuid_r(uid, &pwd, buf, bufSize, &result);
+        if (rc == 0) {
+            char *copy = (result && result->pw_name) ? strdup(result->pw_name) : strdup("");
+            free(buf);
+            return copy;
+        }
+        free(buf);
+        if (rc != ERANGE || bufSize > CJ_TAR_PWD_GRP_BUF_MAX / 2U) {
+            return strdup("");
+        }
+        bufSize *= 2U;
+    }
+    return strdup("");
+}
+
+static char *LookupGroupNameByGid(gid_t gid) {
+    size_t bufSize = CJ_TAR_PWD_GRP_BUF_INIT;
+    while (bufSize <= CJ_TAR_PWD_GRP_BUF_MAX) {
+        char *buf = (char *)malloc(bufSize);
+        if (!buf) {
+            return NULL;
+        }
+        struct group grp;
+        struct group *result = NULL;
+        int rc = getgrgid_r(gid, &grp, buf, bufSize, &result);
+        if (rc == 0) {
+            char *copy = (result && result->gr_name) ? strdup(result->gr_name) : strdup("");
+            free(buf);
+            return copy;
+        }
+        free(buf);
+        if (rc != ERANGE || bufSize > CJ_TAR_PWD_GRP_BUF_MAX / 2U) {
+            return strdup("");
+        }
+        bufSize *= 2U;
+    }
+    return strdup("");
+}
+
+static int LookupUidByUserName(const char *username, uid_t *outUid) {
+    size_t bufSize = CJ_TAR_PWD_GRP_BUF_INIT;
+    while (bufSize <= CJ_TAR_PWD_GRP_BUF_MAX) {
+        char *buf = (char *)malloc(bufSize);
+        if (!buf) {
+            return -1;
+        }
+        struct passwd pwd;
+        struct passwd *result = NULL;
+        int rc = getpwnam_r(username, &pwd, buf, bufSize, &result);
+        if (rc == 0) {
+            int found = (result != NULL) ? 0 : -1;
+            if (result != NULL) {
+                *outUid = result->pw_uid;
+            }
+            free(buf);
+            return found;
+        }
+        free(buf);
+        if (rc != ERANGE || bufSize > CJ_TAR_PWD_GRP_BUF_MAX / 2U) {
+            return -1;
+        }
+        bufSize *= 2U;
+    }
+    return -1;
+}
+
+static int LookupGidByGroupName(const char *groupname, gid_t *outGid) {
+    size_t bufSize = CJ_TAR_PWD_GRP_BUF_INIT;
+    while (bufSize <= CJ_TAR_PWD_GRP_BUF_MAX) {
+        char *buf = (char *)malloc(bufSize);
+        if (!buf) {
+            return -1;
+        }
+        struct group grp;
+        struct group *result = NULL;
+        int rc = getgrnam_r(groupname, &grp, buf, bufSize, &result);
+        if (rc == 0) {
+            int found = (result != NULL) ? 0 : -1;
+            if (result != NULL) {
+                *outGid = result->gr_gid;
+            }
+            free(buf);
+            return found;
+        }
+        free(buf);
+        if (rc != ERANGE || bufSize > CJ_TAR_PWD_GRP_BUF_MAX / 2U) {
+            return -1;
+        }
+        bufSize *= 2U;
+    }
+    return -1;
+}
+
 extern char *CJ_TAR_GetUserName(const char *path) {
     if (!path) {
         return NULL;
@@ -195,11 +301,7 @@ extern char *CJ_TAR_GetUserName(const char *path) {
     if (lstat(path, &st) != 0) {
         return NULL;
     }
-    struct passwd *pw = getpwuid(st.st_uid);
-    if (!pw) {
-        return "";
-    }
-    return pw->pw_name;
+    return LookupUserNameByUid(st.st_uid);
 }
 
 extern char *CJ_TAR_GetGroupName(const char *path) {
@@ -210,11 +312,7 @@ extern char *CJ_TAR_GetGroupName(const char *path) {
     if (lstat(path, &st) != 0) {
         return NULL;
     }
-    struct group *gr = getgrgid(st.st_gid);
-    if (!gr) {
-        return "";
-    }
-    return gr->gr_name;
+    return LookupGroupNameByGid(st.st_gid);
 }
 
 extern int32_t CJ_TAR_GetDeviceMajor(const char *path) {
@@ -225,7 +323,11 @@ extern int32_t CJ_TAR_GetDeviceMajor(const char *path) {
     if (lstat(path, &st) != 0) {
         return -1;
     }
-    return (int32_t)major(st.st_rdev);
+    unsigned int maj = (unsigned int)major(st.st_rdev);
+    if (maj > (unsigned int)INT32_MAX) {
+        return -1;
+    }
+    return (int32_t)maj;
 }
 
 extern int32_t CJ_TAR_GetDeviceMinor(const char *path) {
@@ -236,13 +338,45 @@ extern int32_t CJ_TAR_GetDeviceMinor(const char *path) {
     if (lstat(path, &st) != 0) {
         return -1;
     }
-    return (int32_t)minor(st.st_rdev);
+    unsigned int minVal = (unsigned int)minor(st.st_rdev);
+    if (minVal > (unsigned int)INT32_MAX) {
+        return -1;
+    }
+    return (int32_t)minVal;
 }
 
 extern int CJ_TAR_SetMode(const char *path, int32_t mode) {
     if (!path) {
         return -1;
     }
+    struct stat st;
+    if (lstat(path, &st) != 0) {
+        return -1;
+    }
+    if (S_ISLNK(st.st_mode)) {
+        errno = EOPNOTSUPP;
+        return -1;
+    }
+#if defined(O_NOFOLLOW)
+    int flags = O_RDONLY | O_NOFOLLOW | O_NONBLOCK;
+#if defined(O_CLOEXEC)
+    flags |= O_CLOEXEC;
+#endif
+    int fd = open(path, flags);
+    if (fd >= 0) {
+        int rc = fchmod(fd, (mode_t)mode);
+        int savedErrno = errno;
+        close(fd);
+        errno = savedErrno;
+        return rc == 0 ? 0 : -1;
+    }
+    if (errno == ELOOP) {
+        return -1;
+    }
+    if (lstat(path, &st) != 0 || S_ISLNK(st.st_mode)) {
+        return -1;
+    }
+#endif
     if (chmod(path, (mode_t)mode) != 0) {
         return -1;
     }
@@ -281,15 +415,15 @@ extern int CJ_TAR_SetUserName(const char *path, const char *username) {
     if (!path || !username) {
         return -1;
     }
-    struct passwd *pw = getpwnam(username);
-    if (!pw) {
+    uid_t uid = 0;
+    if (LookupUidByUserName(username, &uid) != 0) {
         return -1;
     }
     struct stat st;
     if (lstat(path, &st) != 0) {
         return -1;
     }
-    if (lchown(path, pw->pw_uid, st.st_gid) != 0) {
+    if (lchown(path, uid, st.st_gid) != 0) {
         return -1;
     }
     return 0;
@@ -299,15 +433,15 @@ extern int CJ_TAR_SetGroupName(const char *path, const char *groupname) {
     if (!path || !groupname) {
         return -1;
     }
-    struct group *gr = getgrnam(groupname);
-    if (!gr) {
+    gid_t gid = 0;
+    if (LookupGidByGroupName(groupname, &gid) != 0) {
         return -1;
     }
     struct stat st;
     if (lstat(path, &st) != 0) {
         return -1;
     }
-    if (lchown(path, st.st_uid, gr->gr_gid) != 0) {
+    if (lchown(path, st.st_uid, gid) != 0) {
         return -1;
     }
     return 0;
@@ -315,25 +449,43 @@ extern int CJ_TAR_SetGroupName(const char *path, const char *groupname) {
 #endif
 
 extern int CJ_TAR_SetModificationTime(const char *path, int64_t timestamp) {
+    if (!path) {
+        return -1;
+    }
     struct stat st;
-    if (stat(path, &st) != 0) {
+    if (lstat(path, &st) != 0) {
+        return -1;
+    }
+    if (S_ISLNK(st.st_mode)) {
+        errno = EOPNOTSUPP;
         return -1;
     }
 
-    struct utimbuf times;
-    times.actime = st.st_atime;
-    times.modtime = (time_t)timestamp;
-    return utime(path, &times);
+    struct timespec times[2];
+    times[0].tv_sec = 0;
+    times[0].tv_nsec = UTIME_OMIT;
+    times[1].tv_sec = (time_t)timestamp;
+    times[1].tv_nsec = 0;
+    return utimensat(AT_FDCWD, path, times, AT_SYMLINK_NOFOLLOW) == 0 ? 0 : -1;
 }
 
 extern int CJ_TAR_SetAccessTime(const char *path, int64_t timestamp) {
+    if (!path) {
+        return -1;
+    }
     struct stat st;
-    if (stat(path, &st) != 0) {
+    if (lstat(path, &st) != 0) {
+        return -1;
+    }
+    if (S_ISLNK(st.st_mode)) {
+        errno = EOPNOTSUPP;
         return -1;
     }
 
-    struct utimbuf times;
-    times.actime = (time_t)timestamp;
-    times.modtime = st.st_mtime;
-    return utime(path, &times);
+    struct timespec times[2];
+    times[0].tv_sec = (time_t)timestamp;
+    times[0].tv_nsec = 0;
+    times[1].tv_sec = 0;
+    times[1].tv_nsec = UTIME_OMIT;
+    return utimensat(AT_FDCWD, path, times, AT_SYMLINK_NOFOLLOW) == 0 ? 0 : -1;
 }
