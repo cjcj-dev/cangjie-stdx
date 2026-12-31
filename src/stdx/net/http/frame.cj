@@ -42,7 +42,7 @@ enum FrameTypes {
             case Goaway => 7
             case WindowUpdate => 8
             case Continuation => 9
-            case PriorityUpdate => 10
+            case PriorityUpdate => 0x10
             case Fields => 13
             case _ => 14
         }
@@ -60,7 +60,7 @@ enum FrameTypes {
             case 7 => Goaway
             case 8 => WindowUpdate
             case 9 => Continuation
-            case 10 => PriorityUpdate
+            case 0x10 => PriorityUpdate
             case 13 => Fields
             case _ => Unknown
         }
@@ -99,7 +99,7 @@ open class Frame <: ToString {
 
         let payloadLen64 = Int64(readUInt32(header[..3]))
         if (payloadLen64 > Int64(maxFrameSize)) {
-            throw HttpConnectionException(ProtocolError, "Frame payload length '${payloadLen64}' exceeds maximum '${maxFrameSize}'.")
+            throw HttpConnectionException(FrameSizeError, "Frame payload length '${payloadLen64}' exceeds maximum '${maxFrameSize}'.")
         }
         // payloadWrapper is the array which cover payload, it may larger than payload
         // the valid part of payloadWrapper is payloadWrapper[..payloadLength]
@@ -345,23 +345,19 @@ class HeadersFrame <: Frame {
             if (Int64(padLen) > payloadLen64 - 1) {
                 throw HttpConnectionException(ProtocolError, "Headers frame padding length '${padLen}' exceeds payload length '${payloadLen64}'.")
             }
-            if (!checkPad(payload[payloadLen64 - Int64(padLen)..])) {
+            if (!checkPad(payload[payloadLen64 - Int64(padLen)..payloadLen64])) {
                 throw HttpConnectionException(ProtocolError, "Headers frame padding contains non-zero bytes.")
             }
         }
         if (this.hasPriority) {
-            let start = if (padded) {
-                1
-            } else {
-                0
+            let start = if (padded) { 1 } else { 0 }
+            let available = payloadLen64 - start - Int64(padLen)
+            if (available < 5) {
+                throw HttpConnectionException(FrameSizeError,
+                    "Headers frame has ${available} bytes for priority data, expected at least 5.")
             }
-            if (payloadLen64 < 5) {
-                throw HttpConnectionException(ProtocolError, "Headers frame payload length '${payloadLen64}' is insufficient for priority data, expected at least 5.")
-            }
-            this.streamDependency = readUInt32(payload[start..4])
-            if (!checkStreamId(id)) {
-                throw HttpConnectionException(ProtocolError, "Stream identifier '${id}' is invalid.")
-            }
+            // The high bit is the exclusive flag, not part of the dependency.
+            this.streamDependency = readUInt32(payload[start..start + 4]) & MAX_STREAM_ID
             this.weight = payload[start + 4]
         }
     }
@@ -459,7 +455,7 @@ class RstStreamFrame <: Frame {
             throw HttpConnectionException(ProtocolError, "Stream identifier '${id}' is invalid.")
         }
         if (payloadLen64 != 4) {
-            throw HttpConnectionException(ProtocolError, "RstStream frame payload length is '${payloadLen64}', expected 4.")
+            throw HttpConnectionException(FrameSizeError, "RstStream frame payload length is '${payloadLen64}', expected 4.")
         }
         // RstStreamFrame payload is a 4Bytes code
         this.payloadLen = 4
@@ -617,14 +613,17 @@ class PushFrame <: Frame {
             if (Int64(padLen) > payloadLen64 - 1) {
                 throw HttpConnectionException(ProtocolError, "PushPromise frame padding length '${padLen}' exceeds payload length '${payloadLen64}'.")
             }
-            if (!checkPad(payload[payloadLen64 - Int64(padLen)..])) {
+            if (!checkPad(payload[payloadLen64 - Int64(padLen)..payloadLen64])) {
                 throw HttpConnectionException(ProtocolError, "PushPromise frame padding contains non-zero bytes.")
             }
         }
-        if (payloadLen64 < 4) {
-            throw HttpConnectionException(ProtocolError, "PushPromise frame payload length '${payloadLen64}' is insufficient, expected at least 4.")
+        let start = if (padded) { 1 } else { 0 }
+        let available = payloadLen64 - start - Int64(padLen)
+        if (available < 4) {
+            throw HttpConnectionException(FrameSizeError,
+                "PushPromise frame has ${available} bytes for the promised stream identifier, expected at least 4.")
         }
-        promisedId = readUInt32(payload[0..4])
+        promisedId = readUInt32(payload[start..start + 4]) & MAX_STREAM_ID
         if (!checkStreamId(promisedId)) {
             throw HttpConnectionException(ProtocolError, "Promised stream identifier '${promisedId}' is invalid.")
         }
@@ -635,7 +634,7 @@ class PushFrame <: Frame {
             return if (padded) {
                 payloadWrapper.data[5..(Int64(payloadLen) - Int64(padLen))]
             } else {
-                payloadWrapper.data[4..]
+                payloadWrapper.data[4..Int64(payloadLen)]
             }
         }
     }
@@ -670,7 +669,7 @@ class PingFrame <: Frame {
             throw HttpConnectionException(ProtocolError, "Ping frame stream identifier is '${id}', expected 0.")
         }
         if (payloadLen64 != 8) {
-            throw HttpConnectionException(ProtocolError, "Ping frame payload length is '${payloadLen64}', expected 8.")
+            throw HttpConnectionException(FrameSizeError, "Ping frame payload length is '${payloadLen64}', expected 8.")
         }
         // PingFrame payload is a 8Bytes opaque data
         this.payloadWrapper = payloadWrapper
@@ -723,7 +722,7 @@ class GoawayFrame <: Frame {
             throw HttpConnectionException(ProtocolError, "Goaway frame stream identifier is '${id}', expected 0.")
         }
         if (payloadLen64 < 8) {
-            throw HttpConnectionException(ProtocolError, "Goaway frame payload length '${payloadLen64}' is insufficient, expected at least 8.")
+            throw HttpConnectionException(FrameSizeError, "Goaway frame payload length '${payloadLen64}' is insufficient, expected at least 8.")
         }
         this.payloadLen = UInt32(payloadLen64)
         this.payloadWrapper = payloadWrapper
@@ -828,7 +827,7 @@ class PriorityUpdateFrame <: Frame {
         this.frameType = PriorityUpdate
         this.streamId = id
         if (payloadLen < 4) {
-            throw HttpConnectionException(ProtocolError, "PriorityUpdate frame payload length '${payloadLen}' is insufficient, expected at least 4.")
+            throw HttpConnectionException(FrameSizeError, "PriorityUpdate frame payload length '${payloadLen}' is insufficient, expected at least 4.")
         }
         this.prioritizedId = readUInt32(payloadWrapper.data[0..4])
         if (!checkStreamId(prioritizedId)) {

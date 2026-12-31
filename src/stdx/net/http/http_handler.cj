@@ -291,30 +291,18 @@ public class FileHandler <: HttpRequestHandler {
             handleError(ctx, HttpStatusCode.STATUS_BAD_REQUEST) // 400
             return
         }
-        // got ??String
-        match (ctx.request.headers.getFirst("content-type")) {
-            case Some(v) =>
-                if (v.startsWith("multipart/form-data")) {
-                    let boundary = v.split("=")[1]
-                    if (!checkBoundary(boundary)) {
-                        handleError(ctx, HttpStatusCode.STATUS_BAD_REQUEST)
-                        return
-                    }
-                    let reader = MultipartReader(ctx.request.body, boundary, bufferSize)
-                    let parser = MultipartParser(reader, this.path, this.filenameValidator)
-                    try {
-                        parser.parse()
-                    } catch (e: Exception) {
-                        parser.cleanUploadedFiles()
-                        throw e
-                    }
-                } else {
-                    handleError(ctx, HttpStatusCode.STATUS_BAD_REQUEST) // 400
-                    return
+        let contentType = ctx.request.headers.getFirst("content-type") ?? ""
+        match (multipartBoundary(contentType)) {
+            case Some(boundary) =>
+                let reader = MultipartReader(ctx.request.body, boundary, bufferSize)
+                let parser = MultipartParser(reader, this.path, this.filenameValidator)
+                try {
+                    parser.parse()
+                } catch (e: Exception) {
+                    parser.cleanUploadedFiles()
+                    throw e
                 }
-            case None =>
-                handleError(ctx, HttpStatusCode.STATUS_BAD_REQUEST) // 400
-                return
+            case None => handleError(ctx, HttpStatusCode.STATUS_BAD_REQUEST)
         }
     }
 
@@ -400,6 +388,79 @@ func isWindowsReservedName(fileName: String): Bool {
     return false
 }
 
+// RFC 9110 §5.6.6. A quoted value can contain separators and quoted-pairs.
+private func readParameterValue(input: Str, start: Int64): ?(Str, Int64) {
+    var pos = start
+    if (pos < input.size && input[pos] == b'"') {
+        pos++
+        let bytes = ArrayList<Byte>()
+        while (pos < input.size) {
+            if (input[pos] == b'"') {
+                return (Str(bytes.toArray()), pos + 1)
+            }
+            if (input[pos] == b'\\') {
+                pos++
+                if (pos == input.size) {
+                    return None
+                }
+            }
+            bytes.add(input[pos])
+            pos++
+        }
+        return None
+    }
+    while (pos < input.size && isHttpTokenByte(input[pos])) {
+        pos++
+    }
+    if (pos == start) {
+        return None
+    }
+    return (input.slice(start, end: pos), pos)
+}
+
+func multipartBoundary(contentType: String): ?String {
+    let input = Str(contentType)
+    let mediaType = input.splitFirst(b';') ?? return None
+    if (!input.isValidHeaderValue() || mediaType.trim() != Str("multipart/form-data")) {
+        return None
+    }
+    var boundary: ?String = None
+    var pos = mediaType.size
+    while (pos < input.size) {
+        if (input[pos] != b';') {
+            return None
+        }
+        pos++
+        while (pos < input.size && input.isBlank(input[pos])) {
+            pos++
+        }
+        if (pos == input.size || input[pos] == b';') {
+            continue
+        }
+        let start = pos
+        while (pos < input.size && isHttpTokenByte(input[pos])) {
+            pos++
+        }
+        if (pos == start || pos == input.size || input[pos] != b'=') {
+            return None
+        }
+        let name = input.slice(start, end: pos)
+        let (value, next) = readParameterValue(input, pos + 1) ?? return None
+        if (name == Str("boundary")) {
+            let decoded = value.toString()
+            if (boundary.isSome() || !checkBoundary(decoded)) {
+                return None
+            }
+            boundary = decoded
+        }
+        pos = next
+        while (pos < input.size && input.isBlank(input[pos])) {
+            pos++
+        }
+    }
+    return boundary
+}
+
 // read multipart/form-data
 class MultipartReader {
     let startBoundary: Array<UInt8>
@@ -428,26 +489,26 @@ class MultipartReader {
      * @throw HttpStatusException if multipart header size exceeds MAX_LINE_SIZE
      */
     func readLine(): Array<UInt8> {
-        let start = curParse
+        var start = curParse
         while (true) {
             let readLF = readUntilLF()
             if (!readLF) {
+                start = 0
                 if (remainingData.size > MAX_LINE_SIZE) {
                     throw HttpStatusException(HttpStatusCode.STATUS_BAD_REQUEST, "Header field too long.")
                 } else {
                     continue
                 }
             }
-            // first byte is \n
-            if (curParse == 1 && remainingData.isEmpty()) {
+            let hasCR = if (curParse - start >= 2) {
+                buffer[curParse - 2] == CR
+            } else {
+                !remainingData.isEmpty() && remainingData[remainingData.size - 1] == CR
+            }
+            if (!hasCR) {
                 throw HttpStatusException(HttpStatusCode.STATUS_BAD_REQUEST, "Malformed multipart body.")
             }
-            if (curParse == 1 && remainingData[remainingData.size - 1] == CR) {
-                break
-            }
-            if (buffer[curParse - 2] == CR) {
-                break
-            }
+            break
         }
         if (remainingData.isEmpty()) {
             return buffer[start..curParse - 2]
@@ -486,50 +547,40 @@ class MultipartReader {
         return gotLF
     }
 
+    // RFC 2046 §5.1.1 permits a preamble and SP/HTAB after the opening delimiter.
+    func readStartBoundary(): Unit {
+        while (true) {
+            let line = readLine()
+            var end = line.size
+            while (end > 0 && (line[end - 1] == b' ' || line[end - 1] == b'\t')) {
+                end--
+            }
+            if (line[..end] == startBoundary) {
+                return
+            }
+        }
+    }
+
     // read until boundary
     func readPayload(): (Array<UInt8>, Bool, Bool) {
-        var readSectionEnd = false
-        var readMultipartEnd = false
         if (let Some(index) <- buffer[curParse..curRead].indexOf(crlfBoundary)) {
-            readSectionEnd = true
-            let payload = buffer[curParse..curParse + index]
-            curParse += index + 2
-            if (curRead >= curParse + startBoundary.size + 2) {
-                curParse += startBoundary.size + 2
-                // boundary--   ->   body end
-                readMultipartEnd = checkBoundaryEnd(buffer[curParse - 2], buffer[curParse - 1]).getOrThrow({ /*cjlint-ignore !G.ERR.03 */
-                    => HttpStatusException(HttpStatusCode.STATUS_BAD_REQUEST, "Malformed multipart body.")
-                })
-                return (payload, readSectionEnd, readMultipartEnd)
-            } else {
-                // Clone pending payload before copyAndRead overwrites buffer[0..],
-                // and loop refills until both suffix bytes after startBoundary are present.
-                let savedPayload = payload.clone()
-                copyAndRead()
-                while (curRead < startBoundary.size + 2) {
-                    copyAndRead()
-                }
-                readMultipartEnd = checkBoundaryEnd(buffer[startBoundary.size], buffer[startBoundary.size + 1])
-                    .getOrThrow({
-                        => HttpStatusException(HttpStatusCode.STATUS_BAD_REQUEST, "Malformed multipart body.")
-                    })
-                curParse = startBoundary.size + 2
-                return (savedPayload, readSectionEnd, readMultipartEnd)
+            var payload = buffer[curParse..curParse + index]
+            curParse += index + crlfBoundary.size
+            // A split delimiter line needs a refill, which overwrites the payload.
+            if (buffer[curParse..curRead].indexOf(LF).isNone()) {
+                payload = payload.clone()
             }
-        } else {
-            // Data with the end (crlfBoundary.size + 2) length cannot be written to the file.
-            // It needs to be moved to the head of the array for the next loop.
-            let writeLen = curRead - curParse - (crlfBoundary.size + 2)
-            let payload: Array<UInt8>
-            if (writeLen > 0) {
-                payload = buffer[curParse..curParse + writeLen]
-                curParse += writeLen
-            } else {
-                copyAndRead()
-                payload = "".toArray()
-            }
-            return (payload, readSectionEnd, readMultipartEnd)
+            return (payload, true, checkBoundaryEnd())
         }
+        // Retain enough bytes for a partial delimiter across reads.
+        let writeLen = curRead - curParse - (crlfBoundary.size - 1)
+        if (writeLen > 0) {
+            let payload = buffer[curParse..curParse + writeLen]
+            curParse += writeLen
+            return (payload, false, false)
+        }
+        copyAndRead()
+        return (Array<Byte>(), false, false)
     }
 
     /**
@@ -553,17 +604,39 @@ class MultipartReader {
         curRead += len
     }
 
-    // there are three statuses at boundary end
-    // read boundary--    represent the body read finish, return true in this status
-    // read boundary\r\n  represent one part of body read finish and
-    // there is another part behind, return false in this status
-    // if boundary is not followed by "--" or "\r\n", then it is illegal, return None
-    private func checkBoundaryEnd(a: UInt8, b: UInt8): ?Bool {
-        let boundaryEnd = a == b'-' && b == b'-'
-        if (!boundaryEnd && (a != CR || b != LF)) {
-            return None
+    private func readBoundaryByte(): ?Byte {
+        if (curParse == curRead) {
+            curParse = 0
+            curRead = body.read(buffer)
+            if (curRead == 0) {
+                return None
+            }
         }
-        return boundaryEnd
+        let b = buffer[curParse]
+        curParse++
+        return b
+    }
+
+    // Only a closing delimiter may end at EOF instead of CRLF.
+    private func checkBoundaryEnd(): Bool {
+        var next = readBoundaryByte()
+        let closing = next == Some(b'-')
+        if (closing) {
+            if (readBoundaryByte() != Some(b'-')) {
+                throw HttpStatusException(HttpStatusCode.STATUS_BAD_REQUEST, "Malformed multipart body.")
+            }
+            next = readBoundaryByte()
+        }
+        while (next == Some(b' ') || next == Some(b'\t')) {
+            next = readBoundaryByte()
+        }
+        if (closing && next.isNone()) {
+            return true
+        }
+        if (next != Some(CR) || readBoundaryByte() != Some(LF)) {
+            throw HttpStatusException(HttpStatusCode.STATUS_BAD_REQUEST, "Malformed multipart body.")
+        }
+        return closing
     }
 }
 
@@ -584,11 +657,7 @@ class MultipartParser {
      * @throw SocketException if connection closed
      */
     func parse(): Unit {
-        // first line should be "--${boundary}"
-        let firstLine = reader.readLine()
-        if (firstLine != reader.startBoundary) {
-            throw HttpStatusException(HttpStatusCode.STATUS_BAD_REQUEST, "Malformed multipart body.")
-        }
+        reader.readStartBoundary()
         while (!parseEnd) {
             parseEnd = parseSection()
         }

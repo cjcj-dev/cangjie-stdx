@@ -302,7 +302,7 @@ func checkBoundary(boundary: String): Bool {
             continue
         }
         match (c) {
-            case '\'' | '(' | ')' | '+' | '_' | ',' | '-' | '.' | '/' | ':' | '=' | '?' => continue
+            case ' ' | '\'' | '(' | ')' | '+' | '_' | ',' | '-' | '.' | '/' | ':' | '=' | '?' => continue
             case _ => return false
         }
     }
