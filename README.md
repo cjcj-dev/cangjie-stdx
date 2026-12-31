@@ -192,7 +192,7 @@ See the [source integration guide](doc/libs_stdx_en/source_code_dependency.md).
 
 ## License
 
-See the [project license](LICENSE) and [third-party software notice](Open_Source_Software_Notice.docx).
+See the [project license](LICENSE).
 
 ## Contribution Guidelines
 

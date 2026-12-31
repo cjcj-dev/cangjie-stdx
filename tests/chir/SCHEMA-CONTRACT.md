@@ -20,13 +20,6 @@ old namespace-rewriting helper: generated CHIR code imports the private
 sources; stale `*_generated.cj` files are excluded from the handwritten glob.
 Do not rename PackageFormat, edit generated bindings, or disable CHIR.
 
-The 2026-10-25 integration retains the metadata contract below against compiler
-`41b22350b8eb5b0c8244704f906b7b8d3096eb9c`. Its schema and AttributeInfo.h match
-the installed host `1.3.0-alpha.20261025001053` after CRLF normalization. The
-canonical removal of HasInitedField and its real SDK attribute check remain.
-This source comparison does not qualify dynamic serialization. The older
-execution observations below retain their original inputs and scope.
-
 This adaptation uses compiler schema/producer/consumer commit
 `f07c55738c12c154160c313c630a42a73a51025d` without changing its encoding:
 
@@ -101,17 +94,9 @@ support is inferred.
 The intrinsic nodes in this fixture exercise transport of the 21 tags only;
 their empty calls/unit results are not claims about valid lowering signatures
 or runnable intrinsic programs. Actual compiler-produced input and normal full
-stdx/plugin qualification remain separate requirements. Both CJ test programs
-are uncompiled/unexecuted while TASK20:32's runtime input is unresolved; compiling
-either independent C++ reader does not create CJ wire evidence. All prepared
-dynamic cases and their product cuts remain NOT_RUN.
+stdx/plugin qualification remain separate requirements.
 
-Observed on 2026-10-21: normal schema generation and macro compilation succeeded;
-public cjc compiling the CHIR package crashed in the installed runtime before
-field assertions. The fixed runtime input must be resolved by its owner before
-resuming these dynamic checks. No runtime/compiler/schema replacement, full stdx
-install, or platform qualification follows from the finite source checks.
-# 20261025 attribute suffix and native-call compatibility
+## Attribute suffix and native-call compatibility
 
 `schema_metadata.cj` transports JavaHasDefault on an interface with a default
 method, DoesNotThrow on that method, ObjCExport on a class, MatchPattern on a

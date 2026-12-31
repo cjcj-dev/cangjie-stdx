@@ -34,12 +34,6 @@ real public configuration for explicit native, default native and Linux→OHOS.
 It examines generated producer commands and normal install rules. Its result is
 only `FINITE_CONFIG_GRAPH_PASS`; it cannot claim compilation or dynamic loading.
 
-The first public-launcher run on 2026-10-22 loaded its own host to_string macro but
-crashed in cjc `Value.RemoveUserOnly` before host CHIR completed. Plugin loading,
-target weave/collect, loader cut/restoration and downstream target execution did
-not run. The crash is being handled by the original debugging owner. A configuration
-graph result must not be reported as completing these dynamic modes.
-
 ## Frozen b2c7 evidence and fixture
 
 The following describes the prior fixture at

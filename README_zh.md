@@ -190,7 +190,7 @@ main() {
 
 ## License 许可
 
-请参阅[项目许可证](LICENSE)和[第三方软件声明](Open_Source_Software_Notice.docx)。
+请参阅[项目许可证](LICENSE)。
 
 ## 参与贡献
 
