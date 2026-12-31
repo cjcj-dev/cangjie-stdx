@@ -16,6 +16,8 @@ import std.time.MonoTime
 // Sentinel prev/next/head/tail index marking the end of a bucket list.
 private const WHEEL_NONE: UInt32 = 0xFFFF_FFFFu32
 
+private const NANOS_PER_MS: UInt64 = 1_000_000u64
+
 // Tier 0: 64 buckets x 250 ms = 16,000 ms (16 s) span.
 private const L0_BITS: UInt64 = 6u64
 private const L0_LEN: Int64 = 64
@@ -556,9 +558,24 @@ class HttpTimeoutWheel {
         }
     }
 
-    private func nowMillis(): UInt64 {
+    private func nowNanos(): UInt64 {
         let ns = (MonoTime.now() - baseMono).toNanoseconds()
-        return if (ns <= 0) { 0u64 } else { UInt64(ns / 1_000_000) }
+        return if (ns <= 0) { 0u64 } else { UInt64(ns) }
+    }
+
+    private func nowMillis(): UInt64 {
+        nowNanos() / NANOS_PER_MS
+    }
+
+    // The driver compares deadlines with the floored millisecond clock. Round up the sum,
+    // not the delay alone, so the sub-millisecond part of now cannot fire a timer early.
+    static func dueMillis(nowNs: UInt64, delay: Duration): UInt64 {
+        if (delay <= Duration.Zero) {
+            return nowNs / NANOS_PER_MS
+        }
+        let delayNs = UInt64(delay.toNanoseconds())
+        let fraction = nowNs % NANOS_PER_MS + delayNs % NANOS_PER_MS
+        return nowNs / NANOS_PER_MS + delayNs / NANOS_PER_MS + (fraction + NANOS_PER_MS - 1u64) / NANOS_PER_MS
     }
 
     private func growSlots(): Unit {
@@ -573,14 +590,7 @@ class HttpTimeoutWheel {
     }
 
     func arm(delay: Duration, task: () -> Unit): (Int32, UInt64) {
-        let nowMs = nowMillis()
-        let dueMs = if (delay <= Duration.Zero) {
-            nowMs
-        } else {
-            let ns = delay.toNanoseconds()
-            let deltaMs = UInt64((ns + 999_999) / 1_000_000)
-            if (deltaMs > UInt64.Max - nowMs) { UInt64.Max } else { nowMs + deltaMs }
-        }
+        let dueMs = dueMillis(nowNanos(), delay)
         synchronized(mtx) {
             let slot: Int32 = if (!freeSlots.isEmpty()) {
                 let lastIdx = freeSlots.size - 1
@@ -601,11 +611,7 @@ class HttpTimeoutWheel {
             callbacks[idx] = task
             wheel.set(idx, Some(dueMs))
             if (!workerRunning) {
-                workerRunning = true
-                workerWakeMs = dueMs
-                spawn {
-                    this.runLoop()
-                }
+                startWorker(ArrayList<() -> Unit>(16), dueMs)
             } else if (dueMs < workerWakeMs) {
                 workerWakeMs = dueMs
                 cond.notify()
@@ -630,44 +636,80 @@ class HttpTimeoutWheel {
         }
     }
 
-    private func runLoop(): Unit {
-        let dueTasks = ArrayList<() -> Unit>(16)
-        while (true) {
-            synchronized(mtx) {
-                let nowMs = nowMillis()
-                while (let Some(idx) <- wheel.popDue(nowMs)) {
-                    generations[idx] = generations[idx] + 1u64
-                    if (let Some(cb) <- callbacks[idx]) {
-                        callbacks[idx] = None
-                        dueTasks.add(cb)
+    // The caller holds mtx. The flag is set last so that a failed spawn can be retried by arm.
+    private func startWorker(dueTasks: ArrayList<() -> Unit>, wakeMs: UInt64): Unit {
+        spawn {
+            this.runLoop(dueTasks)
+        }
+        workerRunning = true
+        workerWakeMs = wakeMs
+    }
+
+    private func runLoop(dueTasks: ArrayList<() -> Unit>): Unit {
+        var next = 0
+        var idle = false
+        try {
+            while (true) {
+                synchronized(mtx) {
+                    let nowMs = nowMillis()
+                    while (let Some(idx) <- wheel.popDue(nowMs)) {
+                        generations[idx] = generations[idx] + 1u64
+                        if (let Some(cb) <- callbacks[idx]) {
+                            callbacks[idx] = None
+                            dueTasks.add(cb)
+                        }
+                        freeSlots.add(Int32(idx))
                     }
-                    freeSlots.add(Int32(idx))
-                }
-                if (dueTasks.isEmpty()) {
-                    match (wheel.nextCached()) {
-                        case None =>
-                            workerRunning = false
-                            workerWakeMs = UInt64.Max
-                            return
-                        case Some(nextDue) =>
-                            let now2 = nowMillis()
-                            if (nextDue <= now2) {
+                    if (dueTasks.isEmpty()) {
+                        match (wheel.nextCached()) {
+                            case None =>
+                                workerRunning = false
+                                idle = true
+                                workerWakeMs = UInt64.Max
+                                return
+                            case Some(nextDue) =>
+                                let now2 = nowMillis()
+                                if (nextDue <= now2) {
+                                    continue
+                                }
+                                workerWakeMs = nextDue
+                                let waitMs = nextDue - now2
+                                let clampedMs = if (waitMs > 3_600_000u64) { 3_600_000 } else { Int64(waitMs) }
+                                cond.wait(timeout: Duration.millisecond * clampedMs)
                                 continue
-                            }
-                            workerWakeMs = nextDue
-                            let waitMs = nextDue - now2
-                            let clampedMs = if (waitMs > 3_600_000u64) { 3_600_000 } else { Int64(waitMs) }
-                            cond.wait(timeout: Duration.millisecond * clampedMs)
-                            continue
+                        }
                     }
                 }
+                for (cb in dueTasks) {
+                    next++
+                    try {
+                        cb()
+                    } catch (_: Exception) {}
+                }
+                dueTasks.clear()
+                next = 0
             }
-            for (cb in dueTasks) {
-                try {
-                    cb()
-                } catch (_: Exception) {}
+        } finally {
+            // After an idle exit arm may already have started another worker, so leave its state alone.
+            if (!idle) {
+                recoverWorker(dueTasks, next)
             }
-            dueTasks.clear()
+        }
+    }
+
+    // An Error escaped the driver. Hand the callbacks it had already dequeued and the armed
+    // timers to a new worker. Without progress, wait for the next arm instead of respawning in a loop.
+    private func recoverWorker(dueTasks: ArrayList<() -> Unit>, next: Int64): Unit {
+        synchronized(mtx) {
+            workerRunning = false
+            workerWakeMs = UInt64.Max
+            let rest = ArrayList<() -> Unit>(16)
+            for (i in next..dueTasks.size) {
+                rest.add(dueTasks[i])
+            }
+            if (!rest.isEmpty() || (next > 0 && !wheel.isEmpty())) {
+                startWorker(rest, 0u64)
+            }
         }
     }
 }

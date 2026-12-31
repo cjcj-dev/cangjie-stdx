@@ -293,4 +293,191 @@ public class Perf010HttpInternalTest {
         }
         @Expect(burstFired.load(), 0)
     }
+
+    private static func waitUntil(done: () -> Bool): Bool {
+        let deadline = MonoTime.now() + Duration.second * 5
+        while (!done()) {
+            if (MonoTime.now() >= deadline) {
+                return false
+            }
+            sleep(Duration.millisecond)
+        }
+        return true
+    }
+
+    @TestCase
+    public func testTimeoutWheelSurvivesErrorFromCallback(): Unit {
+        let wheel = HttpTimeoutWheel()
+        let entered = AtomicBool(false)
+        let gate = AtomicBool(false)
+        let errors = AtomicInt64(0)
+        let batch = AtomicInt64(0)
+        let pending = AtomicInt64(0)
+        let boom = { =>
+            errors.fetchAdd(1)
+            exhaustStack(AtomicInt64(0))
+            ()
+        }
+        // Hold the driver so that the next timers become due together and form one batch.
+        wheel.arm(Duration.Zero, { =>
+            entered.store(true)
+            while (!gate.load()) {
+                sleep(Duration.millisecond)
+            }
+        })
+        @Assert(waitUntil({ => entered.load() }), true)
+        wheel.arm(Duration.millisecond * 300, { => pending.fetchAdd(1); () })
+        for (_ in 0..3) {
+            wheel.arm(Duration.millisecond, { => batch.fetchAdd(1); () })
+            wheel.arm(Duration.millisecond, boom)
+        }
+        wheel.arm(Duration.millisecond, { => batch.fetchAdd(1); () })
+        sleep(Duration.millisecond * 20)
+        gate.store(true)
+
+        // Neither the rest of the batch nor a timer that was already armed is lost.
+        @Expect(waitUntil({ => batch.load() == 4 }), true)
+        @Expect(waitUntil({ => pending.load() == 1 }), true)
+        @Expect(errors.load(), 3)
+
+        // An Error in the only timer leaves no worker behind, and the next arm starts one.
+        for (round in 1..=3) {
+            let later = AtomicInt64(0)
+            wheel.arm(Duration.millisecond, boom)
+            @Expect(waitUntil({ => errors.load() == 3 + round }), true)
+            sleep(Duration.millisecond * 5)
+            wheel.arm(Duration.millisecond, { => later.fetchAdd(1); () })
+            @Expect(waitUntil({ => later.load() == 1 }), true)
+        }
+        sleep(Duration.millisecond * 20)
+        @Expect(batch.load(), 4)
+        @Expect(pending.load(), 1)
+        @Expect(errors.load(), 6)
+    }
+
+    @TestCase
+    public func testTimeoutWheelNeverFiresBeforeDelay(): Unit {
+        let nows: Array<UInt64> = [0, 1, 499_999, 999_999, 1_000_000, 1_000_001, 7_654_321, 86_400_000_999_999]
+        let delays: Array<Int64> = [1, 999_999, 1_000_000, 1_000_001, 2_300_000, 30_000_000_000]
+        for (now in nows) {
+            for (delay in delays) {
+                let due = HttpTimeoutWheel.dueMillis(now, Duration.nanosecond * delay) * 1_000_000
+                let exact = now + UInt64(delay)
+                @Expect(due >= exact, true)
+                @Expect(due < exact + 1_000_000, true)
+            }
+            @Expect(HttpTimeoutWheel.dueMillis(now, Duration.Zero), now / 1_000_000)
+        }
+        // Rounding the delay alone gave 1 ms here, which is 999,999 ns early.
+        @Expect(HttpTimeoutWheel.dueMillis(999_999, Duration.millisecond), 2)
+
+        let wheel = HttpTimeoutWheel()
+        let delay = Duration.microsecond * 1500
+        let early = AtomicInt64(0)
+        for (i in 1..=100) {
+            let fired = AtomicInt64(0)
+            let start = MonoTime.now()
+            wheel.arm(delay, { =>
+                if (MonoTime.now() - start < delay) {
+                    early.fetchAdd(1)
+                }
+                fired.store(1)
+            })
+            @Expect(waitUntil({ => fired.load() == 1 }), true)
+            sleep(Duration.microsecond * (i * 7))
+        }
+        @Expect(early.load(), 0)
+    }
+
+    // A request head made of whitespace-heavy fields whose last field line ends at offset lastEnd.
+    private static func paddedHead(lastEnd: Int64): String {
+        let sb = StringBuilder("GET / HTTP/1.1\r\n")
+        var pos = 16
+        while (lastEnd - pos > 4000) {
+            sb.append("a:" + " " * 1995 + "b\r\n")
+            pos += 2000
+        }
+        sb.append("z:" + " " * (lastEnd - pos - 3) + "v\r\n\r\n")
+        return sb.toString()
+    }
+
+    @TestCase
+    public func testParserRejectsOffsetsBeyondUInt16(): Unit {
+        let spans = Array<FieldSpan>(64, repeat: FieldSpan(0, 0, 0, 0, -1))
+        let fits = paddedHead(65535).toArray()
+        for (prefix in [0, 10]) {
+            // Offsets are relative to the request start, so a prefix does not matter.
+            let buf = Array<Byte>(prefix + fits.size, repeat: b'x')
+            fits.copyTo(buf, 0, prefix, fits.size)
+            let head = parseRequestHeadBytes(buf, prefix, buf.size, 0, spans).getOrThrow()
+            @Expect(head.headEnd, buf.size)
+            let last = spans[head.fieldCount - 1]
+            @Expect(Int64(last.end), 65535)
+            @Expect(Int64(last.beg), 65534)
+            @Expect(buf[prefix + Int64(last.beg)] == b'v', true)
+        }
+        // Without the guard these returned truncated offsets. Whitespace is not counted as header size.
+        for (end in [65536, 65537, 70000, 100_000]) {
+            let buf = paddedHead(end).toArray()
+            @Expect(parseRequestHeadBytes(buf, 0, buf.size, 8192, spans).isNone(), true)
+            @Expect(parseRequestHeadBytes(buf, 0, buf.size, 0, spans).isNone(), true)
+        }
+        // A short head at the start of a large buffer is still accepted.
+        let large = Array<Byte>(200_000, repeat: b'x')
+        let small = "GET / HTTP/1.1\r\nHost: a\r\n\r\n".toArray()
+        small.copyTo(large, 0, 0, small.size)
+        @Expect(parseRequestHeadBytes(large, 0, large.size, 8192, spans).getOrThrow().headEnd, small.size)
+    }
+
+    @TestCase
+    public func testHeaderMaskTracksPutAndRemove(): Unit {
+        let tracked: Array<(String, UInt64)> = [
+            ("Accept-Encoding", 1u64 << 16),
+            ("If-None-Match", 1u64 << 17),
+            ("If-Modified-Since", 1u64 << 18),
+            ("Range", 1u64 << 19),
+            ("If-Range", 1u64 << 20)
+        ]
+        for ((name, bit) in tracked) {
+            let h = HttpHeaders()
+            h.add(name, "a")
+            @Expect(h.headerMask, bit | HDR_MASK_CUSTOM)
+            h.add(name, "b")
+            h.set(name, "c")
+            @Expect(h.headerMask, bit | HDR_MASK_CUSTOM)
+            h.del(name)
+            @Expect(h.headerMask, 0u64)
+            h.del(name)
+            @Expect(h.headerMask, 0u64)
+            h.set(name, "d")
+            @Expect(h.headerMask, bit | HDR_MASK_CUSTOM)
+        }
+
+        let all = HttpHeaders()
+        all.set("Host", "h")
+        all.set("X-Other", "o")
+        var expected = HDR_MASK_HOST | HDR_MASK_CUSTOM
+        @Expect(all.headerMask, expected)
+        for ((name, bit) in tracked) {
+            all.set(name, "v")
+            expected |= bit
+            @Expect(all.headerMask, expected)
+        }
+        for ((name, bit) in tracked) {
+            all.del(name.toAsciiLower())
+            expected &= !bit
+            @Expect(all.headerMask, expected)
+        }
+        all.del("x-other")
+        @Expect(all.headerMask, HDR_MASK_HOST)
+        all.del("host")
+        @Expect(all.headerMask, 0u64)
+    }
+}
+
+// Error has no public constructor, so raise a real StackOverflowError.
+private func exhaustStack(depth: AtomicInt64): Int64 {
+    depth.fetchAdd(1)
+    let deeper = exhaustStack(depth)
+    return deeper + depth.fetchAdd(1)
 }

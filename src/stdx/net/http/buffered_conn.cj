@@ -274,6 +274,14 @@ private unsafe func copyNative(dst: CPointer<Byte>, data: Array<Byte>): Unit {
 // Scratch contains no references to request data and is overwritten on every scan.
 struct FieldSpan {
     FieldSpan(let colon: UInt16, let beg: UInt16, let last: UInt16, let end: UInt16, let id: Int8) {}
+
+    // Offsets are relative to start, and end is the largest. None means they do not fit in 16 bits.
+    static func of(start: Int64, colon: Int64, beg: Int64, last: Int64, end: Int64, id: Int64): ?FieldSpan {
+        if (end - start > 0xFFFF) {
+            return None
+        }
+        return FieldSpan(UInt16(colon - start), UInt16(beg - start), UInt16(last - start), UInt16(end - start), Int8(id))
+    }
 }
 
 // Zero-copy parsed HTTP/1.1 request head summary produced in a single byte-slice scan.
@@ -466,8 +474,7 @@ func parseRequestHeadBytes(buf: Array<Byte>, startOffset: Int64, endOffset: Int6
             mask |= HDR_MASK_DUPLICATE_HOST
         }
         mask |= maskBit
-        spans[count] = FieldSpan(UInt16(colon - start), UInt16(beg - start),
-            UInt16(last - start), UInt16(end - start), Int8(id))
+        spans[count] = FieldSpan.of(start, colon, beg, last, end, id) ?? return None
         count++
         pos = end + 2
     }
@@ -816,8 +823,7 @@ class BufferedReader {
                 mask |= HDR_MASK_DUPLICATE_HOST
             }
             mask |= maskBit
-            fields[count] = FieldSpan(UInt16(colon - start), UInt16(beg - start),
-                UInt16(last - start), UInt16(end - start), Int8(id))
+            fields[count] = FieldSpan.of(start, colon, beg, last, end, id) ?? return None
             count++
             ascii = ascii && fieldAscii
             pos = end + 2

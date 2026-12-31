@@ -195,7 +195,8 @@ public class HttpHeaders <: Iterable<(String, Collection<String>)> {
                 overflow = HashMap<Str, HeaderValue>()
             }
             overflow.getOrThrow().add(name, value)
-            headerMask |= HDR_MASK_CUSTOM
+            let (_, bits) = identifyHeaderSlice(name.raw, 0, name.size)
+            headerMask |= bits
         }
     }
 
@@ -207,6 +208,11 @@ public class HttpHeaders <: Iterable<(String, Collection<String>)> {
             headerMask &= !(1u64 << UInt64(id))
         } else {
             overflow?.remove(name)
+            let (_, bits) = identifyHeaderSlice(name.raw, 0, name.size)
+            headerMask &= !(bits & !HDR_MASK_CUSTOM)
+            if (overflow?.isEmpty() ?? true) {
+                headerMask &= !HDR_MASK_CUSTOM
+            }
         }
     }
 
