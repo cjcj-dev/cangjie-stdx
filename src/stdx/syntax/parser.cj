@@ -115,14 +115,19 @@ class Parser {
 
     private func parseFromTokens(tokens: Tokens, refreshPos: Bool): (?SyntaxTreeNode, Array<Diagnostic>) {
         let (root, diags) = impl.parseTokens(tokens, refreshPos)
+        if (root.isNone()) {
+            return (None, diags)
+        }
         if (!refreshPos) {
             var startIndex = 0
             while (startIndex < tokens.size && tokens.get(startIndex).kind == TokenKind.NL) {
                 startIndex++
             }
-            let startPos = CodePosition(tokens.get(startIndex).pos.line, tokens.get(startIndex).pos.column,
-                FileInfos("", ""))
-            return (buildSyntaxTree(root, startPos: startPos), diags)
+            if (startIndex < tokens.size) {
+                let startPos = CodePosition(tokens.get(startIndex).pos.line, tokens.get(startIndex).pos.column,
+                    FileInfos("", ""))
+                return (buildSyntaxTree(root, startPos: startPos), diags)
+            }
         }
         (buildSyntaxTree(root), diags)
     }

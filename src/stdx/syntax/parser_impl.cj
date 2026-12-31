@@ -53,7 +53,7 @@ class ParserImpl {
         for (i in 0..tmpText.size) {
             let cur = tmpText[i]
             // whitespace ended
-            if (cur != b'\n' && cur != b' ') {
+            if (cur != b'\n' && cur != b' ' && cur != b'\t') {
                 break
             }
             // cnt increase
@@ -61,9 +61,11 @@ class ParserImpl {
                 cnt += 1
             }
             // cnt downto 0, add current whitespace to array
-            if (i < tmpText.size - 1 && tmpText[i + 1] != cur) {
+            if (i == tmpText.size - 1 || tmpText[i + 1] != cur) {
                 if (cur == b'\n') {
                     preChildren.add(builder.buildNewline(cnt))
+                } else if (cur == b'\t') {
+                    preChildren.add(builder.buildTab(cnt))
                 } else {
                     preChildren.add(builder.buildSpace(cnt))
                 }
@@ -426,7 +428,7 @@ private class FlatbufferNodeTranslator {
 
     private func moveCursorLine(line!: Int32 = 1) {
         cursorColumn = 1
-        cursorLine += 1
+        cursorLine += line
     }
 
     private func moveCursorToBegin(base: ?SyntaxFormat_NodeBase) {

@@ -77,10 +77,11 @@ class SyntaxNodeImplTranslator {
                 var beginPos = startPos
                 for (child in nt.children) {
                     if (child.kind == SyntaxNodeKind.Modifier && isForeignModifier(child)) {
+                        beginPos += child.offset
                         continue
                     }
                     match (child.kind) {
-                        case SyntaxNodeKind.NewlineToken | SyntaxNodeKind.SpaceToken => beginPos += child.offset
+                        case SyntaxNodeKind.NewlineToken | SyntaxNodeKind.SpaceToken | SyntaxNodeKind.TabToken => beginPos += child.offset
                         case _ =>
                             addList<T>(result, transNode(child, beginPos, parent))
                             beginPos += child.offset

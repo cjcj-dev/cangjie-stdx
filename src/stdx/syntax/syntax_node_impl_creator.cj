@@ -2034,11 +2034,53 @@ class SyntaxNodeImplCreator {
         builder.buildNonTerminal(SyntaxNodeKind.MacroExpandExpr, parts.toArray())
     }
 
+    private static func binaryOpPrecedence(opKind: BinaryOpKind): Int64 {
+        match (opKind) {
+            case BinaryOpKind.Exp => 16
+            case BinaryOpKind.Mul | BinaryOpKind.Div | BinaryOpKind.Mod => 15
+            case BinaryOpKind.Add | BinaryOpKind.Sub => 14
+            case BinaryOpKind.LShift | BinaryOpKind.RShift => 13
+            case BinaryOpKind.Lt | BinaryOpKind.Le | BinaryOpKind.Gt | BinaryOpKind.Ge => 10
+            case BinaryOpKind.Equal | BinaryOpKind.NotEq => 9
+            case BinaryOpKind.BitAnd => 8
+            case BinaryOpKind.BitXor => 7
+            case BinaryOpKind.BitOr => 6
+            case BinaryOpKind.And => 5
+            case BinaryOpKind.Or => 3
+            case BinaryOpKind.Coalescing => 2
+            case BinaryOpKind.Pipeline | BinaryOpKind.Composition => 1
+            case _ => 0
+        }
+    }
+
+    private static func needsBinaryParens(child: Expr, parentOp: BinaryOpKind, isRhs: Bool): Bool {
+        if (let Some(childBin) <- (child as BinaryExpr)) {
+            let childPrec = binaryOpPrecedence(childBin.opKind)
+            let parentPrec = binaryOpPrecedence(parentOp)
+            if (childPrec < parentPrec) {
+                return true
+            }
+            if (childPrec == parentPrec) {
+                match (parentOp) {
+                    case BinaryOpKind.Lt | BinaryOpKind.Le | BinaryOpKind.Gt | BinaryOpKind.Ge
+                        | BinaryOpKind.Equal | BinaryOpKind.NotEq => return true
+                    case BinaryOpKind.Exp | BinaryOpKind.Coalescing => return !isRhs
+                    case _ => return isRhs
+                }
+            }
+        }
+        false
+    }
+
     static func createBinaryExprImpl(lhs: Expr, opKind: BinaryOpKind, rhs: Expr, comments!: Array<Comment> = []) {
         let builder = SyntaxNodeBuilder()
         let parts = ArrayList<SyntaxNodeImpl>()
         addCommentToNode(parts, comments)
-        parts.add(lhs.nodeImpl)
+        if (needsBinaryParens(lhs, opKind, false)) {
+            parts.add(createParenExprImpl(lhs))
+        } else {
+            parts.add(lhs.nodeImpl)
+        }
         parts.add(builder.buildSpace(1))
         let opToken = match (opKind) {
             case BinaryOpKind.Add => SyntaxNodeKind.AddToken
@@ -2067,7 +2109,11 @@ class SyntaxNodeImplCreator {
         }
         parts.add(builder.buildBasicTerminal(opToken))
         parts.add(builder.buildSpace(1))
-        parts.add(rhs.nodeImpl)
+        if (needsBinaryParens(rhs, opKind, true)) {
+            parts.add(createParenExprImpl(rhs))
+        } else {
+            parts.add(rhs.nodeImpl)
+        }
         builder.buildNonTerminal(SyntaxNodeKind.BinaryExpr, parts.toArray())
     }
 

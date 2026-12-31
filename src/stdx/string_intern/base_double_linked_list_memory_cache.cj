@@ -89,19 +89,29 @@ internal abstract class BaseDoubleLinkedListMemoryCache<K, V> <: BaseMemoryCache
                 cacheKeyLinkList.remove(old.key)
             }
             adjustCacheAfterPut(cobj, oldObj: oldOp)
+            spoolIfNeeded()
         }
-
-        spoolIfNeeded()
     }
 
     protected open func report(_: ICacheObj<K, V>, _: String) {
     }
 
     private func spoolIfNeeded() {
-        let size = getSize()
-        if (size > this.cacheConfigs.getOrThrow().maxObjects) {
-            let chunkSize: Int64 = min(size, this.cacheConfigs.getOrThrow().spoolChunkSize)
-            synchronized(super.lock) {
+        synchronized(super.lock) {
+            let config = this.cacheConfigs.getOrThrow()
+            let size = cacheItemMap.size
+            if (size > config.maxObjects) {
+                let overflow = size - max(0, config.maxObjects)
+                let configuredChunk = if (config.spoolChunkSize > 0) {
+                    config.spoolChunkSize
+                } else {
+                    1
+                }
+                let chunkSize: Int64 = if (config.maxObjects > 0) {
+                    min(size - 1, max(overflow, min(size, configuredChunk)))
+                } else {
+                    size
+                }
                 release(chunkSize)
             }
         }

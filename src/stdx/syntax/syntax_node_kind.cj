@@ -311,6 +311,7 @@ enum SyntaxNodeKind <: ToString {
     | TripleSingleQuoteToken
     | TripleDoubleQuoteToken
     | SpaceToken
+    | TabToken
     | StringLiteralToken
     | Invalid
     | ...
@@ -677,7 +678,7 @@ enum SyntaxNodeKind <: ToString {
 
     func isWhitespace(): Bool {
         match (this) {
-            case NewlineToken | SpaceToken => true
+            case NewlineToken | SpaceToken | TabToken => true
             case _ => false
         }
     }

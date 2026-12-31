@@ -23,8 +23,7 @@ abstract class SyntaxNodeImpl {
     init(kind: SyntaxNodeKind, preWhiteSpace: Array<SyntaxNodeImpl>) {
         this.kind = kind
         this.preWhiteSpace = preWhiteSpace
-        this.id = SyntaxNodeImplID.load()
-        SyntaxNodeImplID.fetchAdd(1)
+        this.id = SyntaxNodeImplID.fetchAdd(1)
     }
 
     prop offset: Offset {
@@ -138,6 +137,7 @@ class RepeatedTerminal <: Terminal {
     protected func toString(): String {
         match (this.kind) {
             case SyntaxNodeKind.SpaceToken => " " * repeat
+            case SyntaxNodeKind.TabToken => "\t" * repeat
             case SyntaxNodeKind.NewlineToken => NEWLINE * repeat
             case SyntaxNodeKind.HashToken => "#" * repeat
             case _ => ""
@@ -223,6 +223,10 @@ class SyntaxNodeBuilder {
 
     func buildSpace(repeat: Int64): RepeatedTerminal {
         RepeatedTerminal(SyntaxNodeKind.SpaceToken, repeat)
+    }
+
+    func buildTab(repeat: Int64): RepeatedTerminal {
+        RepeatedTerminal(SyntaxNodeKind.TabToken, repeat)
     }
 
     func buildHash(repeat: Int64): RepeatedTerminal {

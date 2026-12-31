@@ -19,7 +19,7 @@ class InternStringPool {
                 cacheConfig: DefaultCacheConfig(
                         maxObjects: capacity,
                         evictionType: CacheEvictionType.LRU,
-                        spoolChunkSize: 2
+                        spoolChunkSize: 1
                 )
         )
     }
@@ -35,8 +35,10 @@ class InternStringPool {
         match (_cache.getObject(value)) {
             case Some(v) => return v
             case None =>
-            _cache.putObject(value, value)
-            return value
+                match (_cache.putObjectIfAbsent(value, value)) {
+                    case Some(existing) => return existing
+                    case None => return value
+                }
         }
     }
 
@@ -54,9 +56,11 @@ class InternStringPool {
         match (_cache.getObject(tmp)) {
             case Some(v) => return v
             case None =>
-            let str = tmp.clone()
-            _cache.putObject(str, str)
-            return str
+                let str = tmp.clone()
+                match (_cache.putObjectIfAbsent(str, str)) {
+                    case Some(existing) => return existing
+                    case None => return str
+                }
         }
     }
 }

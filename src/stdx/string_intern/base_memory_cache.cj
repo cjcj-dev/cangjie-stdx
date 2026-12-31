@@ -73,13 +73,15 @@ internal abstract class BaseMemoryCache<K, V> <: ICache<K, V> where K <: Hashabl
     }
 
     public func putIfAbsent(cobj: ICacheObj<K, V>): ?ICacheObj<K, V> {
-        var key: K = cobj.key
-        var cobjOp = get(key)
-        if (cobjOp.isSome()) {
-            return cobjOp
+        synchronized(lock) {
+            var key: K = cobj.key
+            var cobjOp = get(key)
+            if (cobjOp.isSome()) {
+                return cobjOp
+            }
+            put(cobj)
+            return None
         }
-        put(cobj)
-        return None
     }
 
     /**
@@ -88,7 +90,9 @@ internal abstract class BaseMemoryCache<K, V> <: ICache<K, V> where K <: Hashabl
      * @return Number of elements in the cache
      */
     public func getSize(): Int64 {
-        return cacheItemMap.size
+        synchronized(lock) {
+            return cacheItemMap.size
+        }
     }
 
     /**
@@ -134,8 +138,10 @@ internal abstract class BaseMemoryCache<K, V> <: ICache<K, V> where K <: Hashabl
      * @param cacheConfigs Definition of Cache Configuration Attributes
      */
     public func initialize(cacheConfigs: ICacheConfig): Unit {
-        this.cacheConfigs = cacheConfigs
-        cacheItemMap.clear()
-        initializeCache()
+        synchronized(lock) {
+            this.cacheConfigs = cacheConfigs
+            cacheItemMap.clear()
+            initializeCache()
+        }
     }
 }

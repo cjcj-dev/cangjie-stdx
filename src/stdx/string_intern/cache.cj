@@ -14,6 +14,8 @@ package stdx.string_intern
 internal interface Cache<K, V> where K <: Hashable & Equatable<K> {
     func putObject(key: K, value: V): Unit
 
+    func putObjectIfAbsent(key: K, value: V): ?V
+
     func getObject(key: K): ?V
 
     func removeObject(key: K): Unit

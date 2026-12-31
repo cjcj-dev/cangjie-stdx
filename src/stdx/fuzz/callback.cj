@@ -28,7 +28,7 @@ func libfuzzerCallback(data: CPointer<UInt8>, size: UIntNative): Int32 {
 
     unsafe {
         let ptr: CPointerHandle<UInt8> = acquireArrayRawData(cangjieData)
-        if (size > 0 && size <= UIntNative(Int32.Max) && size <= UIntNative(cangjieData.size) &&
+        if (size > 0 && size <= UIntNative(cangjieData.size) &&
             !ptr.pointer.isNull() && !data.isNull()) {
             memcpy(ptr.pointer, data, size)
         }

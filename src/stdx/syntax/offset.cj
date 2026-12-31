@@ -42,7 +42,7 @@ class Offset {
             match (v) {
                 case vt: ValuedTerminal => moveString(vt.value)
                 case rt: RepeatedTerminal => match (rt.kind) {
-                    case SyntaxNodeKind.SpaceToken | SyntaxNodeKind.HashToken => this.column += Int32(rt.repeat)
+                    case SyntaxNodeKind.SpaceToken | SyntaxNodeKind.TabToken | SyntaxNodeKind.HashToken => this.column += Int32(rt.repeat)
                     case SyntaxNodeKind.NewlineToken =>
                         this.line += Int32(rt.repeat)
                         this.column = 1

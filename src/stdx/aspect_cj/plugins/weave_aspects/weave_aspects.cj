@@ -198,11 +198,18 @@ class WeaveAspects {
 
     private func prepareArguments(f: Function, pi: OutputInfo): (Array<Value>, Bool) {
         var expectedParamsNum = pi.insert.paramsNum
-        if (isReplaceBodyAnno(pi.annoClassName)) {
+        let isReplaceBody = isReplaceBodyAnno(pi.annoClassName)
+        if (isReplaceBody) {
             expectedParamsNum -= 1
         }
         let args = ArrayList<Value>()
-        if (expectedParamsNum != 0) {
+        if (!isReplaceBody && pi.insert.isMemberFunc && !pi.insert.isStatic && expectedParamsNum == 1) {
+            if (!f.isInstanceMemberMethod() || f.parameters.isEmpty()) {
+                printError("Parameter count mismatch: target function '${f.srcCodeName}' has no receiver parameter for instance aspect '${pi.insert.methodMangledName}'.")
+                return (Array<Value>(), false)
+            }
+            args.add(f.parameters[0])
+        } else if (expectedParamsNum != 0) {
             if (f.parameters.size != expectedParamsNum) {
                 printError("Parameter count mismatch: target function '${f.srcCodeName}' has '${f.parameters.size}' parameters, expected '${expectedParamsNum}' parameters from aspect metadata '${pi.insert.methodMangledName}'.")
                 return (Array<Value>(), false)
@@ -211,7 +218,7 @@ class WeaveAspects {
                 args.add(param)
             }
         }
-        if (isReplaceBodyAnno(pi.annoClassName)) {
+        if (isReplaceBody) {
             args.add(f)
         }
         return (args.toArray(), true)

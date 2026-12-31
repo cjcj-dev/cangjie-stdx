@@ -36,6 +36,13 @@ class CacheProxy<K, V> <: Cache<K, V> where K <: Hashable & Equatable<K> & ToStr
         this.cache.put(DefaultCacheObj(key, value))
     }
 
+    public func putObjectIfAbsent(key: K, value: V): ?V {
+        if (let Some(existing) <- this.cache.putIfAbsent(DefaultCacheObj(key, value))) {
+            return Some(existing.value)
+        }
+        return None
+    }
+
     public func clear() { // cjlint-ignore !G.DCL.02
         cache.removeAll()
     }

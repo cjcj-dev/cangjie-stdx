@@ -49,7 +49,7 @@ public open class FuzzDataProvider {
     public static unsafe func withNativeData(data: CPointer<UInt8>, length: Int64): FuzzDataProvider {
         let cangjieData: Array<UInt8> = Array(length, repeat: 0)
         let ptr: CPointerHandle<UInt8> = acquireArrayRawData(cangjieData)
-        if (length > 0 && length <= Int64(Int32.Max) && length <= cangjieData.size &&
+        if (length > 0 && length <= cangjieData.size &&
             !ptr.pointer.isNull() && !data.isNull()) {
             memcpy(ptr.pointer, data, UIntNative(length))
         }
@@ -401,20 +401,43 @@ public open class FuzzDataProvider {
         if (maxLength < 0) {
             throw IllegalArgumentException("Invalid argument 'maxLength': expected a non-negative value, got ${maxLength}.")
         }
-        // We assume every codepoint cost 3 bytes on average.
-        let peekCount = if (this.remainingBytes < maxLength * 3) {
-            remainingBytes
+        if (maxLength == 0 || this.remainingBytes == 0) {
+            return ""
+        }
+        // Up to 4 UTF-8 bytes per code point; guard against Int64 overflow before multiplying.
+        let peekCount = if (maxLength > this.remainingBytes / 4) {
+            this.remainingBytes
         } else {
-            maxLength * 3
+            maxLength * 4
         }
 
         // make a copy, because the fixup will change the original data
         let fixedUtf8: Array<UInt8> = this.data[offset..offset + peekCount].clone()
-        var consumeCount = 0
+        var fixedLen = 0
         unsafe {
             let handler = acquireArrayRawData(fixedUtf8)
-            consumeCount = CJ_fix_to_utf8(handler.pointer, fixedUtf8.size)
+            fixedLen = CJ_fix_to_utf8(handler.pointer, fixedUtf8.size)
             releaseArrayRawData(handler)
+        }
+
+        var consumeCount = 0
+        var codePoints = 0
+        while (consumeCount < fixedLen && codePoints < maxLength) {
+            let b = fixedUtf8[consumeCount]
+            let width = if (b < 0x80u8) {
+                1
+            } else if (b < 0xE0u8) {
+                2
+            } else if (b < 0xF0u8) {
+                3
+            } else {
+                4
+            }
+            if (consumeCount + width > fixedLen) {
+                break
+            }
+            consumeCount += width
+            codePoints += 1
         }
 
         this.offset += consumeCount

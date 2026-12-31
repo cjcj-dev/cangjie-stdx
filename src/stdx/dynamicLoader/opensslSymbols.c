@@ -441,17 +441,22 @@ static void SelectBackendOnce(void)
 {
 #if defined(__APPLE__) && defined(CANGJIE_OPENSSL_RESOLVE_AUTO)
     if (MainImageBackendAvailable()) {
+        LockOpenSslConfig();
+        g_hasStartedOpenSslLoad = true;
         g_backendMode = OPENSSL_BACKEND_MAIN_IMAGE;
+        UnlockOpenSslConfig();
         return;
     }
 #endif
 
     EnsureLoadedImpl();
+    LockOpenSslConfig();
     if (g_singletonHandle != NULL || g_singletonHandleSsl != NULL) {
         g_backendMode = OPENSSL_BACKEND_DLOPEN;
     } else {
         g_backendMode = OPENSSL_BACKEND_UNAVAILABLE;
     }
+    UnlockOpenSslConfig();
 }
 
 static void EnsureBackendSelected(void)
@@ -597,6 +602,10 @@ static BOOL CALLBACK EnsureLoadedOnceCallback(PINIT_ONCE initOnce, PVOID paramet
     (void)parameter;
     (void)context;
 
+    if (g_singletonHandle != NULL || g_singletonHandleSsl != NULL) {
+        return TRUE;
+    }
+
     LockOpenSslConfig();
     g_hasStartedOpenSslLoad = true;
     UnlockOpenSslConfig();
@@ -654,13 +663,11 @@ static void* FindFunction(const char* name)
 {
     void* func = NULL;
 #ifdef _WIN32
-    if (g_singletonHandle == NULL && g_singletonHandleSsl == NULL) {
-        EnsureLoaded();
-    }
+    EnsureLoaded();
     if (g_singletonHandle != NULL) {
         func = GetProcAddress(g_singletonHandle, name);
     }
-    if (func == NULL && g_singletonHandleSsl != NULL) {
+    if (func == NULL && g_singletonHandleSsl != NULL && g_singletonHandleSsl != g_singletonHandle) {
         func = GetProcAddress(g_singletonHandleSsl, name);
     }
     if (func == NULL) {
@@ -668,9 +675,6 @@ static void* FindFunction(const char* name)
     }
 #else
     EnsureBackendSelected();
-    if (g_backendMode == OPENSSL_BACKEND_UNAVAILABLE) {
-        return NULL;
-    }
 #if defined(__APPLE__) && defined(CANGJIE_OPENSSL_RESOLVE_AUTO)
     if (g_backendMode == OPENSSL_BACKEND_MAIN_IMAGE) {
         if (&dlsym == NULL) {
@@ -678,6 +682,11 @@ static void* FindFunction(const char* name)
         }
         /* Keep all lookups inside the main executable once that backend has been selected. */
         return dlsym(RTLD_MAIN_ONLY, name);
+    }
+#endif
+#if !(defined(CANGJIE_OPENSSL_RESOLVE_AUTO) && defined(RTLD_DEFAULT) && !defined(__APPLE__))
+    if (g_backendMode == OPENSSL_BACKEND_UNAVAILABLE) {
+        return NULL;
     }
 #endif
     func = FindDlopenedFunction(name);

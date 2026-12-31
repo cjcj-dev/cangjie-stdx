@@ -198,6 +198,7 @@ class CollectAspects {
     }
 
     private func checkInsertAnnoFuncType(f: Function, annoArgValues: Array<String>): Bool {
+        let packageName = annoArgValues[0]
         let className = annoArgValues[1]
         let isStatic = Bool.parse(annoArgValues[3])
         let wovenFuncTypeStr = annoArgValues[5]
@@ -208,13 +209,12 @@ class CollectAspects {
         if (funcExplicitParamSize(f) == 0) {
             return true
         }
-        var rightParenthesisIndex = match (wovenFuncTypeStr.lastIndexOf(")")) {
-            case Some(idx) => idx
+        let funcType1 = match (extractTopLevelParamList(wovenFuncTypeStr)) {
+            case Some(paramsStr) => paramsStr
             case None =>
                 printError("Function '${f.srcCodeName}' annotated with @InsertAtEntry/@InsertAtExit has invalid funcTypeStr '${wovenFuncTypeStr}'.")
                 return false
         }
-        let funcType1 = wovenFuncTypeStr[0..rightParenthesisIndex + 1]  // remove return type
         var paramTypes = f.funcType.paramTypes
         if (f.isInstanceMemberMethod()) {
             (_, paramTypes) = paramTypes.splitAt(1)
@@ -222,20 +222,25 @@ class CollectAspects {
             let (thisParamTypes, explicitParamTypes) = paramTypes.splitAt(1)
             // Class receivers are RefType in CHIR. qualifiedName already drops the ref.
             let thisParamType = thisParamTypes[0].stripAllRefs()
+            let expectedReceiver = "${packageName}.${className}"
             if (let Some(c) <- (thisParamType as CustomType)) {
-                if (c.def.srcCodeName != className) {
-                    printError("Function '${f.srcCodeName}' annotated with @InsertAtEntry/@InsertAtExit has first parameter type '${thisParamType.qualifiedName}', expected a type named '${className}'.")
+                if (c.def.packageName != packageName || c.def.srcCodeName != className) {
+                    printError("Function '${f.srcCodeName}' annotated with @InsertAtEntry/@InsertAtExit has first parameter type '${thisParamType.qualifiedName}', expected '${expectedReceiver}'.")
                     return false
                 }
             } else {
-                printError("Function '${f.srcCodeName}' annotated with @InsertAtEntry/@InsertAtExit has first parameter type '${thisParamType.qualifiedName}', expected a type named '${className}'.")
+                printError("Function '${f.srcCodeName}' annotated with @InsertAtEntry/@InsertAtExit has first parameter type '${thisParamType.qualifiedName}', expected '${expectedReceiver}'.")
                 return false
             }
             paramTypes = explicitParamTypes
         }
         let aspectFuncTypeStr = FuncType.get(paramTypes, UnitType.get()).qualifiedName
-        rightParenthesisIndex = aspectFuncTypeStr.lastIndexOf(")").getOrThrow()
-        let funcType2 = aspectFuncTypeStr[0..rightParenthesisIndex + 1]  // remove return type
+        let funcType2 = match (extractTopLevelParamList(aspectFuncTypeStr)) {
+            case Some(paramsStr) => paramsStr
+            case None =>
+                printError("Aspect function '${f.srcCodeName}' has invalid function type '${aspectFuncTypeStr}'.")
+                return false
+        }
         if (funcType1 != funcType2) {
             printError("Aspect function '${f.srcCodeName}' has parameter types '${funcType2}', expected '${funcType1}'.")
             return false
@@ -350,4 +355,37 @@ private func funcExplicitParamSize(f: Function): Int64 {
         paramSize -= 1
     }
     return paramSize
+}
+
+internal func extractTopLevelParamList(funcTypeStr: String): ?String {
+    if (funcTypeStr.isEmpty() || funcTypeStr[0] != b'(') {
+        return None
+    }
+    var depth: Int64 = 0
+    var closeIdx: Int64 = -1
+    for (i in 0..funcTypeStr.size) {
+        let ch = funcTypeStr[i]
+        if (ch == b'(') {
+            depth += 1
+        } else if (ch == b')') {
+            depth -= 1
+            if (depth == 0) {
+                closeIdx = i
+                break
+            } else if (depth < 0) {
+                return None
+            }
+        }
+    }
+    if (closeIdx < 0 || depth != 0) {
+        return None
+    }
+    var arrowIdx = closeIdx + 1
+    while (arrowIdx < funcTypeStr.size && funcTypeStr[arrowIdx] == b' ') {
+        arrowIdx += 1
+    }
+    if (arrowIdx + 1 >= funcTypeStr.size || funcTypeStr[arrowIdx] != b'-' || funcTypeStr[arrowIdx + 1] != b'>') {
+        return None
+    }
+    return Some(funcTypeStr[0..closeIdx + 1])
 }

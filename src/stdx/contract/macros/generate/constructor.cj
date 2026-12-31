@@ -9,7 +9,7 @@
 package stdx.contract.macros.generate
 
 import stdx.contract.macros.syntax.{FunctionContract}
-import std.ast.{ASTException, Block, CallExpr, DoWhileExpr, Expr, ForInExpr, FuncDecl, IfExpr, MatchExpr, Node, PrimaryCtorDecl, RefExpr, ReturnExpr, SynchronizedExpr, ToTokens, Token, Tokens, TryExpr, VarDecl, WhileExpr, parseDecl, parseExpr}
+import std.ast.{ASTException, AssignExpr, Block, CallExpr, DoWhileExpr, Expr, ForInExpr, FuncDecl, IfExpr, MatchExpr, Node, PrimaryCtorDecl, RefExpr, ReturnExpr, SynchronizedExpr, ToTokens, Token, Tokens, TryExpr, VarDecl, WhileExpr, parseDecl, parseExpr}
 import std.collection.{ArrayList, HashSet, contains, isEmpty}
 
 /**
@@ -75,7 +75,9 @@ func genConstructorBody(contract: FunctionContract, block: Block): Unit {
 
     let enabled = Token(IDENTIFIER, "_contract_ctor_enabled")
     let expansion = buildConstructorExpansion(contract, names, enabled)
-    let bodyNodes = insertExitCheck(ArrayList<Node>(block.nodes), expansion.exitCheckTokens)
+    let usedDeferredFinally = [false]
+    let bodyNodes = insertExitCheck(ArrayList<Node>(block.nodes), expansion.exitCheckTokens,
+        usedDeferFlag: Some(usedDeferredFinally))
     let (prefix, rest) = splitConstructorSuperCall(bodyNodes)
 
     // The body always runs inside a wrapper so the type-level invariant injection can
@@ -94,6 +96,9 @@ func genConstructorBody(contract: FunctionContract, block: Block): Unit {
     // exception path can leave it set.
     if (expansion.exitCheckTokens.isSome()) {
         block.nodes.add(parseDecl(quote(var _contract_ctor_in_exit_check = false)))
+    }
+    if (usedDeferredFinally[0]) {
+        block.nodes.add(parseDecl(quote(var _contract_ctor_try_ret = false)))
     }
     block.nodes.add(all: expansion.holderNodes)
     if (expansion.hasPreSnapshots) {
@@ -327,7 +332,8 @@ func throwsClauseText(contract: FunctionContract): String {
 /// Insert the exit check before every bare `return` in the statement list (including
 /// returns nested in `if`/loops/`try`/`match` blocks) and at the end of the list when
 /// it has no top-level return. Lambda and local-function bodies are left alone.
-func insertExitCheck(nodes: ArrayList<Node>, exitCheckTokens: ?Tokens, appendAtEnd!: Bool = true): ArrayList<Node> {
+func insertExitCheck(nodes: ArrayList<Node>, exitCheckTokens: ?Tokens, appendAtEnd!: Bool = true,
+    deferReturnFlag!: ?Token = None, usedDeferFlag!: ?Array<Bool> = None): ArrayList<Node> {
     let check = match (exitCheckTokens) {
         case Some(value) => value
         case None => return nodes
@@ -336,12 +342,19 @@ func insertExitCheck(nodes: ArrayList<Node>, exitCheckTokens: ?Tokens, appendAtE
     var sawReturn = false
     for (node in nodes) {
         if (isReturnNode(node)) {
-            output.add(parseExpr(check))
+            if (let Some(flag) <- deferReturnFlag) {
+                output.add(parseExpr(quote($(flag) = true)))
+                if (let Some(used) <- usedDeferFlag) {
+                    used[0] = true
+                }
+            } else {
+                output.add(parseExpr(check))
+            }
             output.add(node)
             sawReturn = true
             continue
         }
-        insertExitCheckInChildren(node, check)
+        insertExitCheckInChildren(node, check, deferReturnFlag: deferReturnFlag, usedDeferFlag: usedDeferFlag)
         output.add(node)
     }
     if (!sawReturn && appendAtEnd) {
@@ -362,13 +375,15 @@ func ctorElseBranch(ifExpr: IfExpr): ?Expr {
 /// Rewrite the nested blocks of one statement so that `return` inside them still runs the
 /// exit check. Nested blocks never get a check appended at the end: falling out of an
 /// `if`/loop/`try`/`match` body flows back into an enclosing scope that already checks.
-func insertExitCheckInChildren(node: Node, check: Tokens): Unit {
+func insertExitCheckInChildren(node: Node, check: Tokens, deferReturnFlag!: ?Token = None,
+    usedDeferFlag!: ?Array<Bool> = None): Unit {
     if (let variable: VarDecl <- node) {
         // A `let`/`var` initializer is an ordinary expression, so a `return` nested in it
         // (for example an `if` that supplies the declared type) is a constructor exit and
         // must run the checks like any other.
         if (let Some(initializer) <- varDeclInitializer(variable)) {
-            insertExitCheckInChildren(initializer, check)
+            insertExitCheckInChildren(initializer, check, deferReturnFlag: deferReturnFlag,
+                usedDeferFlag: usedDeferFlag)
         }
         return
     }
@@ -377,25 +392,39 @@ func insertExitCheckInChildren(node: Node, check: Tokens): Unit {
     }
     let expression = (node as Expr).getOrThrow()
     if (expression is IfExpr) {
-        insertExitCheckInIf((expression as IfExpr).getOrThrow(), check)
+        insertExitCheckInIf((expression as IfExpr).getOrThrow(), check, deferReturnFlag: deferReturnFlag,
+            usedDeferFlag: usedDeferFlag)
     } else if (expression is WhileExpr) {
-        insertExitCheckInBlock((expression as WhileExpr).getOrThrow().block, check)
+        insertExitCheckInBlock((expression as WhileExpr).getOrThrow().block, check,
+            deferReturnFlag: deferReturnFlag, usedDeferFlag: usedDeferFlag)
     } else if (expression is DoWhileExpr) {
-        insertExitCheckInBlock((expression as DoWhileExpr).getOrThrow().block, check)
+        insertExitCheckInBlock((expression as DoWhileExpr).getOrThrow().block, check,
+            deferReturnFlag: deferReturnFlag, usedDeferFlag: usedDeferFlag)
     } else if (expression is ForInExpr) {
-        insertExitCheckInBlock((expression as ForInExpr).getOrThrow().block, check)
+        insertExitCheckInBlock((expression as ForInExpr).getOrThrow().block, check,
+            deferReturnFlag: deferReturnFlag, usedDeferFlag: usedDeferFlag)
     } else if (expression is MatchExpr) {
-        insertExitCheckInMatch((expression as MatchExpr).getOrThrow(), check)
+        insertExitCheckInMatch((expression as MatchExpr).getOrThrow(), check,
+            deferReturnFlag: deferReturnFlag, usedDeferFlag: usedDeferFlag)
     } else if (expression is TryExpr) {
-        insertExitCheckInTry((expression as TryExpr).getOrThrow(), check)
+        insertExitCheckInTry((expression as TryExpr).getOrThrow(), check,
+            deferReturnFlag: deferReturnFlag, usedDeferFlag: usedDeferFlag)
+    } else if (let assignExpr: AssignExpr <- expression) {
+        // An assignment LHS/RHS can contain a nested `if`/`match`/`try` that returns early.
+        insertExitCheckInChildren(assignExpr.leftExpr, check, deferReturnFlag: deferReturnFlag,
+            usedDeferFlag: usedDeferFlag)
+        insertExitCheckInChildren(assignExpr.rightExpr, check, deferReturnFlag: deferReturnFlag,
+            usedDeferFlag: usedDeferFlag)
     } else if (let syncExpr: SynchronizedExpr <- expression) {
         // A `return` inside `synchronized (m) { ... }` leaves the constructor through the
         // lock release, which is still a normal exit and must run the checks.
-        insertExitCheckInBlock(syncExpr.block, check)
+        insertExitCheckInBlock(syncExpr.block, check, deferReturnFlag: deferReturnFlag,
+            usedDeferFlag: usedDeferFlag)
     } else if (expression is Block) {
         // `unsafe { ... }` surfaces as a Block expression; a `return` inside it is a normal
         // constructor exit and must run the checks.
-        insertExitCheckInBlock((expression as Block).getOrThrow(), check)
+        insertExitCheckInBlock((expression as Block).getOrThrow(), check,
+            deferReturnFlag: deferReturnFlag, usedDeferFlag: usedDeferFlag)
     }
     // Lambdas and local functions keep their own `return` semantics; skip them.
 }
@@ -411,26 +440,33 @@ func varDeclInitializer(variable: VarDecl): ?Expr {
 }
 
 /// Rewrite the nodes of one nested block so a `return` inside it runs the exit check.
-func insertExitCheckInBlock(block: Block, check: Tokens): Unit {
-    block.nodes = insertExitCheck(ArrayList<Node>(block.nodes), Some(check), appendAtEnd: false)
+func insertExitCheckInBlock(block: Block, check: Tokens, deferReturnFlag!: ?Token = None,
+    usedDeferFlag!: ?Array<Bool> = None): Unit {
+    block.nodes = insertExitCheck(ArrayList<Node>(block.nodes), Some(check), appendAtEnd: false,
+        deferReturnFlag: deferReturnFlag, usedDeferFlag: usedDeferFlag)
 }
 
-func insertExitCheckInIf(ifExpr: IfExpr, check: Tokens): Unit {
-    insertExitCheckInBlock(ifExpr.ifBlock, check)
+func insertExitCheckInIf(ifExpr: IfExpr, check: Tokens, deferReturnFlag!: ?Token = None,
+    usedDeferFlag!: ?Array<Bool> = None): Unit {
+    insertExitCheckInBlock(ifExpr.ifBlock, check, deferReturnFlag: deferReturnFlag,
+        usedDeferFlag: usedDeferFlag)
     // `else` surfaces as a block; `else if` surfaces as a nested IfExpr. Both are
     // covered: the block is rewritten here, the nested if by the recursive walk.
     match (ctorElseBranch(ifExpr)) {
         case Some(elseBranch) =>
             if (elseBranch is Block) {
-                insertExitCheckInBlock((elseBranch as Block).getOrThrow(), check)
+                insertExitCheckInBlock((elseBranch as Block).getOrThrow(), check,
+                    deferReturnFlag: deferReturnFlag, usedDeferFlag: usedDeferFlag)
             } else {
-                insertExitCheckInChildren(elseBranch, check)
+                insertExitCheckInChildren(elseBranch, check, deferReturnFlag: deferReturnFlag,
+                    usedDeferFlag: usedDeferFlag)
             }
         case None => ()
     }
 }
 
-func insertExitCheckInMatch(matchExpr: MatchExpr, check: Tokens): Unit {
+func insertExitCheckInMatch(matchExpr: MatchExpr, check: Tokens, deferReturnFlag!: ?Token = None,
+    usedDeferFlag!: ?Array<Bool> = None): Unit {
     // A `return` inside a match case is a normal exit and must run the checks too.
     // Every case body is exposed as a block, even the brace-less form.
     for (matchCase in matchExpr.matchCases) {
@@ -440,24 +476,84 @@ func insertExitCheckInMatch(matchExpr: MatchExpr, check: Tokens): Unit {
             None
         }
         if (let Some(block) <- caseBlock) {
-            insertExitCheckInBlock(block, check)
+            insertExitCheckInBlock(block, check, deferReturnFlag: deferReturnFlag,
+                usedDeferFlag: usedDeferFlag)
         }
     }
 }
 
-func insertExitCheckInTry(tryExpr: TryExpr, check: Tokens): Unit {
-    insertExitCheckInBlock(tryExpr.tryBlock, check)
-    for (catchBlock in tryExpr.catchBlocks) {
-        insertExitCheckInBlock(catchBlock, check)
+func prependFlagReset(block: Block, flag: Token): Unit {
+    let updated = ArrayList<Node>()
+    updated.add(parseExpr(quote($(flag) = false)))
+    for (existing in block.nodes) {
+        updated.add(existing)
     }
-    // A `return` in `finally` exits the constructor as well.
+    block.nodes = updated
+}
+
+func insertExitCheckInTry(tryExpr: TryExpr, check: Tokens, deferReturnFlag!: ?Token = None,
+    usedDeferFlag!: ?Array<Bool> = None): Unit {
     let finallyBlock: ?Block = try {
         Some(tryExpr.finallyBlock)
     } catch (_: ASTException) {
         None
     }
-    if (let Some(block) <- finallyBlock) {
-        insertExitCheckInBlock(block, check)
+    let hasFinally = match (finallyBlock) {
+        case Some(block) => !block.nodes.isEmpty()
+        case None => false
+    }
+    if (!hasFinally) {
+        insertExitCheckInBlock(tryExpr.tryBlock, check, deferReturnFlag: deferReturnFlag,
+            usedDeferFlag: usedDeferFlag)
+        for (catchBlock in tryExpr.catchBlocks) {
+            insertExitCheckInBlock(catchBlock, check, deferReturnFlag: deferReturnFlag,
+                usedDeferFlag: usedDeferFlag)
+            if (let Some(flag) <- deferReturnFlag) {
+                prependFlagReset(catchBlock, flag)
+            }
+        }
+        return
+    }
+    let fBlock = finallyBlock.getOrThrow()
+    if (let Some(outerFlag) <- deferReturnFlag) {
+        // Inside an enclosing `try ... finally`: keep deferring until the outermost `finally` finishes.
+        insertExitCheckInBlock(tryExpr.tryBlock, check, deferReturnFlag: Some(outerFlag),
+            usedDeferFlag: usedDeferFlag)
+        for (catchBlock in tryExpr.catchBlocks) {
+            insertExitCheckInBlock(catchBlock, check, deferReturnFlag: Some(outerFlag),
+                usedDeferFlag: usedDeferFlag)
+            prependFlagReset(catchBlock, outerFlag)
+        }
+        insertExitCheckInBlock(fBlock, check, deferReturnFlag: Some(outerFlag),
+            usedDeferFlag: usedDeferFlag)
+        return
+    }
+    // Outermost `try ... finally`: defer exit checks for bare `return`s inside `try`/`catch`
+    // until after `finally` runs, so `finally` mutations are observed by `ensures`/invariants.
+    let flag = Token(IDENTIFIER, "_contract_ctor_try_ret")
+    let tryUsed = [false]
+    insertExitCheckInBlock(tryExpr.tryBlock, check, deferReturnFlag: Some(flag),
+        usedDeferFlag: Some(tryUsed))
+    let hadTryReturn = tryUsed[0]
+    for (catchBlock in tryExpr.catchBlocks) {
+        insertExitCheckInBlock(catchBlock, check, deferReturnFlag: Some(flag),
+            usedDeferFlag: Some(tryUsed))
+        if (hadTryReturn) {
+            prependFlagReset(catchBlock, flag)
+        }
+    }
+    // A `return` directly inside the outermost `finally` exits immediately.
+    insertExitCheckInBlock(fBlock, check)
+    if (tryUsed[0]) {
+        if (let Some(outerUsed) <- usedDeferFlag) {
+            outerUsed[0] = true
+        }
+        fBlock.nodes.add(parseExpr(quote(
+            if ($(flag)) {
+                $(flag) = false
+                $(check)
+            }
+        )))
     }
 }
 
@@ -503,8 +599,13 @@ func injectConstructorBlockInvariants(block: Block, checks: Tokens): Unit {
             // Declaration-level contract present: the generated wrapper is the trailing
             // try expression. Invariants go before every exit check inside the try and
             // first inside every catch, which also covers contract exceptions.
-            tryExpr.tryBlock.nodes = insertInvariantsWrapper(tryExpr.tryBlock, invariantTokens)
+            let usedInvDeferred = [false]
+            tryExpr.tryBlock.nodes = insertInvariantsWrapper(tryExpr.tryBlock, invariantTokens,
+                usedDeferFlag: Some(usedInvDeferred))
             injectCatchInvariants(tryExpr, invariantTokens)
+            if (usedInvDeferred[0]) {
+                output.add(parseDecl(quote(var _contract_ctor_inv_try_ret = false)))
+            }
             for (node in body) {
                 output.add(node)
             }
@@ -512,7 +613,12 @@ func injectConstructorBlockInvariants(block: Block, checks: Tokens): Unit {
             // No declaration-level contract: wrap the body so invariants also guard the
             // exceptional exit. The normal-exit check stays outside the wrapper so a
             // failing invariant runs exactly once per exit; bare `return`s get their own copy.
-            let guarded = insertExitCheck(body, Some(invariantTokens), appendAtEnd: false)
+            let usedDeferredFinally = [false]
+            let guarded = insertExitCheck(body, Some(invariantTokens), appendAtEnd: false,
+                usedDeferFlag: Some(usedDeferredFinally))
+            if (usedDeferredFinally[0]) {
+                output.add(parseDecl(quote(var _contract_ctor_try_ret = false)))
+            }
             output.add(parseExpr(quote(try {
                 $(guarded)
             } catch (_contract_exception: Exception) {
@@ -571,15 +677,28 @@ func isGeneratedCtorWrapper(tryExpr: TryExpr): Bool {
 
 /// Main try block of the constructor: invariants before every exit check, or at the
 /// block tail (itself an exit) when no exit check exists.
-func insertInvariantsWrapper(block: Block, invariantTokens: Tokens): ArrayList<Node> {
-    let _ = injectCtorExitIfBlock(block, invariantTokens, appendWhenMissing: true)
+func insertInvariantsWrapper(block: Block, invariantTokens: Tokens,
+    usedDeferFlag!: ?Array<Bool> = None): ArrayList<Node> {
+    let _ = injectCtorExitIfBlock(block, invariantTokens, appendWhenMissing: true,
+        usedDeferFlag: usedDeferFlag)
     block.nodes
+}
+
+func isDeferredCtorReturnFlag(node: Node): Bool {
+    if (let expression: Expr <- node) {
+        if (let assignExpr: AssignExpr <- expression) {
+            return isSingleIdentifier(assignExpr.leftExpr.toTokens(), "_contract_ctor_try_ret") &&
+                assignExpr.rightExpr.toTokens().toString().trimAscii() == "true"
+        }
+    }
+    false
 }
 
 /// Place the invariant check before each constructor exit check (`if (_contract_ctor_enabled)`)
 /// emitted by the declaration-level expansion, including nested copies. `appendWhenMissing`
 /// marks the constructor's main try block, whose tail is itself an exit.
-func injectCtorExitIfBlock(block: Block, invariantTokens: Tokens, appendWhenMissing!: Bool = false): Bool {
+func injectCtorExitIfBlock(block: Block, invariantTokens: Tokens, appendWhenMissing!: Bool = false,
+    deferReturnFlag!: ?Token = None, usedDeferFlag!: ?Array<Bool> = None): Bool {
     let output = ArrayList<Node>()
     var inserted = false
     var previousWasCheck = false
@@ -589,15 +708,27 @@ func injectCtorExitIfBlock(block: Block, invariantTokens: Tokens, appendWhenMiss
             output.add(parseExpr(invariantTokens))
             inserted = true
             emittedCheck = true
+        } else if (isDeferredCtorReturnFlag(node)) {
+            // Bare return already deferred to enclosing `finally`; invariant will be
+            // injected before the deferred exit check inside `finally`.
+            emittedCheck = true
         } else if (isReturnNode(node) && !previousWasCheck) {
             // A bare `return` is a normal exit even when the member contract declares no
             // ensures/throws exit check to attach the invariant to.
-            output.add(parseExpr(invariantTokens))
+            if (let Some(flag) <- deferReturnFlag) {
+                output.add(parseExpr(quote($(flag) = true)))
+                if (let Some(used) <- usedDeferFlag) {
+                    used[0] = true
+                }
+            } else {
+                output.add(parseExpr(invariantTokens))
+            }
             inserted = true
             emittedCheck = true
         }
         previousWasCheck = emittedCheck
-        let childInserted = injectCtorInvariantsInChildren(node, invariantTokens)
+        let childInserted = injectCtorInvariantsInChildren(node, invariantTokens,
+            deferReturnFlag: deferReturnFlag, usedDeferFlag: usedDeferFlag)
         inserted = inserted || childInserted
         output.add(node)
     }
@@ -619,12 +750,14 @@ func endsWithCtorExit(nodes: ArrayList<Node>): Bool {
     isReturnNode(last) || isCtorExitCheck(last)
 }
 
-func injectCtorInvariantsInChildren(node: Node, invariantTokens: Tokens): Bool {
+func injectCtorInvariantsInChildren(node: Node, invariantTokens: Tokens,
+    deferReturnFlag!: ?Token = None, usedDeferFlag!: ?Array<Bool> = None): Bool {
     if (let variable: VarDecl <- node) {
         // The initializer can hold a `return`; inject there so the early exit never skips
         // the type invariant. A declaration has no fall-through exit of its own.
         if (let Some(initializer) <- varDeclInitializer(variable)) {
-            return injectCtorInvariantsInChildren(initializer, invariantTokens)
+            return injectCtorInvariantsInChildren(initializer, invariantTokens,
+                deferReturnFlag: deferReturnFlag, usedDeferFlag: usedDeferFlag)
         }
         return false
     }
@@ -633,46 +766,65 @@ func injectCtorInvariantsInChildren(node: Node, invariantTokens: Tokens): Bool {
     }
     let expression = (node as Expr).getOrThrow()
     if (expression is IfExpr) {
-        return injectCtorInvariantsInIf((expression as IfExpr).getOrThrow(), invariantTokens)
+        return injectCtorInvariantsInIf((expression as IfExpr).getOrThrow(), invariantTokens,
+            deferReturnFlag: deferReturnFlag, usedDeferFlag: usedDeferFlag)
     }
     if (expression is WhileExpr) {
-        return injectCtorExitIfBlock((expression as WhileExpr).getOrThrow().block, invariantTokens)
+        return injectCtorExitIfBlock((expression as WhileExpr).getOrThrow().block, invariantTokens,
+            deferReturnFlag: deferReturnFlag, usedDeferFlag: usedDeferFlag)
     }
     if (expression is DoWhileExpr) {
-        return injectCtorExitIfBlock((expression as DoWhileExpr).getOrThrow().block, invariantTokens)
+        return injectCtorExitIfBlock((expression as DoWhileExpr).getOrThrow().block, invariantTokens,
+            deferReturnFlag: deferReturnFlag, usedDeferFlag: usedDeferFlag)
     }
     if (expression is ForInExpr) {
-        return injectCtorExitIfBlock((expression as ForInExpr).getOrThrow().block, invariantTokens)
+        return injectCtorExitIfBlock((expression as ForInExpr).getOrThrow().block, invariantTokens,
+            deferReturnFlag: deferReturnFlag, usedDeferFlag: usedDeferFlag)
     }
     if (expression is MatchExpr) {
-        return injectCtorInvariantsInMatch((expression as MatchExpr).getOrThrow(), invariantTokens)
+        return injectCtorInvariantsInMatch((expression as MatchExpr).getOrThrow(), invariantTokens,
+            deferReturnFlag: deferReturnFlag, usedDeferFlag: usedDeferFlag)
     }
     if (expression is TryExpr) {
-        return injectCtorInvariantsInTry((expression as TryExpr).getOrThrow(), invariantTokens)
+        return injectCtorInvariantsInTry((expression as TryExpr).getOrThrow(), invariantTokens,
+            deferReturnFlag: deferReturnFlag, usedDeferFlag: usedDeferFlag)
+    }
+    if (let assignExpr: AssignExpr <- expression) {
+        let lhsInserted = injectCtorInvariantsInChildren(assignExpr.leftExpr, invariantTokens,
+            deferReturnFlag: deferReturnFlag, usedDeferFlag: usedDeferFlag)
+        let rhsInserted = injectCtorInvariantsInChildren(assignExpr.rightExpr, invariantTokens,
+            deferReturnFlag: deferReturnFlag, usedDeferFlag: usedDeferFlag)
+        return lhsInserted || rhsInserted
     }
     if (let syncExpr: SynchronizedExpr <- expression) {
         // A `return` inside `synchronized (m) { ... }` is a constructor exit reached
         // through the lock release; inject there as for any other nested block.
-        return injectCtorExitIfBlock(syncExpr.block, invariantTokens)
+        return injectCtorExitIfBlock(syncExpr.block, invariantTokens,
+            deferReturnFlag: deferReturnFlag, usedDeferFlag: usedDeferFlag)
     }
     if (expression is Block) {
         // `unsafe { ... }` surfaces as a Block expression, not a dedicated node; a `return`
         // inside it leaves the constructor and must run the checks like any other exit.
-        return injectCtorExitIfBlock((expression as Block).getOrThrow(), invariantTokens)
+        return injectCtorExitIfBlock((expression as Block).getOrThrow(), invariantTokens,
+            deferReturnFlag: deferReturnFlag, usedDeferFlag: usedDeferFlag)
     }
     false
 }
 
-func injectCtorInvariantsInIf(ifExpr: IfExpr, invariantTokens: Tokens): Bool {
-    var inserted = injectCtorExitIfBlock(ifExpr.ifBlock, invariantTokens)
+func injectCtorInvariantsInIf(ifExpr: IfExpr, invariantTokens: Tokens,
+    deferReturnFlag!: ?Token = None, usedDeferFlag!: ?Array<Bool> = None): Bool {
+    var inserted = injectCtorExitIfBlock(ifExpr.ifBlock, invariantTokens,
+        deferReturnFlag: deferReturnFlag, usedDeferFlag: usedDeferFlag)
     match (ctorElseBranch(ifExpr)) {
         case Some(elseBranch) =>
             if (elseBranch is Block) {
                 let elseBlock = (elseBranch as Block).getOrThrow()
-                let elseInserted = injectCtorExitIfBlock(elseBlock, invariantTokens)
+                let elseInserted = injectCtorExitIfBlock(elseBlock, invariantTokens,
+                    deferReturnFlag: deferReturnFlag, usedDeferFlag: usedDeferFlag)
                 inserted = inserted || elseInserted
             } else {
-                let nested = injectCtorInvariantsInChildren(elseBranch, invariantTokens)
+                let nested = injectCtorInvariantsInChildren(elseBranch, invariantTokens,
+                    deferReturnFlag: deferReturnFlag, usedDeferFlag: usedDeferFlag)
                 inserted = inserted || nested
             }
         case None => ()
@@ -680,7 +832,8 @@ func injectCtorInvariantsInIf(ifExpr: IfExpr, invariantTokens: Tokens): Bool {
     inserted
 }
 
-func injectCtorInvariantsInMatch(matchExpr: MatchExpr, invariantTokens: Tokens): Bool {
+func injectCtorInvariantsInMatch(matchExpr: MatchExpr, invariantTokens: Tokens,
+    deferReturnFlag!: ?Token = None, usedDeferFlag!: ?Array<Bool> = None): Bool {
     // Match case bodies are exits too; keep the node set in sync with
     // `insertExitCheckInChildren`.
     var inserted = false
@@ -691,29 +844,80 @@ func injectCtorInvariantsInMatch(matchExpr: MatchExpr, invariantTokens: Tokens):
             None
         }
         if (let Some(block) <- caseBlock) {
-            let caseInserted = injectCtorExitIfBlock(block, invariantTokens)
+            let caseInserted = injectCtorExitIfBlock(block, invariantTokens,
+                deferReturnFlag: deferReturnFlag, usedDeferFlag: usedDeferFlag)
             inserted = inserted || caseInserted
         }
     }
     inserted
 }
 
-func injectCtorInvariantsInTry(tryExpr: TryExpr, invariantTokens: Tokens): Bool {
+func injectCtorInvariantsInTry(tryExpr: TryExpr, invariantTokens: Tokens,
+    deferReturnFlag!: ?Token = None, usedDeferFlag!: ?Array<Bool> = None): Bool {
     // Nested user try: only exits reached from here matter; the constructor's own
     // wrapper is handled by the caller, and its catches by `injectCatchInvariants`.
-    var inserted = injectCtorExitIfBlock(tryExpr.tryBlock, invariantTokens)
-    for (catchBlock in tryExpr.catchBlocks) {
-        let catchInserted = injectCtorExitIfBlock(catchBlock, invariantTokens)
-        inserted = inserted || catchInserted
-    }
     let finallyBlock: ?Block = try {
         Some(tryExpr.finallyBlock)
     } catch (_: ASTException) {
         None
     }
-    if (let Some(block) <- finallyBlock) {
-        let finallyInserted = injectCtorExitIfBlock(block, invariantTokens)
-        inserted = inserted || finallyInserted
+    let hasFinally = match (finallyBlock) {
+        case Some(block) => !block.nodes.isEmpty()
+        case None => false
+    }
+    if (!hasFinally) {
+        var inserted = injectCtorExitIfBlock(tryExpr.tryBlock, invariantTokens,
+            deferReturnFlag: deferReturnFlag, usedDeferFlag: usedDeferFlag)
+        for (catchBlock in tryExpr.catchBlocks) {
+            let catchInserted = injectCtorExitIfBlock(catchBlock, invariantTokens,
+                deferReturnFlag: deferReturnFlag, usedDeferFlag: usedDeferFlag)
+            if (let Some(flag) <- deferReturnFlag) {
+                prependFlagReset(catchBlock, flag)
+            }
+            inserted = inserted || catchInserted
+        }
+        return inserted
+    }
+    let fBlock = finallyBlock.getOrThrow()
+    if (let Some(outerFlag) <- deferReturnFlag) {
+        var inserted = injectCtorExitIfBlock(tryExpr.tryBlock, invariantTokens,
+            deferReturnFlag: Some(outerFlag), usedDeferFlag: usedDeferFlag)
+        for (catchBlock in tryExpr.catchBlocks) {
+            let catchInserted = injectCtorExitIfBlock(catchBlock, invariantTokens,
+                deferReturnFlag: Some(outerFlag), usedDeferFlag: usedDeferFlag)
+            prependFlagReset(catchBlock, outerFlag)
+            inserted = inserted || catchInserted
+        }
+        let finallyInserted = injectCtorExitIfBlock(fBlock, invariantTokens,
+            deferReturnFlag: Some(outerFlag), usedDeferFlag: usedDeferFlag)
+        return inserted || finallyInserted
+    }
+    let flag = Token(IDENTIFIER, "_contract_ctor_inv_try_ret")
+    let tryUsed = [false]
+    var inserted = injectCtorExitIfBlock(tryExpr.tryBlock, invariantTokens,
+        deferReturnFlag: Some(flag), usedDeferFlag: Some(tryUsed))
+    let hadTryReturn = tryUsed[0]
+    for (catchBlock in tryExpr.catchBlocks) {
+        let catchInserted = injectCtorExitIfBlock(catchBlock, invariantTokens,
+            deferReturnFlag: Some(flag), usedDeferFlag: Some(tryUsed))
+        if (hadTryReturn) {
+            prependFlagReset(catchBlock, flag)
+        }
+        inserted = inserted || catchInserted
+    }
+    let finallyInserted = injectCtorExitIfBlock(fBlock, invariantTokens)
+    inserted = inserted || finallyInserted
+    if (tryUsed[0]) {
+        if (let Some(outerUsed) <- usedDeferFlag) {
+            outerUsed[0] = true
+        }
+        fBlock.nodes.add(parseExpr(quote(
+            if ($(flag)) {
+                $(flag) = false
+                $(invariantTokens)
+            }
+        )))
+        inserted = true
     }
     inserted
 }

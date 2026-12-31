@@ -80,17 +80,21 @@ class LFUMemoryCache<K, V> <: BaseDoubleLinkedListMemoryCache<K, V> where K <: H
             }
         }
 
+        if (oldCount == newCount && isFirst && !isNotOnly) {
+            return
+        }
+
         var oldPreKey = countMap.get(newCount)
         countMap.add(newCount, key)
         if (oldPreKey.isSome()) {
             super.cacheKeyLinkList.remove(key)
             super.cacheKeyLinkList.appendBefore(key, oldPreKey)
-            if (isFirst && !isNotOnly) {
+            if (isFirst && !isNotOnly && oldCount != newCount) {
                 countMap.remove(oldCount)
             }
         } else {
             if (isFirst) {
-                if (!isNotOnly) {
+                if (!isNotOnly && oldCount != newCount) {
                     countMap.remove(oldCount)
                 }
             } else {
