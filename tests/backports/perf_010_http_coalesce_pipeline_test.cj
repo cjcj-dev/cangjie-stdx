@@ -298,3 +298,227 @@ public class Perf010HttpCoalescePipelineTest {
         }
     }
 }
+
+@Test
+public class Http1ReuseTest {
+    @TestCase
+    public func retainedRequestsAcrossRefills(): Unit {
+        // Some contexts are first accessed after close. Others exercise first
+        // value lookup, expansion to full collections, mutation and draining.
+        let batches = Array<Array<Byte>>(128, { i =>
+            ("POST /test?i=${i} HTTP/1.1\r\nHost: a\r\nContent-Length: 5\r\n" +
+             "Content-Type: application/x-www-form-urlencoded\r\nX-Seq: ${i}\r\n\r\na=123" +
+             "GET /test?i=${i} HTTP/1.1\r\nHost: b\r\nX-Seq: \t \r\nx-SEQ: ${i} \r\n" +
+             "X-Seq: extra\r\nCookie: id=${i}\r\nAuthorization: own-${i}\r\n\r\n" +
+             "PATCH /test HTTP/1.1\r\nHost: c\r\nTransfer-Encoding: chunked\r\nTrailer: X-End\r\n\r\n" +
+             "2\r\nab\r\n1\r\nc\r\n0\r\nX-End: ${i}\r\n\r\n" +
+             "GET /test HTTP/1.1\r\nHost: d\r\n\r\n").toArray()
+        })
+        let sock = CountingPipeSocket(batches)
+        let contexts = ArrayList<HttpContext>()
+        let seenValues = ArrayList<Collection<String>>()
+        let read = Array<Byte>(16, repeat: 0)
+        runMockServer(sock, { ctx =>
+            let n = contexts.size
+            contexts.add(ctx)
+            let req = ctx.request
+            if (n % 4 == 0 && n % 8 == 0) {
+                if (req.form.get("a") != "123") { throw Exception("form body") }
+            }
+            if (n % 4 == 1) {
+                let h = req.headers
+                if (h.getFirst("X-SEQ") != (n / 4).toString()) { throw Exception("first value") }
+                if (n % 8 == 1) {
+                    seenValues.add(h.get("x-seq"))
+                    h.set("X-Private", "retained")
+                }
+                if (contexts[n - 1].request.headers.getFirst("Host") != "a") {
+                    throw Exception("previous request changed")
+                }
+            }
+            if (n % 4 == 2 && n % 8 == 2) {
+                if (req.body.read(read[..1]) != 1 || read[0] != b'a') { throw Exception("chunk") }
+            }
+            ctx.responseBuilder.header("Content-Type", "text/plain").body("ok")
+        })
+        @Assert(contexts.size, batches.size * 4)
+        @Assert(seenValues.size, batches.size / 2)
+        for (values in seenValues) {
+            @Expect(values.size, 2)
+        }
+        for (i in 0..batches.size) {
+            let post = contexts[4 * i].request
+            let get = contexts[4 * i + 1].request
+            let patch = contexts[4 * i + 2].request
+            let empty = contexts[4 * i + 3].responseBuilder.build().request.getOrThrow()
+            @Expect(post.method, "POST")
+            @Expect(post.bodySize, Some(5i64))
+            @Expect(post.body.read(read), 0)
+            @Expect(post.headers.getFirst("X-Seq"), Some(i.toString()))
+            @Expect(get.method, "GET")
+            @Expect(get.url.path, "/test")
+            @Expect(get.form.get("i"), Some(i.toString()))
+            @Expect(get.headers.getFirst("cookie"), Some("id=${i}"))
+            @Expect(get.headers.getFirst("Authorization"), Some("own-${i}"))
+            @Expect(get.headers.getFirst("Content-Length").isNone(), true)
+            @Expect(get.headers.getFirst("X-Private").isSome(), i % 2 == 0)
+            @Expect(get.headers.get("X-Seq").size, 2)
+            @Expect(get.toString().startsWith("GET /test?i=${i} HTTP/1.1\r\n"), true)
+            @Expect(patch.method, "PATCH")
+            @Expect(patch.bodySize, Some(3i64))
+            @Expect(patch.body.read(read), 0)
+            @Expect(patch.trailers.getFirst("X-End"), Some(i.toString()))
+            @Expect(patch.headers.getFirst("Content-Length"), Some("3"))
+            @Expect(empty.method, "GET")
+            @Expect(empty.bodySize, Some(0i64))
+            @Expect(empty.body.read(read), 0)
+            @Expect(empty.form.get("i").isNone(), true)
+            @Expect(empty.trailers.isEmpty(), true)
+            @Expect(empty.headers.toString(), "host: d\r\n\r\n")
+            @Expect(empty.headers.headerMask, HDR_MASK_HOST)
+            @Expect(refEq(empty.headers, get.headers), false)
+            @Expect(refEq(empty, get), false)
+        }
+    }
+
+    @TestCase
+    public func detachedIndexAndMutation(): Unit {
+        let batch = ("GET /test HTTP/1.1\r\nX-One: 11\r\nHost: a\r\nConnection: keep-alive\r\n\r\n" +
+            "GET /test HTTP/1.1\r\nX-Two: 22\r\nHost: b\r\nConnection: keep-alive\r\n\r\n" +
+            "GET /test HTTP/1.1\r\nX-End: 33\r\nHost: c\r\nConnection: close\r\n\r\n").toArray()
+        let sock = CountingPipeSocket([batch])
+        let saved = ArrayList<HttpContext>()
+        runMockServer(sock, { ctx =>
+            saved.add(ctx)
+            ctx.responseBuilder.body("ok")
+        })
+        @Assert(saved.size, 3)
+        let a = saved[0].request
+        let b = saved[1].request
+        let c = saved[2].request
+        @Assert(a.pendingFields.isSome())
+        @Assert(b.pendingFields.isSome())
+        @Expect(a.headers.getFirst("X-ONE"), Some("11"))
+        @Expect(a.headers.getFirst("x-two").isNone(), true)
+        @Expect(b.headers.getFirst("x-two"), Some("22"))
+        @Expect(b.headers.getFirst("x-one").isNone(), true)
+        @Expect(c.isPersistent, false)
+        @Expect(c.headers.getFirst("host"), Some("c"))
+        @Expect(c.isPersistent, false)
+        a.headers.add("X-One", "more")
+        b.headers.set("Connection", "close")
+        c.headers.del("connection")
+        @Expect(a.isPersistent, true)
+        @Expect(b.isPersistent, false)
+        @Expect(c.isPersistent, true)
+        @Expect(a.headers.get("x-one").size, 2)
+        @Expect(HttpRequestBuilder(b).build().headers.getFirst("Host"), Some("b"))
+        @Expect(c.headers.getFirst("X-End"), Some("33"))
+    }
+
+    @TestCase
+    public func generatedLengthViewsAndReset(): Unit {
+        let h = HttpHeaders()
+        h.setGeneratedLength(Int64.Max)
+        @Expect(h.toString(), "content-length: 9223372036854775807\r\n\r\n")
+        @Expect(h.clone().getFirst("content-length"), Some(Int64.Max.toString()))
+        h.setGeneratedLength(123)
+        h.del("Content-Length")
+        @Expect(h.isEmpty(), true)
+        @Expect(h.slot(HDR_CONTENT_LENGTH).isNone(), true)
+        h.setGeneratedLength(9)
+        h.set("content-length", "456")
+        @Expect(h.getFirst("content-length"), Some("456"))
+        h.setGeneratedLength(789)
+        h.reset()
+        @Expect(h.headerMask, 0u64)
+        @Expect(h.slot(HDR_CONTENT_LENGTH).isNone(), true)
+        @Expect(h.simpleResponse(), true)
+    }
+
+    @TestCase
+    public func malformedHeadAfterDeferredResponse(): Unit {
+        for (invalid in ["Host: a\r\nHost: b", "Host: a\r\nContent-Length: invalid", "X-No-Host: yes"]) {
+            let sock = CountingPipeSocket([("GET /test HTTP/1.1\r\nHost: first\r\nCookie: private\r\n\r\n" +
+                "POST /test HTTP/1.1\r\n${invalid}\r\n\r\n" +
+                "GET /test HTTP/1.1\r\nHost: third\r\n\r\n").toArray()])
+            let saved = ArrayList<HttpContext>()
+            runMockServer(sock, { ctx =>
+                saved.add(ctx)
+                ctx.responseBuilder.body("first")
+            })
+            @Assert(saved.size, 1)
+            @Expect(saved[0].request.headers.getFirst("cookie"), Some("private"))
+            @Expect(sock.writtenString().contains("\r\n\r\nfirstHTTP/1.1 400 Bad Request\r\n"), true)
+            @Expect(sock.isClosed(), true)
+        }
+    }
+
+    @TestCase
+    public func statusAndLengthTemplates(): Unit {
+        let codes: Array<UInt16> = [200, 204, 400, 404, 500, 201]
+        for (len in [0, 9, 10, 99, 100, 256, 257, 999, 1000, 9999, 10000, 17000]) {
+            let payload = "p" * len
+            let sock = CountingPipeSocket([("GET /test HTTP/1.1\r\nHost: a\r\n\r\n" * codes.size).toArray()])
+            let saved = ArrayList<HttpResponseBuilder>()
+            runMockServer(sock, { ctx =>
+                let code = codes[saved.size]
+                saved.add(ctx.responseBuilder)
+                ctx.responseBuilder.status(code).header("Content-Type", "text/plain").body(payload)
+            })
+            @Assert(saved.size, codes.size)
+            let wire = sock.writtenString()
+            var pos = 0
+            for (i in 0..codes.size) {
+                let code = codes[i]
+                let status = "HTTP/1.1 ${code} " + STATUS_TEXT.get(code).getOrThrow() + "\r\n"
+                let end = wire.indexOf("\r\n\r\n", pos).getOrThrow()
+                let head = wire[pos..end + 4]
+                @Expect(head.startsWith(status + "connection: keep-alive\r\n"), true)
+                @Expect(head.contains("content-type: text/plain\r\n"), true)
+                let headers = saved[i].build().headers
+                pos = end + 4
+                if (code == 204) {
+                    @Expect(head.contains("content-length:"), false)
+                    @Expect(headers.getFirst("Content-Length").isNone(), true)
+                } else {
+                    @Expect(head.contains("content-length: ${len}\r\n"), true)
+                    @Expect(headers.getFirst("Content-Length"), Some(len.toString()))
+                    @Expect(wire[pos..pos + len], payload)
+                    pos += len
+                }
+            }
+            @Expect(pos, wire.size)
+        }
+    }
+
+    @TestCase
+    public func retainedWriterAndUpgrade(): Unit {
+        let sock = CountingPipeSocket([("GET /test HTTP/1.1\r\nHost: a\r\nX-Old: stream\r\n\r\n" +
+            "GET /test HTTP/1.1\r\nHost: b\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\nNEXT").toArray()])
+        let saved = ArrayList<HttpContext>()
+        let handoff = ArrayList<StreamingSocket>()
+        runMockServer(sock, { ctx =>
+            saved.add(ctx)
+            if (saved.size == 1) {
+                ctx.responseBuilder.header("Content-Length", "3")
+                let writer = HttpResponseWriter(ctx)
+                writer.write("ab".toArray())
+                writer.write("c".toArray())
+            } else {
+                HttpResponseWriter(saved[0]).write("stale".toArray())
+                ctx.responseBuilder.header("Connection", "Upgrade").header("Upgrade", "websocket")
+                handoff.add(upgrade(ctx))
+            }
+        })
+        @Assert(saved.size, 2)
+        @Expect(saved[0].request.headers.getFirst("X-Old"), Some("stream"))
+        @Expect(saved[1].request.headers.getFirst("X-Old").isNone(), true)
+        @Expect(sock.writtenString().contains("\r\n\r\nabcHTTP/1.1 101 Switching Protocols\r\n"), true)
+        let next = Array<Byte>(4, repeat: 0)
+        let peer = handoff[0]
+        @Expect(peer.read(next), 4)
+        @Expect(String.fromUtf8(next), "NEXT")
+        peer.close()
+    }
+}

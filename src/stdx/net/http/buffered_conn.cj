@@ -306,20 +306,6 @@ private unsafe func copyNative(dst: CPointer<Byte>, data: Array<Byte>): Unit {
     }
 }
 
-// Offsets and pre-resolved known header slot ID into a single READ_CHUNK_SIZE window.
-// Scratch contains no references to request data and is overwritten on every scan.
-struct FieldSpan {
-    FieldSpan(let colon: UInt16, let beg: UInt16, let last: UInt16, let end: UInt16, let id: Int8) {}
-
-    // Offsets are relative to start, and end is the largest. None means they do not fit in 16 bits.
-    static func of(start: Int64, colon: Int64, beg: Int64, last: Int64, end: Int64, id: Int64): ?FieldSpan {
-        if (end - start > 0xFFFF) {
-            return None
-        }
-        return FieldSpan(UInt16(colon - start), UInt16(beg - start), UInt16(last - start), UInt16(end - start), Int8(id))
-    }
-}
-
 // Zero-copy parsed HTTP/1.1 request head summary produced in a single byte-slice scan.
 struct ParsedRequestHead {
     ParsedRequestHead(
@@ -545,6 +531,7 @@ class BufferedReader {
                 buf = Array<Byte>(remainingData, repeat: 0)
                 w.copyTo(curRead, buf)
                 curWrite = buf.size
+                probedOffset = -1
                 curRead = 0
             } else {
                 buf = Str.empty.raw
@@ -830,6 +817,17 @@ class BufferedReader {
     // Used to coalesce pipelined responses safely without risking deadlock on
     // partial second requests.
     func hasCompleteBufferedHead(): Bool {
+        if (curRead != probedOffset) {
+            completeHead = scanBufferedHead()
+            probedOffset = curRead
+        }
+        return completeHead
+    }
+
+    private var probedOffset = -1
+    private var completeHead = false
+
+    private func scanBufferedHead(): Bool {
         let rem = remainingData
         if (rem < 16) {
             return false
@@ -1002,6 +1000,7 @@ class BufferedReader {
     }
 
     func reset(): Unit {
+        probedOffset = -1
         curRead = 0
         curWrite = 0
     }
@@ -1447,8 +1446,8 @@ class BufferedConn <: StreamingSocket {
         }
         bufferedWriter.flushStaged()
         if (bufferedReader.tcp.isNone()) {
-            bufferedReader.idle()
             bufferedWriter.releaseWindows()
+            fill()
             return
         }
         if (bufferedWriter.curWrite != 0) {

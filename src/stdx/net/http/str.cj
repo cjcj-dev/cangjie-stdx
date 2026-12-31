@@ -476,6 +476,12 @@ unsafe func nativeHeaderName(ptr: CPointer<Byte>, size: Int64): (Str, Int64) {
 }
 
 interface HeaderBuffer {
+    func appendLength(length: Int64): Unit {
+        append(WIRE_CONTENT_LENGTH_PREFIX)
+        append(length.toString())
+        append(WIRE_CRLF)
+    }
+
     func append(str: String): Unit
     func append(str: Str): Unit
 }

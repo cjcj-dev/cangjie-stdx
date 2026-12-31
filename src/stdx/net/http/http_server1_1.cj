@@ -18,17 +18,12 @@ import stdx.net.tls.common.{TlsConnection, TlsException}
 import stdx.crypto.common.Certificate
 import stdx.encoding.url.URL
 
-private let smallLengths = Array<String>(257, {n => n.toString()})
-private let smallContentLengthLines = Array<Str>(257, {n => Str("content-length: ${n}\r\n")})
 private let WIRE_STATUS_200 = Str("HTTP/1.1 200 OK\r\n")
-private let WIRE_CONN_KEEP_ALIVE = Str("connection: keep-alive\r\n")
+private let WIRE_STATUS_204 = Str("HTTP/1.1 204 No Content\r\n")
+private let WIRE_STATUS_400 = Str("HTTP/1.1 400 Bad Request\r\n")
+private let WIRE_STATUS_404 = Str("HTTP/1.1 404 Not Found\r\n")
+private let WIRE_STATUS_500 = Str("HTTP/1.1 500 Internal Server Error\r\n")
 private let WIRE_CONN_CLOSE = Str("connection: close\r\n")
-private let WIRE_CONTENT_LENGTH_PREFIX = Str("content-length: ")
-private let WIRE_CRLF = Str("\r\n")
-
-private func lengthText(size: Int64): String {
-    if (size >= 0 && size < smallLengths.size) { smallLengths[size] } else { size.toString() }
-}
 
 class HttpServer1 <: ProtocolService {
     var quit = false
@@ -320,9 +315,15 @@ private class ResponseBuffer <: HeaderBuffer {
 
     // Only three-digit codes fit the fixed-width representation.
     func statusLine(version: Protocol, status: UInt16): Unit {
-        if (status == 200u16 && isHttp11(version)) {
-            append(WIRE_STATUS_200)
-            return
+        if (isHttp11(version)) {
+            match (status) {
+                case 200 => return append(WIRE_STATUS_200)
+                case 204 => return append(WIRE_STATUS_204)
+                case 400 => return append(WIRE_STATUS_400)
+                case 404 => return append(WIRE_STATUS_404)
+                case 500 => return append(WIRE_STATUS_500)
+                case _ => ()
+            }
         }
         append(version.toString())
         if (let Some(w) <- head && status >= 100u16 && status <= 999u16 && size + 5 <= w.size) {
@@ -348,26 +349,138 @@ private class ResponseBuffer <: HeaderBuffer {
         append(Str(str))
     }
 
-    public func append(str: Str): Unit {
-        let required = size + str.size
+    private func reserve(required: Int64): Unit {
         if (let Some(w) <- head) {
             if (required > w.size) {
                 let larger = w.grow(size, required)
                 releaseExtra()
                 head = larger
-                larger.copyFrom(size, str.raw)
-            } else {
-                w.copyFrom(size, str.raw)
             }
-            size = required
-            return
         } else if (required > data.size) {
             let larger = Array<Byte>(max(512i64, max(data.size * 2, required)), repeat: 0)
             data.copyTo(larger, 0, 0, size)
             data = larger
         }
-        str.raw.copyTo(data, 0, size, str.size)
+    }
+
+    // Generated lengths are nonnegative. Reserve before taking a native
+    // pointer, then fill backwards into the final coalesced header window.
+    public func appendLength(length: Int64): Unit {
+        append(WIRE_CONTENT_LENGTH_PREFIX)
+        var digits = 1
+        var n = length
+        while (n >= 10) {
+            n /= 10
+            digits++
+        }
+        let end = size + digits
+        reserve(end + 2)
+        n = length
+        var i = end
+        if (let Some(w) <- head) {
+            let p = w.ptr
+            unsafe {
+                do {
+                    i--
+                    p.write(i, b'0' + Byte(n % 10))
+                    n /= 10
+                } while (i > size)
+                p.write(end, CR)
+                p.write(end + 1, LF)
+            }
+        } else {
+            do {
+                i--
+                data[i] = b'0' + Byte(n % 10)
+                n /= 10
+            } while (i > size)
+            data[end] = CR
+            data[end + 1] = LF
+        }
+        size = end + 2
+    }
+
+    public func append(str: Str): Unit {
+        let required = size + str.size
+        reserve(required)
+        if (let Some(w) <- head) {
+            w.copyFrom(size, str.raw)
+        } else {
+            str.raw.copyTo(data, 0, size, str.size)
+        }
         size = required
+    }
+}
+
+// Single-entry pool owned by the serial HTTP/1 reader. Only the fields
+// needed for framing, host validation and persistence are decoded here.
+// Nothing in this object (including the mutable values) reaches user code.
+private class RequestScratch {
+    let headers = HttpHeaders()
+    let request: HttpRequest
+    private let host = HeaderValue("")
+    private let connection = HeaderValue("")
+    private let length = HeaderValue("")
+
+    init() {
+        request = HttpRequest(_headers: headers)
+    }
+
+    func reset(): Unit {
+        request.reset()
+        host._single = ""
+        connection._single = ""
+        length._single = ""
+    }
+
+    // Only offsets and slot IDs are cached. Identical field layouts can share
+    // this immutable index even when every name and value differs.
+    private var layout = Array<FieldSpan>()
+
+    func snapshot(text: String, start: Int64, fields: Array<FieldSpan>, mask: UInt64): RequestFields {
+        if (!sameLayout(fields)) {
+            layout = fields.clone()
+        }
+        return RequestFields(text, start, layout, mask, request.isPersistent)
+    }
+
+    private func sameLayout(fields: Array<FieldSpan>): Bool {
+        if (layout.size != fields.size) {
+            return false
+        }
+        for (i in 0..fields.size) {
+            let a = layout[i]
+            let b = fields[i]
+            if (a.id != b.id || a.colon != b.colon || a.beg != b.beg || a.last != b.last || a.end != b.end) {
+                return false
+            }
+        }
+        return true
+    }
+
+    func prepare(text: String, fields: Array<FieldSpan>, version: Protocol): Bool {
+        request._version = version
+        for (field in fields) {
+            let id = Int64(field.id)
+            let slot = match {
+                case id == HDR_HOST => host
+                case id == HDR_CONNECTION => connection
+                case id == HDR_CONTENT_LENGTH => length
+                case _ => continue
+            }
+            // Preserve the general parser's duplicate handling, normalization
+            // of comma-separated lengths and diagnostics for empty fields.
+            if (field.beg == field.last || !slot._single.isEmpty()) {
+                return false
+            }
+            let value = text[Int64(field.beg)..Int64(field.last)]
+            if (id == HDR_CONTENT_LENGTH && value.contains(",")) {
+                return false
+            }
+            slot._single = value
+            headers.put(Str(headerNames[id]), id, slot)
+        }
+        return true
     }
 }
 
@@ -395,6 +508,10 @@ class HttpEngineConn1 <: HttpEngineConn & BodyProviderConn {
     var shouldClose = false
     var deferPipelineFlush = false
 
+    // Only for draining built-in request providers. Never pass this array
+    // to a user-provided response stream or to an upgraded transport.
+    private var drainBuffer = Str.empty.raw
+    private var requestScratch: ?RequestScratch = None
     private var internalHeaders: ?HttpHeaders = None
 
     func hasBufferedData(): Bool {
@@ -411,6 +528,8 @@ class HttpEngineConn1 <: HttpEngineConn & BodyProviderConn {
 
     func releaseResponseScratch(): Unit {
         responseBuffer.releaseScratch()
+        requestScratch = None
+        drainBuffer = Str.empty.raw
     }
     public prop isReadTimeout: AtomicBool {
         get() {
@@ -499,9 +618,12 @@ class HttpEngineConn1 <: HttpEngineConn & BodyProviderConn {
             } else {
                 readRequestLine()
             }
-            // 2. read headers
+            // 2. Parse only the control fields for ordinary HTTP/1.1 heads.
+            // Both representations go through exactly the same validation.
+            let request = HttpRequest(_method: method, _url: requestTarget, _version: version,
+                _remoteAddr: remoteAddress)
             let headers = if (let Some((text, _, second, _, fields)) <- head) {
-                readOwnedFields(text, second + 11, fields, conn.bufferedReader.lastHeaderMask)
+                requestHeaders(request, text, second + 11, fields, conn.bufferedReader.lastHeaderMask)
             } else {
                 if (readHeaderTimeout != Duration.Max) {
                     readHeaderTimer = setReadHeaderTimout()
@@ -519,10 +641,11 @@ class HttpEngineConn1 <: HttpEngineConn & BodyProviderConn {
                 (length, chunk, !isHttp10(version) && expected100Continue(headers))
             }
 
-            // 3. set body && build request
-            // The parser has already validated the method, target and version.
-            let request = HttpRequest(_method: method, _url: requestTarget, _version: version,
-                _headers: headers, _remoteAddr: remoteAddress)
+            // Never expose the scratch headers to a handler, a body provider
+            // or a retained context. Chunked and Expect use full owned fields.
+            if (request.pendingFields.isNone()) {
+                request._headers = headers
+            }
             request._body = match {
                 case expectContinue => HttpExpectBodyProvider(this, request, chunked, contentLength, readTimer,
                     maxRequestBodySize)
@@ -556,10 +679,27 @@ class HttpEngineConn1 <: HttpEngineConn & BodyProviderConn {
             writeResponse(response)
             // wait for client to finish sending data in flight, and receive response
             sleep(Duration.second)
+        } finally {
+            requestScratch?.reset()
         }
         // Failed to read request, close the connection.
         close()
         return None
+    }
+
+    private func requestHeaders(request: HttpRequest, text: String, start: Int64, fields: Array<FieldSpan>,
+        mask: UInt64): HttpHeaders {
+        const FULL_FIELDS = HDR_MASK_TRANSFER_ENCODING | HDR_MASK_EXPECT | HDR_MASK_TRAILER |
+            HDR_MASK_UPGRADE | HDR_MASK_DUPLICATE_HOST
+        if (isHttp11(request.version) && (mask & FULL_FIELDS) == 0u64 && !logger.enabled(LogLevel.DEBUG)) {
+            let scratch = requestScratch ?? RequestScratch()
+            requestScratch = scratch
+            if (scratch.prepare(text, fields, request.version)) {
+                request.pendingFields = scratch.snapshot(text, start, fields, mask)
+                return scratch.headers
+            }
+        }
+        return readOwnedFields(text, start, fields, mask)
     }
 
     func logExceptionAndCancelTimer(e: Exception, readTimer: HttpTimer, readHeaderTimer: HttpTimer): Unit {
@@ -1305,14 +1445,7 @@ class HttpEngineConn1 <: HttpEngineConn & BodyProviderConn {
             try {
                 buf.statusLine(builder._version, status)
                 buf.append(if (persistent) { WIRE_CONN_KEEP_ALIVE } else { WIRE_CONN_CLOSE })
-                let len = raw.length
-                if (len >= 0 && len < smallContentLengthLines.size) {
-                    buf.append(smallContentLengthLines[len])
-                } else {
-                    buf.append(WIRE_CONTENT_LENGTH_PREFIX)
-                    buf.append(len.toString())
-                    buf.append(WIRE_CRLF)
-                }
+                buf.appendLength(raw.length)
                 buf.append(currentHttpDate().wireDateLineStr)
                 buf.append(WIRE_CRLF)
                 if (status / 100 != 1) {
@@ -1332,7 +1465,7 @@ class HttpEngineConn1 <: HttpEngineConn & BodyProviderConn {
         }
         let headers = supplied.getOrThrow()
         let connection = if (persistent) { "keep-alive" } else { "close" }
-        headers.setResponseFields(connection, currentHttpDate().headerStr, lengthText(raw.length))
+        headers.setResponseFields(connection, currentHttpDate().headerStr, raw.length)
         sendResponse(builder._version, status, headers, body)
     }
 
@@ -1442,7 +1575,7 @@ class HttpEngineConn1 <: HttpEngineConn & BodyProviderConn {
                 return cl
             case (None, Some(cl)) => return cl
             case (Some(bodySize), None) =>
-                response.headers.setKnown(HDR_CONTENT_LENGTH, lengthText(bodySize))
+                response.headers.setGeneratedLength(bodySize)
                 return bodySize
             case (None, None) => throw HttpException("Unknown body size for Content-Length header.")
         }
@@ -1474,8 +1607,10 @@ class HttpEngineConn1 <: HttpEngineConn & BodyProviderConn {
         try {
             // clear request body
             httpLogConn(logger, LogLevel.DEBUG, logConnId, "[HttpEngineConn1#consumeRequest]: start read unfinished body")
-            let trash = Array<Byte>(READ_CHUNK_SIZE, repeat: 0)
-            while (body.read(trash) > 0) {}
+            if (drainBuffer.isEmpty()) {
+                drainBuffer = Array<Byte>(READ_CHUNK_SIZE, repeat: 0)
+            }
+            while (body.read(drainBuffer) > 0) {}
             httpLogConn(logger, LogLevel.DEBUG, logConnId, "[HttpEngineConn1#consumeRequest]: finish read body")
         } catch (e: HttpStatusException) {
             if (!ctx.responseFlushedByUser) {

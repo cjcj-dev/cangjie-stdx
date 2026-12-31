@@ -11,6 +11,9 @@ package stdx.net.http
 import std.collection.*
 import std.math.trailingZeros
 
+// A zero-length array cannot be grown by callers of get().
+private let emptyHeaderValues: Collection<String> = Array<String>()
+
 const HDR_HOST = 0
 const HDR_CONNECTION = 1
 const HDR_CONTENT_LENGTH = 2
@@ -34,10 +37,51 @@ let headerNames = [
 ]
 
 // Join the separator once for every named slot, for both text and wire output.
-private let fieldPrefixes = Array<String>(headerNames.size, {i => headerNames[i] + ": "})
+private let fieldPrefixes = Array<Str>(headerNames.size, {i => Str(headerNames[i] + ": ")})
+let WIRE_CONTENT_LENGTH_PREFIX = Str("content-length: ")
+let WIRE_CONN_KEEP_ALIVE = Str("connection: keep-alive\r\n")
+let WIRE_CRLF = Str("\r\n")
 
 const HOP_FIELDS = (1 << HDR_CONNECTION) | (1 << HDR_PROXY_CONNECTION) | (1 << HDR_KEEP_ALIVE) |
     (1 << HDR_TE) | (1 << HDR_TRANSFER_ENCODING) | (1 << HDR_UPGRADE)
+
+// Offsets and pre-resolved known header slot ID into a single READ_CHUNK_SIZE window.
+// Scratch contains no references to request data and is overwritten on every scan.
+struct FieldSpan {
+    FieldSpan(let colon: UInt16, let beg: UInt16, let last: UInt16, let end: UInt16, let id: Int8) {}
+
+    // Offsets are relative to start, and end is the largest. None means they do not fit in 16 bits.
+    static func of(start: Int64, colon: Int64, beg: Int64, last: Int64, end: Int64, id: Int64): ?FieldSpan {
+        if (end - start > 0xFFFF) {
+            return None
+        }
+        return FieldSpan(UInt16(colon - start), UInt16(beg - start), UInt16(last - start), UInt16(end - start), Int8(id))
+    }
+}
+
+// An owned request head and offsets, never the reader's reusable span window.
+// First-value lookups need neither a map nor normalized extension names.
+// All collection views and mutations use the ordinary, fully expanded slots.
+struct RequestFields {
+    RequestFields(let text: String, let start: Int64, let spans: Array<FieldSpan>,
+        let mask: UInt64, let persistent: Bool) {}
+
+    func first(name: Str): ?String {
+        let id = name.headerId()
+        if (id >= 0 && (mask & (1u64 << UInt64(id))) == 0u64) {
+            return None
+        }
+        var pos = start
+        for (field in spans) {
+            if (Int64(field.id) == id && field.beg < field.last &&
+                (id >= 0 || name == Str(text[pos..Int64(field.colon)]))) {
+                return text[Int64(field.beg)..Int64(field.last)]
+            }
+            pos = Int64(field.end) + 2
+        }
+        return None
+    }
+}
 
 /**
  * HttpHeaders indicates all key-value pairs in the HTTP message field-line.
@@ -60,6 +104,32 @@ const HOP_FIELDS = (1 << HDR_CONNECTION) | (1 << HDR_PROXY_CONNECTION) | (1 << H
 let SET_COOKIE_STR = Str("set-cookie")
 
 public class HttpHeaders <: Iterable<(String, Collection<String>)> {
+    private var pending: ?RequestFields = None
+
+    func initRequestFields(fields: RequestFields): Unit {
+        pending = fields
+        headerMask = fields.mask
+    }
+
+    private func expand(): Unit {
+        let fields = pending ?? return ()
+        pending = None
+        var pos = fields.start
+        for (field in fields.spans) {
+            if (field.beg < field.last) {
+                let value = fields.text[Int64(field.beg)..Int64(field.last)]
+                let id = Int64(field.id)
+                if (id >= 0) {
+                    addKnown(id, value)
+                } else {
+                    let key = fields.text[pos..Int64(field.colon)]
+                    add(Str(stringTable.get(Str(key)) ?? key.toAsciiLower()), id, value)
+                }
+            }
+            pos = Int64(field.end) + 2
+        }
+    }
+
     // VArray cannot hold GC references. Keep the references in the object
     // and walk only populated slots when serializing or clearing headers.
     private var present = 0
@@ -67,6 +137,9 @@ public class HttpHeaders <: Iterable<(String, Collection<String>)> {
     private var overflow: ?HashMap<Str, HeaderValue> = None
     private var host: ?HeaderValue = None
     private var connection: ?HeaderValue = None
+    // Defer the String and collection until a caller actually reads the
+    // generated field. Explicit lengths still go through normal validation.
+    private var generatedLength: Int64 = -1
     private var contentLength: ?HeaderValue = None
     private var transferEncoding: ?HeaderValue = None
     private var contentType: ?HeaderValue = None
@@ -87,6 +160,7 @@ public class HttpHeaders <: Iterable<(String, Collection<String>)> {
     }
 
     func hasAny(mask: Int64): Bool {
+        expand()
         (present & mask) != 0
     }
 
@@ -96,16 +170,31 @@ public class HttpHeaders <: Iterable<(String, Collection<String>)> {
         return !hasAny(SPECIAL)
     }
 
-    func setResponseFields(persistence: String, timestamp: String, length: String): Unit {
+    func setGeneratedLength(length: Int64): Unit {
+        expand()
+        contentLength = None
+        generatedLength = length
+        present |= 1 << HDR_CONTENT_LENGTH
+        headerMask |= HDR_MASK_CONTENT_LENGTH
+    }
+
+    func setResponseFields(persistence: String, timestamp: String, length: Int64): Unit {
+        expand()
         connection = HeaderValue(persistence)
         date = HeaderValue(timestamp)
-        contentLength = HeaderValue(length)
-        let bits = (1 << HDR_CONNECTION) | (1 << HDR_DATE) | (1 << HDR_CONTENT_LENGTH)
+        setGeneratedLength(length)
+        let bits = (1 << HDR_CONNECTION) | (1 << HDR_DATE)
         present |= bits
         headerMask |= UInt64(bits)
     }
 
     func connectionContains(token: String): Bool {
+        if (let Some(fields) <- pending) {
+            if (token == "close") {
+                return !fields.persistent
+            }
+            expand()
+        }
         if (let Some(hv) <- connection) {
             if (hv.isSingle() && (hv.single == "keep-alive" || hv.single == "close")) {
                 return hv.single == token
@@ -122,10 +211,16 @@ public class HttpHeaders <: Iterable<(String, Collection<String>)> {
     }
 
     func slot(id: Int64): ?HeaderValue {
+        expand()
         return match {
             case id == HDR_HOST => host
             case id == HDR_CONNECTION => connection
-            case id == HDR_CONTENT_LENGTH => contentLength
+            case id == HDR_CONTENT_LENGTH =>
+                if (generatedLength >= 0) {
+                    contentLength = HeaderValue(generatedLength.toString())
+                    generatedLength = -1
+                }
+                contentLength
             case id == HDR_TRANSFER_ENCODING => transferEncoding
             case id == HDR_CONTENT_TYPE => contentType
             case id == HDR_ACCEPT => accept
@@ -147,7 +242,9 @@ public class HttpHeaders <: Iterable<(String, Collection<String>)> {
         match {
             case id == HDR_HOST => host = value
             case id == HDR_CONNECTION => connection = value
-            case id == HDR_CONTENT_LENGTH => contentLength = value
+            case id == HDR_CONTENT_LENGTH =>
+                generatedLength = -1
+                contentLength = value
             case id == HDR_TRANSFER_ENCODING => transferEncoding = value
             case id == HDR_CONTENT_TYPE => contentType = value
             case id == HDR_ACCEPT => accept = value
@@ -166,6 +263,7 @@ public class HttpHeaders <: Iterable<(String, Collection<String>)> {
     }
 
     func reset(): Unit {
+        pending = None
         while (present != 0) {
             store(trailingZeros(present), None)
             present &= present - 1
@@ -175,10 +273,12 @@ public class HttpHeaders <: Iterable<(String, Collection<String>)> {
     }
 
     func entries(): HeaderEntriesIterator {
+        expand()
         HeaderEntriesIterator(this, present, overflow?.iterator())
     }
 
     func lookup(name: Str, id: Int64): ?HeaderValue {
+        expand()
         if (id < 0) {
             return overflow?.get(name) ?? None
         }
@@ -186,6 +286,7 @@ public class HttpHeaders <: Iterable<(String, Collection<String>)> {
     }
 
     func put(name: Str, id: Int64, value: HeaderValue): Unit {
+        expand()
         if (id >= 0) {
             store(id, value)
             present |= 1 << id
@@ -201,6 +302,7 @@ public class HttpHeaders <: Iterable<(String, Collection<String>)> {
     }
 
     func remove(name: Str): Unit {
+        expand()
         let id = name.headerId()
         if (id >= 0) {
             store(id, None)
@@ -257,6 +359,7 @@ public class HttpHeaders <: Iterable<(String, Collection<String>)> {
     }
 
     func setKnown(id: Int64, value: String): Unit {
+        expand()
         store(id, HeaderValue(value))
         present |= 1 << id
         headerMask |= 1u64 << UInt64(id)
@@ -293,7 +396,7 @@ public class HttpHeaders <: Iterable<(String, Collection<String>)> {
      * @return collection of values to the specified key, if the specified key does not exist, return empty collection.
      */
     public func get(name: String): Collection<String> {
-        getInternal(name) ?? ArrayList<String>(0)
+        getInternal(name) ?? emptyHeaderValues
     }
 
     /**
@@ -305,6 +408,9 @@ public class HttpHeaders <: Iterable<(String, Collection<String>)> {
      */
     @Frozen
     public func getFirst(name: String): ?String {
+        if (let Some(fields) <- pending) {
+            return fields.first(Str(name))
+        }
         getInternal(name)?.single
     }
 
@@ -333,7 +439,7 @@ public class HttpHeaders <: Iterable<(String, Collection<String>)> {
      */
     @Frozen
     public func isEmpty(): Bool {
-        return present == 0 && (overflow?.isEmpty() ?? true)
+        return pending.isNone() && present == 0 && (overflow?.isEmpty() ?? true)
     }
 
     func toString(): String {
@@ -358,6 +464,7 @@ public class HttpHeaders <: Iterable<(String, Collection<String>)> {
     // serialize headers while skipping the excluded field name
     // (case insensitive), leaving the headers object itself untouched
     func writeTo<T>(buf: T, exclude: String): Unit where T <: HeaderBuffer {
+        expand()
         let hasExclude = !exclude.isEmpty()
         let excludeStr = if (hasExclude) { Str(exclude) } else { Str.empty }
         var bits = present
@@ -367,8 +474,17 @@ public class HttpHeaders <: Iterable<(String, Collection<String>)> {
         }
         while (bits != 0) {
             let id = trailingZeros(bits)
-            buf.append(fieldPrefixes[id])
+            bits &= bits - 1
+            if (id == HDR_CONTENT_LENGTH && generatedLength >= 0) {
+                buf.appendLength(generatedLength)
+                continue
+            }
             let value = slot(id).getOrThrow()
+            if (id == HDR_CONNECTION && value.isSingle() && value.single == "keep-alive") {
+                buf.append(WIRE_CONN_KEEP_ALIVE)
+                continue
+            }
+            buf.append(fieldPrefixes[id])
             if (value.isSingle()) {
                 buf.append(value.single)
             } else if (id == HDR_COOKIE) {
@@ -376,8 +492,7 @@ public class HttpHeaders <: Iterable<(String, Collection<String>)> {
             } else {
                 value.writeTo(buf)
             }
-            buf.append("\r\n")
-            bits &= bits - 1
+            buf.append(WIRE_CRLF)
         }
         if (let Some(custom) <- overflow) {
             for ((n, v) in custom) {

@@ -443,6 +443,9 @@ public class HttpRequest <: ToString {
         var _writeTimeout!: ?Duration = None
     ) {}
 
+    // A retained context or response builder may expose its request for
+    // the first time long after the connection has moved to another head.
+    var pendingFields: ?RequestFields = None
     var requestLine: ?String = None
     private var formRead = false
 
@@ -461,6 +464,7 @@ public class HttpRequest <: ToString {
         _method = "GET"
         _url = None
         _version = http20
+        pendingFields = None
         _headers?.reset()
         _body = HttpEmptyBody.INSTANCE
         _trailers?.reset()
@@ -517,7 +521,16 @@ public class HttpRequest <: ToString {
      */
     public prop headers: HttpHeaders {
         get() {
-            ensureHttpHeaders(_headers, {h => _headers = h})
+            if (let Some(h) <- _headers) {
+                return h
+            }
+            let h = HttpHeaders()
+            if (let Some(fields) <- pendingFields) {
+                h.initRequestFields(fields)
+            }
+            _headers = h
+            pendingFields = None
+            return h
         }
     }
 
@@ -607,6 +620,9 @@ public class HttpRequest <: ToString {
      */
     public prop isPersistent: Bool {
         get() {
+            if (let Some(fields) <- pendingFields) {
+                return fields.persistent
+            }
             if (_headers?.connectionContains("close") ?? false) {
                 return false
             }
@@ -660,7 +676,7 @@ public class HttpRequest <: ToString {
             str.append(_version.toString())
         }
         str.append("\r\n")
-        if (let Some(headers) <- _headers) {
+        if (_headers.isSome() || pendingFields.isSome()) {
             headers.writeTo(str)
         } else {
             str.append("\r\n")
