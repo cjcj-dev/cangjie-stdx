@@ -1,0 +1,3 @@
+# cjpm validates src-dir before running the hook that populates it.
+*
+!.gitignore

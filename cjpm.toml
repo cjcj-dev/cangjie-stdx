@@ -16,31 +16,14 @@
   documentation = "https://gitcode.com/Cangjie/cangjie_stdx"
   repository = "https://gitcode.com/Cangjie/cangjie_stdx.git"
   homepage = "https://gitcode.com/Cangjie/cangjie_stdx"
-  src-dir = "src/stdx"
+  # The pre-build hook selects the packages available on the current target.
+  src-dir = "build/packages"
   output-type = "static"
   compile-option = "-Woff=all"
   exclude = ["third_party/zlib"]
 
 [package.package-configuration."stdx.compress.zlib"]
   compile-option = "-lstdx.compress.zlibFFI"
-
-[package.package-configuration."stdx.compress.tar"]
-  compile-option = "-lstdx.compress.tarFFI"
-
-[package.package-configuration."stdx"]
-  compile-option = "-lcangjie-dynamicLoader-opensslFFI"
-
-[package.package-configuration."stdx.crypto.keys"]
-  compile-option = "-lstdx.crypto.keysFFI -lcangjie-dynamicLoader-opensslFFI"
-
-[package.package-configuration."stdx.crypto.x509"]
-  compile-option = "-lstdx.crypto.x509FFI -lcangjie-dynamicLoader-opensslFFI"
-
-[package.package-configuration."stdx.crypto.digest"]
-  compile-option = "-lcangjie-dynamicLoader-opensslFFI"
-
-[package.package-configuration."stdx.crypto.crypto"]
-  compile-option = "-lcangjie-dynamicLoader-opensslFFI"
 
 # Only stdx.encoding.json contains local-mode syntax, so local mode is enabled for this
 # package alone. cjc rejects local mode together with mock (see cangjie_docs PR 707),
@@ -51,57 +34,61 @@
 [package.package-configuration."stdx.encoding.json.stream"]
   compile-option = "-lstdx.encoding.json.streamFFI"
 
-[package.package-configuration."stdx.net.tls"]
-  compile-option = "-lcangjie-dynamicLoader-opensslFFI -lstdx.net.tlsFFI -lstdx.crypto.keysFFI -lstdx.crypto.x509FFI"
-
-[package.package-configuration."stdx.net.http"]
-  compile-option = "-lcangjie-dynamicLoader-opensslFFI"
-
-# Private flatbuffers for chir/syntax only:
-# pre-build compiles $CANGJIE_HOME/third_party/flatbuffers/cangjie into
-# build-script-cache/flatbuffers-private/ (NOT target/). Users must not depend on flatbuffers.
-# Note: do not wrap -lflatbuffers with --whole-archive here. bin-dependencies already
-# emits -lflatbuffers; a second whole-archive pull causes multiple-definition errors
-# when cjc invokes ld directly (without a -Wl, driver).
-[package.package-configuration."stdx.chir"]
-  compile-option = "-L build-script-cache/flatbuffers-private/flatbuffers -lflatbuffers"
-
-[package.package-configuration."stdx.syntax"]
-  compile-option = "-L build-script-cache/flatbuffers-private/flatbuffers -lflatbuffers"
-
+# cjpm validates package-configuration against the selected source tree. Keep
+# native-only libraries in build.cj's link directives and target dependencies.
+# The target cfg directories set local_mode_api=on for native, local_mode_api=off
+# for Wasm. File defaults allow the SDK driver's explicit --cfg key=value to
+# take precedence; cjc rejects two command-line definitions of the same key.
 [target.x86_64-unknown-linux-gnu]
+  compile-option = "--cfg build/cfg/native"
   link-option = "-L build-script-cache/native/linux_x86_64_cjnative/static -lstdx.fuzzFFI"
   [target.x86_64-unknown-linux-gnu.bin-dependencies.package-option]
     flatbuffers = "./build-script-cache/flatbuffers-private/flatbuffers/flatbuffers.cjo"
 
 [target.aarch64-unknown-linux-gnu]
+  compile-option = "--cfg build/cfg/native"
   link-option = "-L build-script-cache/native/linux_aarch64_cjnative/static -lstdx.fuzzFFI"
   [target.aarch64-unknown-linux-gnu.bin-dependencies.package-option]
     flatbuffers = "./build-script-cache/flatbuffers-private/flatbuffers/flatbuffers.cjo"
 
 [target.aarch64-apple-darwin]
+  compile-option = "--cfg build/cfg/native"
   link-option = "-L build-script-cache/native/darwin_aarch64_cjnative/static -undefined suppress -flat_namespace -lstdx.fuzzFFI"
   [target.aarch64-apple-darwin.bin-dependencies.package-option]
     flatbuffers = "./build-script-cache/flatbuffers-private/flatbuffers/flatbuffers.cjo"
 
 [target.x86_64-apple-darwin]
+  compile-option = "--cfg build/cfg/native"
   link-option = "-L build-script-cache/native/darwin_x86_64_cjnative/static -undefined suppress -flat_namespace -lstdx.fuzzFFI"
   [target.x86_64-apple-darwin.bin-dependencies.package-option]
     flatbuffers = "./build-script-cache/flatbuffers-private/flatbuffers/flatbuffers.cjo"
 
 [target.x86_64-w64-mingw32]
+  compile-option = "--cfg build/cfg/native"
   link-option = "-L build-script-cache/native/windows_x86_64_cjnative/static -lpthread -lws2_32 -lcrypt32"
   [target.x86_64-w64-mingw32.bin-dependencies.package-option]
     flatbuffers = "./build-script-cache/flatbuffers-private/flatbuffers/flatbuffers.cjo"
 
 [target.x86_64-linux-ohos]
   link-option = "-L build-script-cache/native/linux_ohos_x86_64_cjnative/static"
-  compile-option = "-B \"${DEVECO_CANGJIE_HOME}/build-tools/third_party/llvm/bin\" -B \"${DEVECO_OH_NATIVE_HOME}/sysroot/usr/lib/x86_64-linux-ohos\" -L \"${DEVECO_OH_NATIVE_HOME}/sysroot/usr/lib/x86_64-linux-ohos\" -L \"${DEVECO_OH_NATIVE_HOME}/llvm/lib/clang/15.0.4/lib/x86_64-linux-ohos\" -L \"${DEVECO_OH_NATIVE_HOME}/llvm/lib/x86_64-linux-ohos\" --sysroot \"${DEVECO_OH_NATIVE_HOME}/sysroot\""
+  compile-option = "--cfg build/cfg/native -B \"${DEVECO_CANGJIE_HOME}/build-tools/third_party/llvm/bin\" -B \"${DEVECO_OH_NATIVE_HOME}/sysroot/usr/lib/x86_64-linux-ohos\" -L \"${DEVECO_OH_NATIVE_HOME}/sysroot/usr/lib/x86_64-linux-ohos\" -L \"${DEVECO_OH_NATIVE_HOME}/llvm/lib/clang/15.0.4/lib/x86_64-linux-ohos\" -L \"${DEVECO_OH_NATIVE_HOME}/llvm/lib/x86_64-linux-ohos\" --sysroot \"${DEVECO_OH_NATIVE_HOME}/sysroot\""
   [target.x86_64-linux-ohos.bin-dependencies.package-option]
     flatbuffers = "./build-script-cache/flatbuffers-private/flatbuffers/flatbuffers.cjo"
 
 [target.aarch64-linux-ohos]
   link-option = "-L build-script-cache/native/linux_ohos_aarch64_cjnative/static"
-  compile-option = "-B \"${DEVECO_CANGJIE_HOME}/build-tools/third_party/llvm/bin\" -B \"${DEVECO_OH_NATIVE_HOME}/sysroot/usr/lib/aarch64-linux-ohos\" -L \"${DEVECO_OH_NATIVE_HOME}/sysroot/usr/lib/aarch64-linux-ohos\" -L \"${DEVECO_OH_NATIVE_HOME}/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos\" -L \"${DEVECO_OH_NATIVE_HOME}/llvm/lib/aarch64-linux-ohos\" --sysroot \"${DEVECO_OH_NATIVE_HOME}/sysroot\""
+  compile-option = "--cfg build/cfg/native -B \"${DEVECO_CANGJIE_HOME}/build-tools/third_party/llvm/bin\" -B \"${DEVECO_OH_NATIVE_HOME}/sysroot/usr/lib/aarch64-linux-ohos\" -L \"${DEVECO_OH_NATIVE_HOME}/sysroot/usr/lib/aarch64-linux-ohos\" -L \"${DEVECO_OH_NATIVE_HOME}/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos\" -L \"${DEVECO_OH_NATIVE_HOME}/llvm/lib/aarch64-linux-ohos\" --sysroot \"${DEVECO_OH_NATIVE_HOME}/sysroot\""
   [target.aarch64-linux-ohos.bin-dependencies.package-option]
     flatbuffers = "./build-script-cache/flatbuffers-private/flatbuffers/flatbuffers.cjo"
+
+[target.wasm32-wasi]
+  compile-option = "--cfg build/cfg/wasm"
+
+[target.wasm32-js]
+  compile-option = "--cfg build/cfg/wasm"
+
+[target.wasm32-wasip2]
+  compile-option = "--cfg build/cfg/wasm"
+
+[target.wasm32-wasip3]
+  compile-option = "--cfg build/cfg/wasm"

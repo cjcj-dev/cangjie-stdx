@@ -64,6 +64,7 @@ func parentPid(): Int64 {
 }
 
 let NATIVE_ROOT = "build-script-cache/native"
+let PACKAGE_ROOT = "build/packages"
 let FLATBUFFERS_DIR = "build-script-cache/flatbuffers-private/flatbuffers"
 let OPENSSL_FFI = "cangjie-dynamicLoader-opensslFFI"
 let ZLIB_REPOSITORY = "https://gitcode.com/openharmony/third_party_zlib.git"
@@ -178,13 +179,17 @@ func invocation(): Invocation {
     let arguments = cjpmArguments()
     let host = "${hostArch}-${hostOs}"
     let requested = env(["STDX_TARGET", "TARGET"]) ?? optionValue(arguments, "--target") ?? ""
+    // cjpm canonicalizes WASI triples, but the SDK directories and source sets use short names.
+    let target = if (isWasm(requested)) {
+        requested.replace("wasm32-unknown-", "wasm32-").replace("wasm32-wasip1", "wasm32-wasi")
+    } else { requested }
     var targetDir = env(["STDX_TARGET_DIR"]) ?? optionValue(arguments, "--target-dir") ?? "target"
     if (arguments.contains("--mock")) {
         targetDir += "/mock"
     }
     let debug = (getVariable("PROFILE") ?? "") == "debug" || arguments.contains("-g")
-    return Invocation(if (requested.isEmpty()) { host } else { requested }, targetDir,
-        if (debug) { "debug" } else { "release" }, !requested.isEmpty() && requested != host)
+    return Invocation(if (target.isEmpty()) { host } else { target }, targetDir,
+        if (debug) { "debug" } else { "release" }, !target.isEmpty() && target != host)
 }
 
 /* ---------- platform and toolchain ---------- */
@@ -288,7 +293,8 @@ class Toolchain {
         ar = env(["STDX_AR", "CJPM_AR", "AR"]) ?? findTool([prefix + "llvm-ar", "ar"])
         clang = (capture(cc, ["--version"]) ?? "").contains("clang")
         if (clang && call.cross) {
-            targetFlags.add("--target=" + (if (target == "wasm32-js") { "wasm32-wasi" } else { target }))
+            let preview1 = target == "wasm32-wasi" || target == "wasm32-js"
+            targetFlags.add("--target=" + (if (preview1) { "wasm32-wasip1" } else { target }))
         }
         let sysroot = sysrootFor(target)
         if (!sysroot.isEmpty()) {
@@ -634,7 +640,9 @@ class Staging {
         platform = platformDirectory(call.target)
         root = "${call.targetDir}/${platform}"
         native = "${NATIVE_ROOT}/${platform}"
-        let triple = if (call.cross) { "/" + call.target } else { "" }
+        let triple = if (call.target.startsWith("wasm32-wasi")) {
+            "/" + call.target.replace("wasm32-", "wasm32-unknown-")
+        } else if (call.cross) { "/" + call.target } else { "" }
         compiled = "${call.targetDir}${triple}/${call.profile}/stdx"
     }
 
@@ -649,7 +657,8 @@ class Staging {
         match (name) {
             case "libstdx.compress.tar.a" => ["libstdx.compress.tarFFI.a"]
             case "libstdx.compress.zlib.a" => ["libstdx.compress.zlibFFI.a"]
-            case "libstdx.crypto.crypto.a" | "libstdx.crypto.digest.a" | "libstdx.net.http.a" => ["lib${OPENSSL_FFI}.a"]
+            case "libstdx.crypto.crypto.a" | "libstdx.crypto.digest.a" | "libstdx.net.http.a" =>
+                if (isWasm(call.target)) { [name.removeSuffix(".a") + "FFI.a"] } else { ["lib${OPENSSL_FFI}.a"] }
             case "libstdx.crypto.keys.a" => ["libstdx.crypto.keysFFI.a"]
             case "libstdx.crypto.x509.a" => ["libstdx.crypto.x509FFI.a"]
             case "libstdx.net.tls.a" => ["libstdx.net.tlsFFI.a"]
@@ -768,9 +777,11 @@ class Staging {
     // The compiler loads these two as plugins, so they exist only as shared libraries.
     private func buildAspectPlugins(staticDir: String, strongDir: String, dynamicDir: String): Unit {
         let compiler = sdkHome() + "/bin/cjc" + (if (isWin) { ".exe" } else { "" })
+        // As for the packages, use cjc's default optimization: forcing -O2 here can
+        // leave weave_aspects referencing private std.fs symbols across the DSO boundary.
         for (name in ["collect_aspects", "weave_aspects"]) {
             let arguments = ArrayList<String>(["--package", "src/stdx/aspect_cj/plugins/" + name, "--output-type=dylib",
-                "-O2", "--import-path", dynamicDir, "-L", dynamicDir, "-lstdx.aspect_cj", "-lstdx.chir", "-lstdx.plugin.manager",
+                "--import-path", dynamicDir, "-L", dynamicDir, "-lstdx.aspect_cj", "-lstdx.chir", "-lstdx.plugin.manager",
                 "-o", "${dynamicDir}/libstdx.${name}${sharedSuffix(call.target)}"])
             if (call.target != "${hostArch}-${hostOs}") {
                 arguments.add("--target=" + call.target)
@@ -828,8 +839,74 @@ class Staging {
 
 /* ---------- hooks ---------- */
 
+func cleanPackages(): Unit {
+    for (entry in Directory.readFrom(PACKAGE_ROOT)) {
+        if (entry.name != ".gitignore") {
+            remove(entry.path, recursive: true)
+        }
+    }
+}
+
+// Match cjpm discovery: a directory without its own .cj files is not a package,
+// and neither are its children (e.g. the separately built aspect plugins).
+func copyPackage(pkg: String, target: String): Unit {
+    let source = "src/stdx/${pkg}"
+    let dest = "${PACKAGE_ROOT}/${pkg}"
+    var found = false
+    for (file in listFiles(source)) {
+        if (!file.endsWith(".cj") || (target == "wasm32-js" && file == "tar_gzip.cj")) {
+            continue
+        }
+        if (!found) {
+            ensureDirectory(dest)
+            found = true
+        }
+        copy("${source}/${file}", to: "${dest}/${file}")
+    }
+    if (found && !isWasm(target)) {
+        for (entry in Directory.readFrom(source)) {
+            if (entry.isDirectory()) {
+                copyPackage(if (pkg.isEmpty()) { entry.name } else { "${pkg}/${entry.name}" }, target)
+            }
+        }
+    }
+}
+
+// cjpm scans every subpackage of src-dir; package.exclude only filters bundles.
+// Use the guest package set from build/libs/WasmStdxPackages.cmake.
+func preparePackages(target: String): Unit {
+    cleanPackages()
+    if (!isWasm(target)) {
+        copyPackage("", target)
+        return
+    }
+    let packages = ArrayList<String>(["", "actors", "compress", "compress/zlib", "crypto", "crypto/common",
+        "crypto/crypto", "crypto/digest", "effect", "encoding", "encoding/base64", "encoding/hex", "encoding/json",
+        "encoding/json/stream", "encoding/url", "log", "logger", "serialization", "serialization/serialization",
+        "string_intern", "unittest"])
+    if (target != "wasm32-js") {
+        packages.add(all: ["compress/tar", "unittest/data"])
+    }
+    if (target == "wasm32-wasip2" || target == "wasm32-wasip3") {
+        packages.add("net")
+        let http = PACKAGE_ROOT + "/net/http"
+        ensureDirectory(http)
+        for (file in ["constants", "exception", "http_body", "http_enum", "http_header", "http_request",
+            "http_response", "http_status_code", "message_utils", "str"]) {
+            copy("src/stdx/net/http/${file}.cj", to: "${http}/${file}.cj")
+        }
+        copy("src/${target.removePrefix("wasm32-")}/net/http/client.cj", to: "${http}/client.cj")
+    }
+    for (pkg in packages) {
+        copyPackage(pkg, target)
+    }
+}
+
 func printDirectives(call: Invocation, units: Array<NativeUnit>): Unit {
     println("cjpm::rerun-if-changed=build.cj")
+    println("cjpm::rerun-if-changed=build/cfg")
+    println("cjpm::rerun-if-changed=src")
+    println("cjpm::rerun-if-changed=${PACKAGE_ROOT}")
     println("cjpm::rerun-if-changed=schema/StdxSyntaxFormat.fbs")
     for (name in ["STDX_TARGET", "STDX_CC", "STDX_CXX", "STDX_AR", "STDX_SYSROOT", "CC", "CXX", "OPENSSL_INCLUDE_DIR",
         "OPENSSL_ROOT_DIR", "STDX_ZLIB_SOURCE_DIR", "CANGJIE_HOME"]) {
@@ -857,9 +934,12 @@ func preBuild(): Int64 {
     if ((getVariable("STDX_NATIVE_ONLY") ?? "") == "1") {
         return 0
     }
-    // cjpm compiles chir/syntax right after this stage, so their generated sources must exist now.
-    let generated = generateFlatbuffersCjSources()
-    return if (generated != 0) { generated } else { buildPrivateFlatbuffers() }
+    // Even for cross builds cjpm verifies the host's bin-dependencies.
+    if (buildPrivateFlatbuffers() != 0 || (!isWasm(call.target) && generateFlatbuffersCjSources() != 0)) {
+        return 1
+    }
+    preparePackages(call.target)
+    return 0
 }
 
 func postBuild(): Int64 {
@@ -869,6 +949,7 @@ func postBuild(): Int64 {
 }
 
 func preClean(): Int64 {
+    cleanPackages()
     for (path in [NATIVE_ROOT, "build-script-cache/flatbuffers-private", "src/stdx/syntax/StdxSyntaxFormat_generated.cj",
         "src/stdx/chir/StdxChirFormat_generated.cj"]) {
         if (exists(path)) {
