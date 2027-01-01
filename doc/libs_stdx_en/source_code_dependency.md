@@ -74,9 +74,6 @@ Cross-compilation command: cjpm build --target aarch64-linux-ohos or cjpm build 
 
 Since stdx needs to pull and compile external open-source C libraries, and there are also packages involving C interoperability, the current build has some additional dependencies (except when using DevEco Studio, which comes with the following tools). Please prepare the following dependencies in advance and configure the environment variables.
 
-- python: > 3.7
-- cmake: >= 3.16.5 且 < 4
-- ninja: >1.10
 - openssl: >= 3 (The environment variable OPENSSL_ROOT_DIR needs to be configured to point to the root directory of the OpenSSL installation)
 - clang: >= 15.0.4 且 < 16 (Linux or macOS)
 - mingw-w64 (Windows) [Download link](https://github.com/niXman/mingw-builds-binaries/releases/download/12.2.0-rt_v10-rev2/x86_64-12.2.0-release-posix-seh-msvcrt-rt_v10-rev2.7z)
@@ -100,5 +97,5 @@ Since stdx needs to pull and compile external open-source C libraries, and there
 ## Common Issues
 
 - **Cannot find OPENSSL**: Please check if the environment variable OPENSSL_ROOT_DIR is configured, and if the lib directory under OPENSSL_ROOT_DIR contains the openssl dynamic library.
-- **zlib compilation fails**: First check if the third_party/zlib directory contains zlib source files. If not, it is a code pull failure. Please check the network connection. If it is present, please check if the cmake version is compatible (>= 3.16.5 and < 4).
+- **zlib compilation fails**: First check if the third_party/zlib directory contains zlib source files. If not, it is a code pull failure. Please check the network connection.
 - **undefined reference to `CJ_XXX`**: Either depend on the stdx dynamic library or manually add compile-option `-lstdx.encoding.jsonFFI -lstdx.encoding.json.streamFFI -lstdx.compress.zlibFFI -lstdx.compress.tarFFI -lstdx.crypto.keysFFI -lstdx.crypto.x509FFI -lstdx.net.tlsFFI -lcangjie-dynamicLoader-opensslFFI` to the project's cjpm.toml file.

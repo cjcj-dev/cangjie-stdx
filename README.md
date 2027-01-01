@@ -20,36 +20,28 @@ Use a matching Cangjie SDK with the FlatBuffers tools and CHIR schema. API and A
 
 ### Linux x86_64
 
-Install Python 3, CMake, Ninja, Clang and the OpenSSL 3 development files. Run these commands from the repository root, adjusting the SDK and OpenSSL paths for your installation.
+Install Clang and the OpenSSL 3 development files. Then run `cjpm build` from the repository root:
 
 ```bash
 source /path/to/cangjie/envsetup.sh
-cjc --version
-python3 build.py clean
-python3 build.py build -t release --include="$CANGJIE_HOME/include" \
-    --target-lib=/usr/lib/x86_64-linux-gnu \
-    --build-args=--experimental --build-args=--enable-local-mode \
-    --build-args=--cfg --build-args=local_mode_api=on --jobs 6
-python3 build.py install
+cjpm build
 ```
 
-The default install directory is `target/linux_x86_64_cjnative/`. Run `python3 build.py build --help` for other options.
+[build.cj](build.cj) compiles the native code and, after the Cangjie packages are built, writes the SDK layout to `target/linux_x86_64_cjnative/`: `static/stdx`, `static-static-link-extern/stdx` and `dynamic/stdx`. These environment variables change its inputs:
 
-### Cross-compile for Apple platforms from Linux
+| Variable | Purpose |
+| --- | --- |
+| `OPENSSL_INCLUDE_DIR`, `OPENSSL_ROOT_DIR` | OpenSSL 3 headers. Without them, pkg-config and the standard paths are searched |
+| `STDX_ZLIB_SOURCE_DIR` | zlib source tree. Without it, `third_party/zlib` is used, or the pinned revision is fetched with git |
+| `STDX_CC`, `STDX_CXX`, `STDX_AR` | Native toolchain. Without them, `CC`, `CXX` and `AR` are used, then clang |
+| `STDX_SYSROOT` | Sysroot for cross builds |
+| `STDX_TARGET`, `STDX_TARGET_DIR` | Target triple and output directory, if they can't be read from the cjpm command line (always on Windows) |
 
-To build for macOS on Linux, copy a macOS SDK and an OpenSSL 3 built for the target to the Linux host. `CANGJIE_HOME` and `STDX_HOST_CANGJIE_HOME` name a Linux SDK that also contains the target standard library. LLVM with `clang`, `ld64.lld` and the LLVM binary tools is required:
+### Cross builds
 
-```shell
-python3 build.py build -t release --target darwin-aarch64 --target-toolchain=<LLVM bin directory> --target-sysroot=<path of MacOSX.sdk> --target-lib=<openssl lib directory for macOS>
-```
-
-Use `--target darwin-x86_64` for Intel Macs. Without `--target-toolchain`, `CC` and `CXX` select the compiler. `CMAKE_AR`, `CMAKE_RANLIB`, `CMAKE_STRIP`, `CMAKE_INSTALL_NAME_TOOL` and `CMAKE_LINKER` in the environment override individual tools. `OPENSSL_ROOT_DIR` can replace `--target-lib`. The `ios-*` targets accept an iOS SDK in the same way.
+`build.cj` selects sources and flags for Linux, macOS, Windows, OpenHarmony and WASI triples, for example `cjpm build --target wasm32-wasi`. Only the Linux x86_64 build has been run end to end.
 
 ### Using cjpm
-
-Use [build.py](build.py) for the release package. Running `cjpm build` at the repository root currently fails on missing types in `stdx.unittest.concurrent`. CJPM applications can use the installed libraries as shown below.
-
-For source builds, CJPM runs [build.cj](build.cj), which invokes [cjpm_build.py](cjpm_build.py). See the [build dependencies](doc/libs_stdx_en/source_code_dependency.md#dependencies).
 
 When building stdx with cjpm, only `stdx.encoding.json` enables local mode because it uses local-mode syntax. Since the compiler rejects local mode with mock enabled, cjpm compiles this package with `--mock=off` even during `cjpm build --mock` or `cjpm test`. You can mock classes in other packages, but not in `stdx.encoding.json`.
 
