@@ -20,36 +20,28 @@
 
 ### Linux x86_64
 
-安装 Python 3、CMake、Ninja、Clang 和 OpenSSL 3 开发包后，在仓库根目录运行以下命令。请根据实际安装位置调整 SDK 和 OpenSSL 路径。
+安装 Clang 和 OpenSSL 3 开发包后，在仓库根目录运行 `cjpm build`：
 
 ```bash
 source /path/to/cangjie/envsetup.sh
-cjc --version
-python3 build.py clean
-python3 build.py build -t release --include="$CANGJIE_HOME/include" \
-    --target-lib=/usr/lib/x86_64-linux-gnu \
-    --build-args=--experimental --build-args=--enable-local-mode \
-    --build-args=--cfg --build-args=local_mode_api=on --jobs 6
-python3 build.py install
+cjpm build
 ```
 
-默认安装目录为 `target/linux_x86_64_cjnative/`。运行 `python3 build.py build --help` 查看其他选项。
+[build.cj](build.cj) 编译原生代码，并在仓颉包构建完成后把 SDK 目录写入 `target/linux_x86_64_cjnative/`：`static/stdx`、`static-static-link-extern/stdx` 和 `dynamic/stdx`。可用以下环境变量调整输入：
 
-### 从 Linux 交叉编译到 Apple 平台
+| 变量 | 用途 |
+| --- | --- |
+| `OPENSSL_INCLUDE_DIR`、`OPENSSL_ROOT_DIR` | OpenSSL 3 头文件。未设置时依次查找 pkg-config 和标准路径 |
+| `STDX_ZLIB_SOURCE_DIR` | zlib 源码目录。未设置时使用 `third_party/zlib`，否则用 git 获取固定版本 |
+| `STDX_CC`、`STDX_CXX`、`STDX_AR` | 原生工具链。未设置时使用 `CC`、`CXX`、`AR`，然后是 clang |
+| `STDX_SYSROOT` | 交叉构建的 sysroot |
+| `STDX_TARGET`、`STDX_TARGET_DIR` | 无法从 cjpm 命令行读取时（Windows 上总是如此）指定目标三元组和输出目录 |
 
-在 Linux 上构建 macOS 版本时，需要将 macOS SDK 和目标平台的 OpenSSL 3 复制到 Linux 主机。`CANGJIE_HOME` 和 `STDX_HOST_CANGJIE_HOME` 指向同时包含目标平台标准库的 Linux SDK。还需要 LLVM 的 `clang`、`ld64.lld` 和二进制工具：
+### 交叉构建
 
-```shell
-python3 build.py build -t release --target darwin-aarch64 --target-toolchain=<LLVM bin 目录> --target-sysroot=<MacOSX.sdk 路径> --target-lib=<macOS 版 openssl lib 目录>
-```
-
-Intel Mac 使用 `--target darwin-x86_64`。未指定 `--target-toolchain` 时，由 `CC` 和 `CXX` 选择编译器。环境变量 `CMAKE_AR`、`CMAKE_RANLIB`、`CMAKE_STRIP`、`CMAKE_INSTALL_NAME_TOOL` 和 `CMAKE_LINKER` 可分别覆盖对应工具。`OPENSSL_ROOT_DIR` 可代替 `--target-lib`。`ios-*` 目标以同样方式接受 iOS SDK。
+`build.cj` 会按 Linux、macOS、Windows、OpenHarmony 和 WASI 三元组选择源文件和编译选项，例如 `cjpm build --target wasm32-wasi`。目前只有 Linux x86_64 完整构建并验证过。
 
 ### 使用 cjpm
-
-请使用 [build.py](build.py) 构建发布包。当前在仓库根目录执行 `cjpm build` 会因 `stdx.unittest.concurrent` 缺少类型定义而失败。使用 CJPM 的应用可以按下文示例导入已安装的库。
-
-从源码构建时，CJPM 通过 [build.cj](build.cj) 调用 [cjpm_build.py](cjpm_build.py)。所需工具见[构建依赖](doc/libs_stdx/source_code_dependency.md#依赖)。
 
 使用 cjpm 构建 stdx 时，只有 `stdx.encoding.json` 包使用了 local mode 语法并开启该模式。由于编译器不允许同时开启 local mode 和 mock，即使执行 `cjpm build --mock` 或 `cjpm test`，cjpm 也会使用 `--mock=off` 编译该包。因此，其他包中的类仍可被 mock，`stdx.encoding.json` 中的类无法被 mock。
 
