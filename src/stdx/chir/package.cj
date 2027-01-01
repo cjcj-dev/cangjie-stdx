@@ -41,6 +41,7 @@ public enum AccessLevel <: ToString {
  * It also has an access level that controls the visibility of its contents.
  */
 public class Package <: ToString {
+    internal let _context = CHIRContext.begin()
     internal var _classDefs = ArrayList<ClassLikeDef>()
     internal var _enumDefs = ArrayList<EnumDef>()
     internal var _extendDefs = ArrayList<ExtendDef>()
@@ -459,7 +460,7 @@ public class Package <: ToString {
     }
 
     private func createClassDef(identifier: String, srcCodeName: String, isClass: Bool, genericTypeParams: Array<GenericType>): ClassLikeDef {
-        let temp = ClassLikeDef(GLOBAL_SYMBOL_PREFIX + identifier, srcCodeName, _name, isClass)
+        let temp = _context.run({ => ClassLikeDef(GLOBAL_SYMBOL_PREFIX + identifier, srcCodeName, _name, isClass) })
         if (!genericTypeParams.isEmpty()) {
             temp._attributes.setAttr(Attribute.Generic, true)
         }
@@ -470,7 +471,7 @@ public class Package <: ToString {
     }
 
     private func createEnumDef(identifier: String, srcCodeName: String, isExhaustive: Bool, genericTypeParams: Array<GenericType>): EnumDef {
-        let temp = EnumDef(GLOBAL_SYMBOL_PREFIX + identifier, srcCodeName, _name, !isExhaustive)
+        let temp = _context.run({ => EnumDef(GLOBAL_SYMBOL_PREFIX + identifier, srcCodeName, _name, !isExhaustive) })
         if (!genericTypeParams.isEmpty()) {
             temp._attributes.setAttr(Attribute.Generic, true)
         }
@@ -481,7 +482,9 @@ public class Package <: ToString {
     }
 
     private func createExtendDef(identifier: String, extendedType: Type, genericTypeParams: Array<GenericType>): ExtendDef {
-        let temp = ExtendDef(GLOBAL_SYMBOL_PREFIX + identifier, _name, extendedType, ArrayList<GenericType>.of(genericTypeParams))
+        let temp = _context.run({ =>
+            ExtendDef(GLOBAL_SYMBOL_PREFIX + identifier, _name, extendedType, ArrayList<GenericType>.of(genericTypeParams))
+        })
         if (!genericTypeParams.isEmpty()) {
             temp._attributes.setAttr(Attribute.Generic, true)
         }
@@ -495,7 +498,7 @@ public class Package <: ToString {
     }
 
     private func createStructDef(identifier: String, srcCodeName: String, genericTypeParams: Array<GenericType>): StructDef {
-        let temp = StructDef(GLOBAL_SYMBOL_PREFIX + identifier, srcCodeName, _name)
+        let temp = _context.run({ => StructDef(GLOBAL_SYMBOL_PREFIX + identifier, srcCodeName, _name) })
         if (!genericTypeParams.isEmpty()) {
             temp._attributes.setAttr(Attribute.Generic, true)
         }

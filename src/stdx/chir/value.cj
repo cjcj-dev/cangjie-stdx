@@ -1511,7 +1511,6 @@ sealed abstract class LiteralValue <: Value & Equatable<LiteralValue> {
  * Public definition of BoolLiteral.
  */
 public class BoolLiteral <: LiteralValue & Equatable<BoolLiteral> {
-    private static var CACHE = ArrayList<BoolLiteral>()
     internal let _value: Bool
 
     /**
@@ -1522,11 +1521,6 @@ public class BoolLiteral <: LiteralValue & Equatable<BoolLiteral> {
         get() {
             return _value
         }
-    }
-
-    static init() {
-        CACHE.add(BoolLiteral(BoolType.get(), false))
-        CACHE.add(BoolLiteral(BoolType.get(), true))
     }
 
     private init(ty: BoolType, value: Bool) {
@@ -1541,11 +1535,8 @@ public class BoolLiteral <: LiteralValue & Equatable<BoolLiteral> {
      * @return The `BoolLiteral` result.
      */
     public static func get(value: Bool): BoolLiteral {
-        if (value) {
-            return CACHE[1]
-        } else {
-            return CACHE[0]
-        }
+        let ctx = CHIRContext.current()
+        return ctx.intern(ctx.boolLiterals, value, { => BoolLiteral(BoolType.get(), value) })
     }
 
     /**
@@ -1574,7 +1565,6 @@ public class BoolLiteral <: LiteralValue & Equatable<BoolLiteral> {
  * Public definition of FloatLiteral.
  */
 public class FloatLiteral <: LiteralValue & Equatable<FloatLiteral> {
-    private static var CACHE = HashMap<FloatType, HashMap<Float64, FloatLiteral>>()
     internal let _value: Float64
 
     /**
@@ -1600,18 +1590,8 @@ public class FloatLiteral <: LiteralValue & Equatable<FloatLiteral> {
      * @return The `FloatLiteral` result.
      */
     public static func get(ty: FloatType, value: Float64): FloatLiteral {
-        if (let Some(floatTypes) <- CACHE.get(ty)) {
-            if (let Some(literal) <- floatTypes.get(value)) {
-                return literal
-            } else {
-                let newLiteral = FloatLiteral(ty, value)
-                floatTypes[value] = newLiteral
-                return newLiteral
-            }
-        }
-        let newLiteral = FloatLiteral(ty, value)
-        CACHE[ty] = HashMap<Float64, FloatLiteral>((value, newLiteral))
-        return newLiteral
+        let ctx = ty._context
+        return ctx.intern(ctx.floatLiterals, ty, value, { => FloatLiteral(ty, value) })
     }
 
     /**
@@ -1640,7 +1620,6 @@ public class FloatLiteral <: LiteralValue & Equatable<FloatLiteral> {
  * Public definition of IntLiteral.
  */
 public class IntLiteral <: LiteralValue & Equatable<IntLiteral> {
-    private static var CACHE = HashMap<IntType, HashMap<UInt64, IntLiteral>>()
     internal let _value: UInt64
 
     /**
@@ -1676,18 +1655,8 @@ public class IntLiteral <: LiteralValue & Equatable<IntLiteral> {
      * @return The `IntLiteral` result.
      */
     public static func get(ty: IntType, value: UInt64): IntLiteral {
-        if (let Some(intTypes) <- CACHE.get(ty)) {
-            if (let Some(literal) <- intTypes.get(value)) {
-                return literal
-            } else {
-                let newLiteral = IntLiteral(ty, value)
-                intTypes[value] = newLiteral
-                return newLiteral
-            }
-        }
-        let newLiteral = IntLiteral(ty, value)
-        CACHE[ty] = HashMap<UInt64, IntLiteral>((value, newLiteral))
-        return newLiteral
+        let ctx = ty._context
+        return ctx.intern(ctx.intLiterals, ty, value, { => IntLiteral(ty, value) })
     }
 
     /**
@@ -1725,8 +1694,6 @@ public class IntLiteral <: LiteralValue & Equatable<IntLiteral> {
  * Public definition of NullLiteral.
  */
 public class NullLiteral <: LiteralValue & Equatable<NullLiteral> {
-    private static var CACHE = HashMap<Type, NullLiteral>()
-
     private init(ty: Type) {
         super(ty, LiteralKind.NullLit)
         this._hashCode = calculateHashCode()
@@ -1738,12 +1705,8 @@ public class NullLiteral <: LiteralValue & Equatable<NullLiteral> {
      * @return The `NullLiteral` result.
      */
     public static func get(ty: Type): NullLiteral {
-        if (let Some(literal) <- CACHE.get(ty)) {
-            return literal
-        }
-        let newLiteral = NullLiteral(ty)
-        CACHE[ty] = newLiteral
-        return newLiteral
+        let ctx = ty._context
+        return ctx.intern(ctx.nullLiterals, ty, { => NullLiteral(ty) })
     }
 
     /**
@@ -1772,7 +1735,6 @@ public class NullLiteral <: LiteralValue & Equatable<NullLiteral> {
  * Public definition of RuneLiteral.
  */
 public class RuneLiteral <: LiteralValue & Equatable<RuneLiteral> {
-    private static var CACHE = HashMap<Rune, RuneLiteral>()
     internal let _value: Rune
 
     /**
@@ -1797,12 +1759,8 @@ public class RuneLiteral <: LiteralValue & Equatable<RuneLiteral> {
      * @return The `RuneLiteral` result.
      */
     public static func get(value: Rune): RuneLiteral {
-        if (let Some(literal) <- CACHE.get(value)) {
-            return literal
-        }
-        let newLiteral = RuneLiteral(RuneType.get(), value)
-        CACHE[value] = newLiteral
-        return newLiteral
+        let ctx = CHIRContext.current()
+        return ctx.intern(ctx.runeLiterals, value, { => RuneLiteral(RuneType.get(), value) })
     }
 
     /**
@@ -1831,7 +1789,6 @@ public class RuneLiteral <: LiteralValue & Equatable<RuneLiteral> {
  * Public definition of StringLiteral.
  */
 public class StringLiteral <: LiteralValue & Equatable<StringLiteral> {
-    private static var CACHE = HashMap<String, StringLiteral>()
     internal let _value: String
 
     /**
@@ -1857,12 +1814,8 @@ public class StringLiteral <: LiteralValue & Equatable<StringLiteral> {
      * @return The `StringLiteral` result.
      */
     public static func get(ty: Type, value: String): StringLiteral {
-        if (let Some(literal) <- CACHE.get(value)) {
-            return literal
-        }
-        let newLiteral = StringLiteral(ty, value)
-        CACHE[value] = newLiteral
-        return newLiteral
+        let ctx = ty._context
+        return ctx.intern(ctx.stringLiterals, ty, value, { => StringLiteral(ty, value) })
     }
 
     /**
@@ -1891,8 +1844,6 @@ public class StringLiteral <: LiteralValue & Equatable<StringLiteral> {
  * Public definition of UnitLiteral.
  */
 public class UnitLiteral <: LiteralValue & Equatable<UnitLiteral> {
-    private static let unitLit = UnitLiteral(UnitType.get())
-
     private init(ty: UnitType) {
         super(ty, LiteralKind.UnitLit)
         this._hashCode = calculateHashCode()
@@ -1903,7 +1854,15 @@ public class UnitLiteral <: LiteralValue & Equatable<UnitLiteral> {
      * @return The `UnitLiteral` result.
      */
     public static func get(): UnitLiteral {
-        return unitLit
+        let ctx = CHIRContext.current()
+        synchronized(ctx.lock) {
+            if (let Some(literal) <- ctx.unitLiteral) {
+                return literal
+            }
+            let literal = UnitLiteral(UnitType.get())
+            ctx.unitLiteral = literal
+            return literal
+        }
     }
 
     /**

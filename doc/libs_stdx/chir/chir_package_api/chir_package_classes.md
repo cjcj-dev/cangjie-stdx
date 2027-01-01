@@ -5097,6 +5097,8 @@ public init(name: String, accessLevel: AccessLevel)
 
 功能：创建空包，指定逻辑包名与 [AccessLevel](chir_package_enums.md#enum-accesslevel)。
 
+创建或反序列化包会在当前线程开启新的驻留作用域。请先创建包，再调用类型和字面量工厂。不接收类型或定义的工厂使用当前作用域；从已有类型或定义派生的类型沿用其作用域。
+
 参数：
 
 - name: String - 包名。
@@ -25381,7 +25383,7 @@ public func deserializePackage(root: CPointer<UInt8>, length: Int64): Package
 public func freeSerializedMemory(): Unit
 ```
 
-功能：释放上次序列化产生的共享 FlatBuffers 构建器状态。
+功能：释放当前线程最近一次尚未释放的序列化结果。请按序列化的逆序为每个结果调用一次。其他尚未释放的缓冲区仍然有效。
 
 ## func addRefIfFuncIsMutOrClass(Type, Function)
 

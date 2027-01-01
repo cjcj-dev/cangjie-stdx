@@ -13,28 +13,40 @@ import flatbuffers.*
 
 const CHIR_FILE_IDENTIFIER = "CR01"
 
-let fbBuilder = Builder(0)
+// The C ABI has no release token. Keep nested results pinned in caller order.
+private let serializedResults = ThreadLocal<ArrayList<CPointerHandle<UInt8>>>()
 
 /**
- * Resets the shared FlatBuffers builder state produced by the last serialization.
+ * Releases the most recent outstanding result on this thread, if any.
  */
 @C
 public func freeSerializedMemory(): Unit {
-    fbBuilder.reset()
+    if (let Some(results) <- serializedResults.get()) {
+        let data = results.remove(at: results.size - 1)
+        unsafe { releaseArrayRawData(data) }
+        if (results.isEmpty()) {
+            serializedResults.set(None)
+        }
+    }
 }
 
 /**
  * Serializes an in-memory `Package` into a CHIR FlatBuffers byte blob.
+ * Call freeSerializedMemory once per result on this thread, in reverse order.
  * @param pkg Package graph to serialize.
  * @return Pointer to the first byte and the total byte length of the finished buffer.
  * @exception Exception when serialization invariants fail or the FlatBuffers root cannot be built.
  */
 public func serializePackage(pkg: Package): (CPointer<UInt8>, Int64) {
-    fbBuilder.reset()
-    let serializer = CHIRSerializerImpl(pkg, fbBuilder)
+    let serializer = CHIRSerializerImpl(pkg)
     serializer.initialize()
     serializer.dispatch()
-    return serializer.convertToMemoryData()
+    let bytes = serializer.convertToMemoryData()
+    let results = serializedResults.get() ?? ArrayList<CPointerHandle<UInt8>>()
+    let data = unsafe { acquireArrayRawData(bytes) }
+    results.add(data)
+    serializedResults.set(results)
+    return (data.pointer, bytes.size)
 }
 
 private func serializePackageAccessLevel(accessLevel: AccessLevel): CHIRFormat_PackageAccessLevel {
@@ -48,6 +60,7 @@ private func serializePackageAccessLevel(accessLevel: AccessLevel): CHIRFormat_P
 // CHIR package serializer implementation (FlatBuffers).
 class CHIRSerializerImpl {
     private let pkg: Package
+    private let fbBuilder = Builder(0)
 
     // ID maps from CHIR nodes to stable FlatBuffers slot ids (defs, expressions, types, values).
     private var def2Id = HashMap<CustomTypeDef, UInt32>()
@@ -76,9 +89,8 @@ class CHIRSerializerImpl {
     private var typeKind = ArrayList<UInt8>()
     private var valueKind = ArrayList<UInt8>()
 
-    init(pkg: Package, fbBuilder: Builder) {
+    init(pkg: Package) {
         this.pkg = pkg
-        type2Id[InvalidType.get()] = 0
     }
 
     // Obtain or allocate a stable id for a Value/Type/Expression/CustomTypeDef.
@@ -107,6 +119,9 @@ class CHIRSerializerImpl {
     }
 
     func getId(obj: Type): UInt32 {
+        if (obj is InvalidType) {
+            return 0
+        }
         if (let Some(id) <- type2Id.get(obj)) {
             return id
         }
@@ -1486,7 +1501,7 @@ class CHIRSerializerImpl {
     }
 
     // Finish FlatBuffers: pack side vectors and CHIRPackage root.
-    func convertToMemoryData(): (CPointer<UInt8>, Int64) {
+    func convertToMemoryData(): Array<UInt8> {
         let name = fbBuilder.createString(pkg.name)
         let path = fbBuilder.createString("")
 
@@ -1584,7 +1599,6 @@ class CHIRSerializerImpl {
         )
 
         fbBuilder.finishWithFileIdentifier(rootTable, CHIR_FILE_IDENTIFIER.toArray())
-        let data = unsafe { acquireArrayRawData<UInt8>(fbBuilder.finishedBytes()) }
-        return (data.pointer, data.array.size)
+        return fbBuilder.finishedBytes()
     }
 }

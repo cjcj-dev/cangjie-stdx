@@ -243,6 +243,7 @@ public class ModalInfo <: Hashable & Equatable<ModalInfo> {
  * equality comparison, hashing, and string conversion.
  */
 sealed abstract class Type <: ToString & Hashable & Equatable<Type> {
+    internal let _context = CHIRContext.current()
     internal var _hashCode: Int64 = 0
     internal let _kind: TypeKind
     internal let _typeArgs: ArrayList<Type>
@@ -842,6 +843,10 @@ sealed abstract class Type <: ToString & Hashable & Equatable<Type> {
      * @return A cached type instance with the requested modal metadata.
      */
     public func withModal(modal: ModalInfo): Type {
+        return _context.run({ => withContextModal(modal) })
+    }
+
+    private func withContextModal(modal: ModalInfo): Type {
         if (let Some(refType) <- (this as RefType)) {
             return RefType.get(refType.baseType.withModal(modal))
         }
@@ -976,9 +981,6 @@ sealed abstract class Type <: ToString & Hashable & Equatable<Type> {
  * The class maintains a cache of all box types to ensure uniqueness.
  */
 public class BoxType <: Type & Equatable<BoxType> {
-    //                             baseType -> BoxType
-    private static var CACHE = HashMap<Type, BoxType>()
-
     /**
      * Gets the base type that this box type wraps.
      * @type { Type }
@@ -1002,12 +1004,8 @@ public class BoxType <: Type & Equatable<BoxType> {
      * @return The BoxType instance for the given base type.
      */
     public static func get(baseType: Type): BoxType {
-        if (let Some(boxType) <- CACHE.get(baseType)) {
-            return boxType
-        }
-        let newBoxType = BoxType(baseType)
-        CACHE[baseType] = newBoxType
-        return newBoxType
+        let ctx = baseType._context
+        return ctx.intern(ctx.boxes, baseType, { => BoxType(baseType) })
     }
 
     /**
@@ -1089,9 +1087,6 @@ sealed abstract class BuiltinType <: Type & Equatable<BuiltinType> {
  * This is a singleton type representing the Bool type.
  */
 public class BoolType <: BuiltinType & Equatable<BoolType> {
-    private static let BOOL_TYPE = BoolType()
-    private static var MODAL_CACHE = HashMap<ModalInfo, BoolType>()
-
     private init(modal!: ModalInfo = ModalInfo()) {
         super(TypeKind.`Bool`, modal: modal)
         setHashCode()
@@ -1103,15 +1098,8 @@ public class BoolType <: BuiltinType & Equatable<BoolType> {
      * @return The BoolType instance.
      */
     public static func get(modal!: ModalInfo = ModalInfo()): BoolType {
-        if (!modal.isModal()) {
-            return BOOL_TYPE
-        }
-        if (let Some(v) <- MODAL_CACHE.get(modal)) {
-            return v
-        }
-        let result = BoolType(modal: modal)
-        MODAL_CACHE[modal] = result
-        return result
+        let ctx = CHIRContext.current()
+        return ctx.intern(ctx.bools, modal, { => BoolType(modal: modal) })
     }
 
     /**
@@ -1131,9 +1119,6 @@ public class BoolType <: BuiltinType & Equatable<BoolType> {
  * The class maintains a cache of all CPointer types to ensure uniqueness.
  */
 public class CPointerType <: BuiltinType & Equatable<CPointerType> {
-    //                          elementType -> (modal -> CPointerType)
-    private static var CACHE = HashMap<Type, HashMap<ModalInfo, CPointerType>>()
-
     /**
      * Gets the element type that this CPointerType points to.
      * @type { Type }
@@ -1158,18 +1143,8 @@ public class CPointerType <: BuiltinType & Equatable<CPointerType> {
      * @return The CPointerType instance for the given element type.
      */
     public static func get(elementType: Type, modal!: ModalInfo = ModalInfo()): CPointerType {
-        if (let Some(cPointerTypes) <- CACHE.get(elementType)) {
-            if (let Some(cPointer) <- cPointerTypes.get(modal)) {
-                return cPointer
-            } else {
-                let newCPointerType = CPointerType(elementType, modal: modal)
-                cPointerTypes[modal] = newCPointerType
-                return newCPointerType
-            }
-        }
-        let newCPointerType = CPointerType(elementType, modal: modal)
-        CACHE[elementType] = HashMap<ModalInfo, CPointerType>((modal, newCPointerType))
-        return newCPointerType
+        let ctx = elementType._context
+        return ctx.intern(ctx.pointers, elementType, modal, { => CPointerType(elementType, modal: modal) })
     }
 
     /**
@@ -1185,12 +1160,18 @@ public class CPointerType <: BuiltinType & Equatable<CPointerType> {
     }
 
     protected override func getExtendDefs(): Array<ExtendDef> {
-        var result: ArrayList<ExtendDef> = ArrayList<ExtendDef>()
-        for ((_, cPointerTypes) in CACHE) {
-            for ((_, cpType) in cPointerTypes) {
-                if (this.isEqualOrInstantiatedTypeOf(cpType)) {
-                    result.add(all: cpType._extends)
+        let candidates = ArrayList<CPointerType>()
+        synchronized(_context.lock) {
+            for ((_, types) in _context.pointers) {
+                for ((_, ty) in types) {
+                    candidates.add(ty)
                 }
+            }
+        }
+        let result = ArrayList<ExtendDef>()
+        for (ty in candidates) {
+            if (this.isEqualOrInstantiatedTypeOf(ty)) {
+                result.add(all: ty._extends)
             }
         }
         return result.toArray()
@@ -1213,9 +1194,6 @@ public class CPointerType <: BuiltinType & Equatable<CPointerType> {
  * This is a singleton type representing the built-in C string type.
  */
 public class CStringType <: BuiltinType & Equatable<CStringType> {
-    private static let C_STRING_TYPE = CStringType()
-    private static var MODAL_CACHE = HashMap<ModalInfo, CStringType>()
-
     private init(modal!: ModalInfo = ModalInfo()) {
         super(TypeKind.CString, modal: modal)
         setHashCode()
@@ -1227,15 +1205,8 @@ public class CStringType <: BuiltinType & Equatable<CStringType> {
      * @return The CStringType instance.
      */
     public static func get(modal!: ModalInfo = ModalInfo()): CStringType {
-        if (!modal.isModal()) {
-            return C_STRING_TYPE
-        }
-        if (let Some(v) <- MODAL_CACHE.get(modal)) {
-            return v
-        }
-        let result = CStringType(modal: modal)
-        MODAL_CACHE[modal] = result
-        return result
+        let ctx = CHIRContext.current()
+        return ctx.intern(ctx.cStrings, modal, { => CStringType(modal: modal) })
     }
 
     /**
@@ -1254,9 +1225,6 @@ public class CStringType <: BuiltinType & Equatable<CStringType> {
  * This type represents the bottom type, used for expressions that never return.
  */
 public class NothingType <: BuiltinType & Equatable<NothingType> {
-    private static let NOTHING_TYPE = NothingType()
-    private static var MODAL_CACHE = HashMap<ModalInfo, NothingType>()
-
     private init(modal!: ModalInfo = ModalInfo()) {
         super(TypeKind.`Nothing`, modal: modal)
         setHashCode()
@@ -1268,15 +1236,8 @@ public class NothingType <: BuiltinType & Equatable<NothingType> {
      * @return The NothingType instance.
      */
     public static func get(modal!: ModalInfo = ModalInfo()): NothingType {
-        if (!modal.isModal()) {
-            return NOTHING_TYPE
-        }
-        if (let Some(v) <- MODAL_CACHE.get(modal)) {
-            return v
-        }
-        let result = NothingType(modal: modal)
-        MODAL_CACHE[modal] = result
-        return result
+        let ctx = CHIRContext.current()
+        return ctx.intern(ctx.nothings, modal, { => NothingType(modal: modal) })
     }
 
     /**
@@ -1316,36 +1277,14 @@ sealed abstract class NumericType <: BuiltinType & Equatable<NumericType> {
  * This class represents the three floating-point types: Float16, Float32, and Float64.
  */
 public class FloatType <: NumericType & Equatable<FloatType> {
-    private static let FLOAT16_TYPE = FloatType(TypeKind.`Float16`)
-    private static let FLOAT32_TYPE = FloatType(TypeKind.`Float32`)
-    private static let FLOAT64_TYPE = FloatType(TypeKind.`Float64`)
-    private static var MODAL_CACHE = HashMap<UInt32, HashMap<ModalInfo, FloatType>>()
-
     private init(kind: TypeKind, modal!: ModalInfo = ModalInfo()) {
         super(kind, modal: modal)
         setHashCode()
     }
 
     private static func getByKind(kind: TypeKind, modal: ModalInfo): FloatType {
-        if (!modal.isModal()) {
-            return match (kind) {
-                case TypeKind.`Float16` => FLOAT16_TYPE
-                case TypeKind.`Float32` => FLOAT32_TYPE
-                case TypeKind.`Float64` => FLOAT64_TYPE
-                case _ => throw CHIRException("Invalid FloatType kind: ${kind}")
-            }
-        }
-        if (let Some(modalTypes) <- MODAL_CACHE.get(kind.toUInt())) {
-            if (let Some(v) <- modalTypes.get(modal)) {
-                return v
-            }
-            let result = FloatType(kind, modal: modal)
-            modalTypes[modal] = result
-            return result
-        }
-        let result = FloatType(kind, modal: modal)
-        MODAL_CACHE[kind.toUInt()] = HashMap<ModalInfo, FloatType>((modal, result))
-        return result
+        let ctx = CHIRContext.current()
+        return ctx.intern(ctx.floats, kind.toUInt(), modal, { => FloatType(kind, modal: modal) })
     }
 
     /**
@@ -1391,50 +1330,14 @@ public class FloatType <: NumericType & Equatable<FloatType> {
  * This class represents both signed and unsigned integer types of various sizes.
  */
 public class IntType <: NumericType & Equatable<IntType> {
-    private static let INT16_TYPE = IntType(TypeKind.`Int16`)
-    private static let INT32_TYPE = IntType(TypeKind.`Int32`)
-    private static let INT64_TYPE = IntType(TypeKind.`Int64`)
-    private static let INT8_TYPE = IntType(TypeKind.`Int8`)
-    private static let INT_NATIVE_TYPE = IntType(TypeKind.`IntNative`)
-    private static let UINT16_TYPE = IntType(TypeKind.`UInt16`)
-    private static let UINT32_TYPE = IntType(TypeKind.`UInt32`)
-    private static let UINT64_TYPE = IntType(TypeKind.`UInt64`)
-    private static let UINT8_TYPE = IntType(TypeKind.`UInt8`)
-    private static let UINT_NATIVE_TYPE = IntType(TypeKind.`UIntNative`)
-    private static var MODAL_CACHE = HashMap<UInt32, HashMap<ModalInfo, IntType>>()
-
     private init(kind: TypeKind, modal!: ModalInfo = ModalInfo()) {
         super(kind, modal: modal)
         setHashCode()
     }
 
     private static func getByKind(kind: TypeKind, modal: ModalInfo): IntType {
-        if (!modal.isModal()) {
-            return match (kind) {
-                case TypeKind.`Int8` => INT8_TYPE
-                case TypeKind.`Int16` => INT16_TYPE
-                case TypeKind.`Int32` => INT32_TYPE
-                case TypeKind.`Int64` => INT64_TYPE
-                case TypeKind.`IntNative` => INT_NATIVE_TYPE
-                case TypeKind.`UInt8` => UINT8_TYPE
-                case TypeKind.`UInt16` => UINT16_TYPE
-                case TypeKind.`UInt32` => UINT32_TYPE
-                case TypeKind.`UInt64` => UINT64_TYPE
-                case TypeKind.`UIntNative` => UINT_NATIVE_TYPE
-                case _ => throw CHIRException("Invalid IntType kind: ${kind}")
-            }
-        }
-        if (let Some(modalTypes) <- MODAL_CACHE.get(kind.toUInt())) {
-            if (let Some(v) <- modalTypes.get(modal)) {
-                return v
-            }
-            let result = IntType(kind, modal: modal)
-            modalTypes[modal] = result
-            return result
-        }
-        let result = IntType(kind, modal: modal)
-        MODAL_CACHE[kind.toUInt()] = HashMap<ModalInfo, IntType>((modal, result))
-        return result
+        let ctx = CHIRContext.current()
+        return ctx.intern(ctx.ints, kind.toUInt(), modal, { => IntType(kind, modal: modal) })
     }
 
     /**
@@ -1552,8 +1455,6 @@ public class IntType <: NumericType & Equatable<IntType> {
  * The class maintains a cache of all raw array types to ensure uniqueness.
  */
 public class RawArrayType <: BuiltinType & Equatable<RawArrayType> {
-    //                          element type -> (dims -> (modal -> RawArrayType))
-    private static var CACHE = HashMap<Type, HashMap<UInt32, HashMap<ModalInfo, RawArrayType>>>()
     internal let _dims: UInt32
 
     /**
@@ -1592,25 +1493,10 @@ public class RawArrayType <: BuiltinType & Equatable<RawArrayType> {
      * @return The RawArrayType instance.
      */
     public static func get(elementType: Type, dims: UInt32, modal!: ModalInfo = ModalInfo()): RawArrayType {
-        if (let Some(rawArrayTypes) <- CACHE.get(elementType)) {
-            if (let Some(rawArrayType) <- rawArrayTypes.get(dims)) {
-                if (let Some(v) <- rawArrayType.get(modal)) {
-                    return v
-                } else {
-                    let newRawArrayType = RawArrayType(elementType, dims, modal: modal)
-                    rawArrayType[modal] = newRawArrayType
-                    return newRawArrayType
-                }
-            } else {
-                let newRawArrayType = RawArrayType(elementType, dims, modal: modal)
-                rawArrayTypes[dims] = HashMap<ModalInfo, RawArrayType>((modal, newRawArrayType))
-                return newRawArrayType
-            }
-        }
-        let newRawArrayType = RawArrayType(elementType, dims, modal: modal)
-        CACHE[elementType] = HashMap<UInt32, HashMap<ModalInfo, RawArrayType>>(
-            (dims, HashMap<ModalInfo, RawArrayType>((modal, newRawArrayType))))
-        return newRawArrayType
+        let ctx = elementType._context
+        return ctx.intern(ctx.rawArrays, elementType, dims, modal, { =>
+            RawArrayType(elementType, dims, modal: modal)
+        })
     }
 
     /**
@@ -1645,9 +1531,6 @@ public class RawArrayType <: BuiltinType & Equatable<RawArrayType> {
  * This type represents a character type.
  */
 public class RuneType <: BuiltinType & Equatable<RuneType> {
-    private static let RUNE_TYPE = RuneType()
-    private static var MODAL_CACHE = HashMap<ModalInfo, RuneType>()
-
     private init(modal!: ModalInfo = ModalInfo()) {
         super(TypeKind.`Rune`, modal: modal)
         setHashCode()
@@ -1659,15 +1542,8 @@ public class RuneType <: BuiltinType & Equatable<RuneType> {
      * @return The RuneType instance.
      */
     public static func get(modal!: ModalInfo = ModalInfo()): RuneType {
-        if (!modal.isModal()) {
-            return RUNE_TYPE
-        }
-        if (let Some(v) <- MODAL_CACHE.get(modal)) {
-            return v
-        }
-        let result = RuneType(modal: modal)
-        MODAL_CACHE[modal] = result
-        return result
+        let ctx = CHIRContext.current()
+        return ctx.intern(ctx.runes, modal, { => RuneType(modal: modal) })
     }
 
     /**
@@ -1686,9 +1562,6 @@ public class RuneType <: BuiltinType & Equatable<RuneType> {
  * This type represents the absence of a meaningful value, similar to void in C.
  */
 public class UnitType <: BuiltinType & Equatable<UnitType> {
-    private static let UNIT_TYPE = UnitType()
-    private static var MODAL_CACHE = HashMap<ModalInfo, UnitType>()
-
     private init(modal!: ModalInfo = ModalInfo()) {
         super(TypeKind.`Unit`, modal: modal)
         setHashCode()
@@ -1700,15 +1573,8 @@ public class UnitType <: BuiltinType & Equatable<UnitType> {
      * @return The UnitType instance.
      */
     public static func get(modal!: ModalInfo = ModalInfo()): UnitType {
-        if (!modal.isModal()) {
-            return UNIT_TYPE
-        }
-        if (let Some(v) <- MODAL_CACHE.get(modal)) {
-            return v
-        }
-        let result = UnitType(modal: modal)
-        MODAL_CACHE[modal] = result
-        return result
+        let ctx = CHIRContext.current()
+        return ctx.intern(ctx.units, modal, { => UnitType(modal: modal) })
     }
 
     /**
@@ -1728,8 +1594,6 @@ public class UnitType <: BuiltinType & Equatable<UnitType> {
  * The class maintains a cache of all VArray types to ensure uniqueness.
  */
 public class VArrayType <: BuiltinType & Equatable<VArrayType> {
-    //                          element type -> (size -> (modal -> VArrayType))
-    private static var CACHE = HashMap<Type, HashMap<Int64, HashMap<ModalInfo, VArrayType>>>()
     internal let _size: Int64
 
     /**
@@ -1768,25 +1632,8 @@ public class VArrayType <: BuiltinType & Equatable<VArrayType> {
      * @return The VArrayType instance.
      */
     public static func get(elementType: Type, size: Int64, modal!: ModalInfo = ModalInfo()): VArrayType {
-        if (let Some(vArrayTypes) <- CACHE.get(elementType)) {
-            if (let Some(vArrayType) <- vArrayTypes.get(size)) {
-                if (let Some(v) <- vArrayType.get(modal)) {
-                    return v
-                } else {
-                    let newVArrayType = VArrayType(elementType, size, modal: modal)
-                    vArrayType[modal] = newVArrayType
-                    return newVArrayType
-                }
-            } else {
-                let newVArrayType = VArrayType(elementType, size, modal: modal)
-                vArrayTypes[size] = HashMap<ModalInfo, VArrayType>((modal, newVArrayType))
-                return newVArrayType
-            }
-        }
-        let newVArrayType = VArrayType(elementType, size, modal: modal)
-        CACHE[elementType] = HashMap<Int64, HashMap<ModalInfo, VArrayType>>(
-            (size, HashMap<ModalInfo, VArrayType>((modal, newVArrayType))))
-        return newVArrayType
+        let ctx = elementType._context
+        return ctx.intern(ctx.vArrays, elementType, size, modal, { => VArrayType(elementType, size, modal: modal) })
     }
 
     /**
@@ -2008,9 +1855,6 @@ sealed abstract class CustomType <: Type & Equatable<CustomType> {
  * The class maintains a cache of all class types to ensure uniqueness.
  */
 public class ClassLikeType <: CustomType & Equatable<ClassLikeType> {
-    //                    def -> (generic type args signature -> (modal -> ClassLikeType))
-    private static var CACHE = HashMap<ClassLikeDef, HashMap<String, HashMap<ModalInfo, ClassLikeType>>>()
-
     /**
      * Gets the ClassLikeDef associated with this class type.
      * @type { ClassLikeDef }
@@ -2036,26 +1880,11 @@ public class ClassLikeType <: CustomType & Equatable<ClassLikeType> {
      * @return The ClassLikeType instance.
      */
     public static func get(def: ClassLikeDef, genericTypeParams: Array<Type>, modal!: ModalInfo = ModalInfo()): ClassLikeType {
-        let key = typeVecToString("<", genericTypeParams, ">")
-        if (let Some(classTypes) <- CACHE.get(def)) {
-            if (let Some(modalTypes) <- classTypes.get(key)) {
-                if (let Some(classType) <- modalTypes.get(modal)) {
-                    return classType
-                } else {
-                    let newClassType = ClassLikeType(def, ArrayList<Type>.of(genericTypeParams), modal: modal)
-                    modalTypes[modal] = newClassType
-                    return newClassType
-                }
-            } else {
-                let newClassType = ClassLikeType(def, ArrayList<Type>.of(genericTypeParams), modal: modal)
-                classTypes[key] = HashMap<ModalInfo, ClassLikeType>((modal, newClassType))
-                return newClassType
-            }
-        }
-        let newClassType = ClassLikeType(def, ArrayList<Type>.of(genericTypeParams), modal: modal)
-        CACHE[def] = HashMap<String, HashMap<ModalInfo, ClassLikeType>>(
-            (key, HashMap<ModalInfo, ClassLikeType>((modal, newClassType))))
-        return newClassType
+        let key = TypeSignature(genericTypeParams)
+        let ctx = def._context
+        return ctx.intern(ctx.classes, def, key, modal, { =>
+            ClassLikeType(def, ArrayList<Type>.of(genericTypeParams), modal: modal)
+        })
     }
 
     /**
@@ -2092,9 +1921,6 @@ public class ClassLikeType <: CustomType & Equatable<ClassLikeType> {
  * The class maintains a cache of all enum types to ensure uniqueness.
  */
 public class EnumType <: CustomType & Equatable<EnumType> {
-    //              def -> (generic type args signature -> (modal -> EnumType))
-    private static var CACHE = HashMap<EnumDef, HashMap<String, HashMap<ModalInfo, EnumType>>>()
-
     /**
      * Gets the EnumDef associated with this enum type.
      * @type { EnumDef }
@@ -2120,26 +1946,11 @@ public class EnumType <: CustomType & Equatable<EnumType> {
      * @return The EnumType instance.
      */
     public static func get(def: EnumDef, genericTypeParams: Array<Type>, modal!: ModalInfo = ModalInfo()): EnumType {
-        let key = typeVecToString("<", genericTypeParams, ">")
-        if (let Some(enumTypes) <- CACHE.get(def)) {
-            if (let Some(modalTypes) <- enumTypes.get(key)) {
-                if (let Some(enumType) <- modalTypes.get(modal)) {
-                    return enumType
-                } else {
-                    let newEnumType = EnumType(def, ArrayList<Type>.of(genericTypeParams), modal: modal)
-                    modalTypes[modal] = newEnumType
-                    return newEnumType
-                }
-            } else {
-                let newEnumType = EnumType(def, ArrayList<Type>.of(genericTypeParams), modal: modal)
-                enumTypes[key] = HashMap<ModalInfo, EnumType>((modal, newEnumType))
-                return newEnumType
-            }
-        }
-        let newEnumType = EnumType(def, ArrayList<Type>.of(genericTypeParams), modal: modal)
-        CACHE[def] = HashMap<String, HashMap<ModalInfo, EnumType>>(
-            (key, HashMap<ModalInfo, EnumType>((modal, newEnumType))))
-        return newEnumType
+        let key = TypeSignature(genericTypeParams)
+        let ctx = def._context
+        return ctx.intern(ctx.enums, def, key, modal, { =>
+            EnumType(def, ArrayList<Type>.of(genericTypeParams), modal: modal)
+        })
     }
 
     /**
@@ -2159,9 +1970,6 @@ public class EnumType <: CustomType & Equatable<EnumType> {
  * The class maintains a cache of all struct types to ensure uniqueness.
  */
 public class StructType <: CustomType & Equatable<StructType> {
-    //                def -> (generic type args signature -> (modal -> StructType))
-    private static var CACHE = HashMap<StructDef, HashMap<String, HashMap<ModalInfo, StructType>>>()
-
     /**
      * Gets the StructDef associated with this struct type.
      * @type { StructDef }
@@ -2187,26 +1995,11 @@ public class StructType <: CustomType & Equatable<StructType> {
      * @return The StructType instance.
      */
     public static func get(def: StructDef, genericTypeParams: Array<Type>, modal!: ModalInfo = ModalInfo()): StructType {
-        let key = typeVecToString("<", genericTypeParams, ">")
-        if (let Some(structTypes) <- CACHE.get(def)) {
-            if (let Some(modalTypes) <- structTypes.get(key)) {
-                if (let Some(structType) <- modalTypes.get(modal)) {
-                    return structType
-                } else {
-                    let newStructType = StructType(def, ArrayList<Type>.of(genericTypeParams), modal: modal)
-                    modalTypes[modal] = newStructType
-                    return newStructType
-                }
-            } else {
-                let newStructType = StructType(def, ArrayList<Type>.of(genericTypeParams), modal: modal)
-                structTypes[key] = HashMap<ModalInfo, StructType>((modal, newStructType))
-                return newStructType
-            }
-        }
-        let newStructType = StructType(def, ArrayList<Type>.of(genericTypeParams), modal: modal)
-        CACHE[def] = HashMap<String, HashMap<ModalInfo, StructType>>(
-            (key, HashMap<ModalInfo, StructType>((modal, newStructType))))
-        return newStructType
+        let key = TypeSignature(genericTypeParams)
+        let ctx = def._context
+        return ctx.intern(ctx.structs, def, key, modal, { =>
+            StructType(def, ArrayList<Type>.of(genericTypeParams), modal: modal)
+        })
     }
 
     /**
@@ -2226,8 +2019,6 @@ public class StructType <: CustomType & Equatable<StructType> {
  * The class maintains a cache of all function types to ensure uniqueness.
  */
 public class FuncType <: Type & Equatable<FuncType> {
-    //                             signature -> (modal -> FuncType)
-    private static var CACHE = HashMap<String, HashMap<ModalInfo, FuncType>>()
     private let _hasVarArg: Bool
     private let _isCFunc: Bool
 
@@ -2292,20 +2083,11 @@ public class FuncType <: Type & Equatable<FuncType> {
      */
     public static func get(paramTypes: Array<Type>, retType: Type, varArg!: Bool = false, cFunc!: Bool = false,
         modal!: ModalInfo = ModalInfo()): FuncType {
-        var key = typeVecToString("(", paramTypes, ")") + "->" + retType.toString()
-        key += if (varArg) { "|1" } else { "|0" }
-        key += if (cFunc)  { "|1" } else { "|0" }
-        if (let Some(modalTypes) <- CACHE.get(key)) {
-            if (let Some(funcType) <- modalTypes.get(modal)) {
-                return funcType
-            }
-            let newFuncType = FuncType(ArrayList<Type>.of(paramTypes), retType, varArg, cFunc, modal: modal)
-            modalTypes[modal] = newFuncType
-            return newFuncType
-        }
-        let newFuncType = FuncType(ArrayList<Type>.of(paramTypes), retType, varArg, cFunc, modal: modal)
-        CACHE[key] = HashMap<ModalInfo, FuncType>((modal, newFuncType))
-        return newFuncType
+        let key = TypeSignature(paramTypes, result: retType, varArg: varArg, cFunc: cFunc)
+        let ctx = retType._context
+        return ctx.intern(ctx.functions, key, modal, { =>
+            FuncType(ArrayList<Type>.of(paramTypes), retType, varArg, cFunc, modal: modal)
+        })
     }
 
     /**
@@ -2352,8 +2134,6 @@ public class FuncType <: Type & Equatable<FuncType> {
  * The class maintains a cache of all generic types to ensure uniqueness.
  */
 public class GenericType <: Type & Equatable<GenericType> {
-    //                            identifier -> (modal -> GenericType)
-    private static var CACHE = HashMap<String, HashMap<ModalInfo, GenericType>>()
     internal let _identifier: String
     internal var _upperBounds: ArrayList<Type> = ArrayList<Type>()
     private let _srcCodeName: String
@@ -2406,17 +2186,8 @@ public class GenericType <: Type & Equatable<GenericType> {
      * @return The GenericType instance.
      */
     public static func get(identifier: String, srcCodeName: String, modal!: ModalInfo = ModalInfo()): GenericType {
-        if (let Some(modalTypes) <- CACHE.get(identifier)) {
-            if (let Some(gType) <- modalTypes.get(modal)) {
-                return gType
-            }
-            let newGType = GenericType(identifier, srcCodeName, modal: modal)
-            modalTypes[modal] = newGType
-            return newGType
-        }
-        let newGType = GenericType(identifier, srcCodeName, modal: modal)
-        CACHE[identifier] = HashMap<ModalInfo, GenericType>((modal, newGType))
-        return newGType
+        let ctx = CHIRContext.current()
+        return ctx.intern(ctx.generics, identifier, modal, { => GenericType(identifier, srcCodeName, modal: modal) })
     }
 
     /**
@@ -2447,8 +2218,6 @@ public class GenericType <: Type & Equatable<GenericType> {
  * Not part of the public type surface for normal CHIR consumers; singleton via get().
  */
 internal class InvalidType <: Type & Equatable<InvalidType> {
-    private static let INVALID_TYPE = InvalidType()
-
     private init() {
         super(TypeKind.Invalid)
     }
@@ -2458,7 +2227,15 @@ internal class InvalidType <: Type & Equatable<InvalidType> {
      * @return The shared InvalidType.
      */
     public static func get(): InvalidType {
-        return INVALID_TYPE
+        let ctx = CHIRContext.current()
+        synchronized(ctx.lock) {
+            if (let Some(ty) <- ctx.invalidType) {
+                return ty
+            }
+            let ty = InvalidType()
+            ctx.invalidType = ty
+            return ty
+        }
     }
 
     /**
@@ -2476,9 +2253,6 @@ internal class InvalidType <: Type & Equatable<InvalidType> {
  * The class maintains a cache of all reference types to ensure uniqueness.
  */
 public class RefType <: Type & Equatable<RefType> {
-    //                             baseType -> RefType
-    private static var CACHE = HashMap<Type, RefType>()
-
     /**
      * Gets the base type that this reference type refers to.
      * @type { Type }
@@ -2502,12 +2276,8 @@ public class RefType <: Type & Equatable<RefType> {
      * @return The RefType instance for the given base type.
      */
     public static func get(baseType: Type): RefType {
-        if (let Some(refType) <- CACHE.get(baseType)) {
-            return refType
-        }
-        let newRefType = RefType(baseType)
-        CACHE[baseType] = newRefType
-        return newRefType
+        let ctx = baseType._context
+        return ctx.intern(ctx.refs, baseType, { => RefType(baseType) })
     }
 
     /**
@@ -2538,9 +2308,6 @@ public class RefType <: Type & Equatable<RefType> {
  * This is a singleton type.
  */
 public class ThisType <: Type & Equatable<ThisType> {
-    private static let THIS_TYPE = ThisType()
-    private static var MODAL_CACHE = HashMap<ModalInfo, ThisType>()
-
     private init(modal!: ModalInfo = ModalInfo()) {
         super(TypeKind.`This`, modal: modal)
         setHashCode()
@@ -2552,15 +2319,8 @@ public class ThisType <: Type & Equatable<ThisType> {
      * @return The ThisType instance.
      */
     public static func get(modal!: ModalInfo = ModalInfo()): ThisType {
-        if (!modal.isModal()) {
-            return THIS_TYPE
-        }
-        if (let Some(v) <- MODAL_CACHE.get(modal)) {
-            return v
-        }
-        let result = ThisType(modal: modal)
-        MODAL_CACHE[modal] = result
-        return result
+        let ctx = CHIRContext.current()
+        return ctx.intern(ctx.thisTypes, modal, { => ThisType(modal: modal) })
     }
 
     /**
@@ -2580,9 +2340,6 @@ public class ThisType <: Type & Equatable<ThisType> {
  * The class maintains a cache of all tuple types to ensure uniqueness.
  */
 public class TupleType <: Type & Equatable<TupleType> {
-    //                             signature -> (modal -> TupleType)
-    private static var CACHE = HashMap<String, HashMap<ModalInfo, TupleType>>()
-
     /**
      * Gets the element types of this tuple.
      * @type { Array<Type> }
@@ -2607,18 +2364,9 @@ public class TupleType <: Type & Equatable<TupleType> {
      * @return The TupleType instance.
      */
     public static func get(elementTypes: Array<Type>, modal!: ModalInfo = ModalInfo()): TupleType {
-        let key = typeVecToString("(", elementTypes, ")")
-        if (let Some(modalTypes) <- CACHE.get(key)) {
-            if (let Some(tupleType) <- modalTypes.get(modal)) {
-                return tupleType
-            }
-            let newTupleType = TupleType(ArrayList<Type>.of(elementTypes), modal: modal)
-            modalTypes[modal] = newTupleType
-            return newTupleType
-        }
-        let newTupleType = TupleType(ArrayList<Type>.of(elementTypes), modal: modal)
-        CACHE[key] = HashMap<ModalInfo, TupleType>((modal, newTupleType))
-        return newTupleType
+        let key = TypeSignature(elementTypes)
+        let ctx = if (elementTypes.isEmpty()) { CHIRContext.current() } else { elementTypes[0]._context }
+        return ctx.intern(ctx.tuples, key, modal, { => TupleType(ArrayList<Type>.of(elementTypes), modal: modal) })
     }
 
     /**

@@ -113,7 +113,8 @@ The independent metadata reader includes the SDK's
 wire masks via that enum. Compile it using the same SDK include root as the
 installed `flatbuffers/StdxChirFormat_generated.h`.
 Both CJ fixtures call the canonical `@C freeSerializedMemory` in `unsafe`
-context; they still release the shared serialization builder.
+context once per result. Each buffer stays pinned until released on the
+serializing thread, in reverse order for nested calls.
 
 The pattern's actual integer-literal operand comes from canonical literal
 interning, which does not set PluginAdded. The CJ semantic/raw-bit checks and

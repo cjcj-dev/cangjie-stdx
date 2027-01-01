@@ -36,6 +36,7 @@ main(args: Array<String>): Int64 {
     let before = Array<UInt8>(length, {i => unsafe { pointer.read(i) }})
     emitBytes("CHIR_BYTES_BEFORE", before)
     let decoded = deserializePackage(pointer, length)
+    unsafe { freeSerializedMemory() }
     let decodedBranch = (decoded.functions[0].body.getOrThrow().entryBlock.exprs[0] as MultiBranch).getOrThrow()
     assert(decoded.name == "schema_contract", "independent package-name control")
     assert(decodedBranch.caseValues[0] == UInt64(7), "independent case-value control")

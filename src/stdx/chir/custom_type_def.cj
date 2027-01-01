@@ -259,6 +259,7 @@ internal class VTableInType {
  * generic type parameters, instance variables, implemented interfaces, and extends.
  */
 sealed abstract class CustomTypeDef <: Base & Equatable<CustomTypeDef> & Hashable {
+    internal let _context = CHIRContext.current()
     internal var _annoInfo: AnnoInfo = AnnoInfo()
     internal var _extends = ArrayList<ExtendDef>()
     internal var _genericDecl : ?CustomTypeDef = None

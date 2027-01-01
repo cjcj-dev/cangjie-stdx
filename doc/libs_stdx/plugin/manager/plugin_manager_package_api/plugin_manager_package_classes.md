@@ -252,6 +252,7 @@ main() {
         let result = executeCHIRPlugins(data, length)
         println("success: ${result.success}")
         println("length: ${result.length}")
+        if (result.success) { freeSerializedMemory() }
         freeSerializedMemory()
     }
 }

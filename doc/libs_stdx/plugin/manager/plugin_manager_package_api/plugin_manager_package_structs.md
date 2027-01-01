@@ -47,6 +47,7 @@ main() {
         let result = executeCHIRPlugins(data, length)
         println("length: ${result.length}")
         println("success: ${result.success}")
+        if (result.success) { freeSerializedMemory() }
         freeSerializedMemory()
     }
 }
@@ -103,6 +104,7 @@ main() {
     unsafe {
         let result = executeCHIRPlugins(data, length)
         println("length: ${result.length}")
+        if (result.success) { freeSerializedMemory() }
         freeSerializedMemory()
     }
 }
@@ -150,6 +152,7 @@ main() {
     unsafe {
         let result = executeCHIRPlugins(data, length)
         println("success: ${result.success}")
+        if (result.success) { freeSerializedMemory() }
         freeSerializedMemory()
     }
 }

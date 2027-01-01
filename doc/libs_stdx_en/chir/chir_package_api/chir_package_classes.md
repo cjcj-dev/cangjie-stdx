@@ -5097,6 +5097,8 @@ public init(name: String, accessLevel: AccessLevel)
 
 Function: Creates an empty package with the given logical name and [AccessLevel](chir_package_enums.md#enum-accesslevel).
 
+Creating or deserializing a package starts a fresh interning scope on the current thread. Create the package before calling type and literal factories. Factories without an input type or definition use the current scope. Types derived from an existing type or definition retain its scope.
+
 Parameters:
 
 - name: String - Package name.
@@ -25380,7 +25382,7 @@ Exceptions:
 public func freeSerializedMemory(): Unit
 ```
 
-Function: Resets the shared FlatBuffers builder state produced by the last serialization.
+Function: Releases the most recent outstanding serialization result on the current thread. Call once per result, in reverse order of serialization. Other outstanding buffers remain valid.
 
 ## func addRefIfFuncIsMutOrClass(Type, Function)
 

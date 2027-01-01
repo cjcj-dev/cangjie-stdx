@@ -24,7 +24,10 @@ public func deserializePackage(root: CPointer<UInt8>, length: Int64): Package {
     }
     let pkgBuf = Array<UInt8>(length, {x: Int64 => unsafe { root.read(x) }})
     let pkgFormat = CHIRFormat_CHIRPackage(pkgBuf, 0)
-    return deserializePackage(pkgFormat)
+    // Do not publish a partially decoded context if validation fails.
+    let pkg = preservingCHIRContext({ => deserializePackage(pkgFormat) })
+    pkg._context.activate()
+    return pkg
 }
 
 private func deserializePackage(pkgFormat: CHIRFormat_CHIRPackage): Package {

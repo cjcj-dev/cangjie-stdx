@@ -17,12 +17,16 @@ public struct PluginResult {
 
 @C
 public func executeCHIRPlugins(data: CPointer<UInt8>, length: Int64): PluginResult {
+    return preservingCHIRContext({ => runCHIRPlugins(data, length) })
+}
+
+private func runCHIRPlugins(data: CPointer<UInt8>, length: Int64): PluginResult {
     let pkg = deserializePackage(data, length)
     var success = true
     for (it in PluginManager._chirPlugins) {
         let plugin = it()
         try {
-            success = plugin.run(pkg) && success
+            success = preservingCHIRContext({ => plugin.run(pkg) }) && success
         } catch (e: Exception) {
             println("Exception thrown while running CHIR plugin '${plugin.name}'.")
             println(e.printStackTrace())
