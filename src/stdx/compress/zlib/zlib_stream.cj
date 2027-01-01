@@ -172,6 +172,11 @@ public class CompressOutputStream <: OutputStream {
     /* Internal Compressor */
     private var deflater: Deflate
 
+    // Only repeated short writes need staging. Keep the first write and
+    // large payloads direct, and never retain mutable caller bytes here.
+    private var pending = Array<Byte>()
+    private var pendingSize = 0
+
     /* Output stream for writing compressed data */
     private var outputStream: OutputStream
 
@@ -227,7 +232,31 @@ public class CompressOutputStream <: OutputStream {
         if (inBuf.size == 0) {
             return
         }
+        if (writeStarted && inBuf.size <= 256) {
+            if (pending.isEmpty()) {
+                pending = Array<Byte>(4096, repeat: 0)
+            }
+            if (pending.size - pendingSize < inBuf.size) {
+                drainPending()
+            }
+            inBuf.copyTo(pending, 0, pendingSize, inBuf.size)
+            pendingSize += inBuf.size
+            return
+        }
+        drainPending()
         writeStarted = true
+        compress(inBuf)
+    }
+
+    private func drainPending(): Unit {
+        if (pendingSize > 0) {
+            let bytes = pending[..pendingSize]
+            pendingSize = 0
+            compress(bytes)
+        }
+    }
+
+    private func compress(inBuf: Array<Byte>): Unit {
         var inBufCursor = 0
         var singleInLen = min(inBuf.size, MAX_BUFFER_LENGTH_IN)
         while (singleInLen > 0) {
@@ -256,6 +285,7 @@ public class CompressOutputStream <: OutputStream {
         }
         closed = true
         try {
+            drainPending()
             finishDeflate()
         } finally {
             deflater.deflateEnd()
@@ -285,6 +315,7 @@ public class CompressOutputStream <: OutputStream {
         if (closed) {
             throw ZlibException("CompressOutputStream is closed.")
         }
+        drainPending()
         drain()
     }
 

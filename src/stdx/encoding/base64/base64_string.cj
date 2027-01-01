@@ -35,6 +35,67 @@ func buildBase64DecodeTable(): Array<UInt8> {
 
 let BASE64_DECODE_TABLE = buildBase64DecodeTable()
 
+// Two adjacent sextets per entry, in wire order. Both the table and the
+// destination are fresh array bases, so native UInt16 copies preserve order.
+private let base64Pairs = Array<Byte>(8192, {i =>
+    BASE64_ENCODE_CHARS[if ((i & 1) == 0) { i >> 7 } else { (i >> 1) & 63 }]
+})
+
+@OverflowWrapping
+private func encodeTriplets(data: Array<Byte>, out: Array<Byte>, end: Int64): Unit {
+    unsafe {
+        let input = acquireArrayRawData(data)
+        let pairs = acquireArrayRawData(base64Pairs)
+        let output = acquireArrayRawData(out)
+        let src = input.pointer
+        let lut = CPointer<UInt16>(pairs.pointer)
+        let dst = CPointer<UInt16>(output.pointer)
+        var i = 0
+        var j = 0
+        while (i < end) {
+            let mid = Int64(src.read(i + 1))
+            dst.write(j, lut.read((Int64(src.read(i)) << 4) | (mid >> 4)))
+            dst.write(j + 1, lut.read(((mid & 15) << 8) | Int64(src.read(i + 2))))
+            i += 3
+            j += 2
+        }
+        releaseArrayRawData(output)
+        releaseArrayRawData(pairs)
+        releaseArrayRawData(input)
+    }
+}
+
+// Only unpadded quartets precede the separately validated last block.
+@OverflowWrapping
+private func decodeQuartets(data: Array<Byte>, out: Array<Byte>, end: Int64): Bool {
+    var i = 0
+    unsafe {
+        let input = acquireArrayRawData(data)
+        let table = acquireArrayRawData(BASE64_DECODE_TABLE)
+        let output = acquireArrayRawData(out)
+        let src = input.pointer
+        let lut = table.pointer
+        let dst = output.pointer
+        var j = 0
+        while (i < end) {
+            let a = lut.read(Int64(src.read(i)))
+            let b = lut.read(Int64(src.read(i + 1)))
+            let c = lut.read(Int64(src.read(i + 2)))
+            let d = lut.read(Int64(src.read(i + 3)))
+            if ((a | b | c | d) >= 64u8) { break }
+            dst.write(j, (a << 2) | (b >> 4))
+            dst.write(j + 1, (b << 4) | (c >> 2))
+            dst.write(j + 2, (c << 6) | d)
+            i += 4
+            j += 3
+        }
+        releaseArrayRawData(output)
+        releaseArrayRawData(table)
+        releaseArrayRawData(input)
+    }
+    return i == end
+}
+
 /*
  * Single-pass Base64 decoding with upfront tail/canonical-padding validation and
  * branch-reduced 4-to-3 quartet loop.
@@ -87,6 +148,11 @@ func fromBase64(data: Array<UInt8>): Option<Array<UInt8>> {
     let output = Array<UInt8>((n >> 2) * 3 - padding, repeat: 0)
     var i: Int64 = 0
     var outIdx: Int64 = 0
+    if (lastBlock >= 32) {
+        if (!decodeQuartets(data, output, lastBlock)) { return None }
+        i = lastBlock
+        outIdx = (i >> 2) * 3
+    }
     while (i < lastBlock) {
         let d0 = decodeTable[Int64(data[i])]
         let d1 = decodeTable[Int64(data[i + 1])]
@@ -140,6 +206,11 @@ func toBase64(data: Array<UInt8>): String {
     let fullEnd = numberTriplets * 3
     var index: Int64 = 0
     var order: Int64 = 0
+    if (fullEnd >= 24) {
+        encodeTriplets(data, toBase64Text, fullEnd)
+        index = fullEnd
+        order = numberTriplets * 4
+    }
     while (index < fullEnd) {
         let s1 = Int64(data[index])
         let s2 = Int64(data[index + 1])

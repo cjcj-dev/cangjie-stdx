@@ -9,6 +9,7 @@
 package stdx.net.http
 
 import std.io.*
+import std.math.leadingZeros
 import std.net.*
 import std.sync.{AtomicInt64, AtomicOptionReference}
 import std.time.MonoTime
@@ -952,6 +953,29 @@ class BufferedReader {
             fields[..parsed.fieldCount])
     }
 
+    // Commit only a complete, plain HEXDIG line. Up to 15 digits always fit
+    // Int64. Extensions, split reads and longer sizes use the full parser.
+    func tryChunkSize(): ?Int64 {
+        let start = curRead
+        let end = min(curWrite - 1, start + 16)
+        let ptr = if (let Some(w) <- window) { w.ptr } else { CPointer<Byte>() }
+        var size = 0
+        for (i in start..end) {
+            let b = if (ptr.isNull()) { buf[i] } else { unsafe { ptr.read(i) } }
+            if (b == CR && i > start) {
+                let next = if (ptr.isNull()) { buf[i + 1] } else { unsafe { ptr.read(i + 1) } }
+                if (next == LF) {
+                    curRead = i + 2
+                    return size
+                }
+                return None
+            }
+            let digit = Int64.fromHexByte(b) ?? return None
+            size = (size << 4) | digit
+        }
+        return None
+    }
+
     func tryReadLine(): Str {
         let beg = curRead
         let limit = curWrite
@@ -1004,6 +1028,21 @@ class BufferedReader {
         curRead = 0
         curWrite = 0
     }
+}
+
+// Positive chunk sizes need at most 16 digits and a CRLF. The caller owns
+// the destination and reserves all 18 bytes before starting the prefix.
+func putChunkPrefix(bytes: Array<Byte>, offset: Int64, size: Int64): Int64 {
+    var shift = (63 - leadingZeros(size)) & !3
+    var pos = offset
+    while (shift >= 0) {
+        bytes[pos] = INT64_TO_HEX[(size >> shift) & MASK_I64]
+        pos++
+        shift -= 4
+    }
+    bytes[pos] = CR
+    bytes[pos + 1] = LF
+    return pos + 2
 }
 
 class BufferedWriter {
@@ -1241,6 +1280,14 @@ class BufferedWriter {
         if (curWrite == WRITE_CHUNK_SIZE) {
             flush()
         }
+    }
+
+    // Write a positive chunk size directly into the connection's scratch space.
+    func writeChunkPrefix(size: Int64): Unit {
+        if (WRITE_CHUNK_SIZE - curWrite < 18) {
+            flush()
+        }
+        curWrite = putChunkPrefix(buf, curWrite, size)
     }
 
     func write(b: UInt8): Unit {
@@ -1493,9 +1540,7 @@ class BufferedConn <: StreamingSocket {
             return // a zero chunk-size would end the body
         }
         try {
-            bufferedWriter.write(unsafe { data.size.toHexString().rawData() })
-            bufferedWriter.write(CR)
-            bufferedWriter.write(LF)
+            bufferedWriter.writeChunkPrefix(data.size)
             bufferedWriter.write(data)
             bufferedWriter.write(CR)
             bufferedWriter.write(LF)

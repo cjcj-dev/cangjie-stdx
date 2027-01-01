@@ -48,6 +48,8 @@ public class Wave16CookieHeaderMultipartTest {
         let header = cookie.toSetCookieString()
         // 16:30:45 UTC+8 == 08:30:45 GMT
         @Expect(header.contains("Expires=Mon, 15 Jun 2026 08:30:45 GMT"), true)
+        cookie.others.add("extension")
+        @Expect(cookie.toSetCookieString(), header)
     }
 
     // 2. Replacing an existing cookie at capacity preserves original creationTime

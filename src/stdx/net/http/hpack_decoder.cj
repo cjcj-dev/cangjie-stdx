@@ -108,8 +108,10 @@ class Decoder {
             let field: HeaderField = match {
                 // Indexed Header Field Representation (RFC 7541 §6.1)
                 case (b & 0x80) == 0x80 =>
-                    let (index, nextPos) = decodeIntAt(b, 7, headerBlock, pos, end)
-                    pos = nextPos
+                    var index = Int64(b & 0x7f)
+                    if (index == 127) {
+                        (index, pos) = decodeIntAt(b, 7, headerBlock, pos, end)
+                    }
                     let field = headerTable.get(index) // Will throw exception while index not exists
                     if (trace) {
                         httpLogTrace(logger,

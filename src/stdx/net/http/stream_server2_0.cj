@@ -1321,13 +1321,11 @@ class HttpEngineConn2 <: HttpEngineConn & InputStream {
     }
 
     private func checkAndSetResponseHeaders(fields: FieldsList, headers: HttpHeaders): Unit {
-        // add date field
-        let dateArr: Array<Byte> = "xxx, xx xxx xxxxxxxxxxxxxxxxxxxxxx xx:xx:xx GMT".toArray() //47 byte
-        let dateStr = getRFC1123String(dateArr)
-        fields.add(("date", dateStr.toString()))
+        fields.add(("date", currentHttpDate().headerStr))
 
         for ((k, vs) in headers.map) {
-            if (H2_EXCLUDE_HEADERS.contains(k.toString())) {
+            let name = k.toString()
+            if (H2_EXCLUDE_HEADERS.contains(name)) {
                 continue
             }
             if (k == Str("date")) {
@@ -1338,11 +1336,11 @@ class HttpEngineConn2 <: HttpEngineConn & InputStream {
             }
             if (k == Str("set-cookie")) {
                 for (v in vs) {
-                    fields.add((k.toString(), v))
+                    fields.add((name, v))
                 }
                 continue
             }
-            fields.add((k.toString(), vs.toString()))
+            fields.add((name, vs.toString()))
         }
     }
 

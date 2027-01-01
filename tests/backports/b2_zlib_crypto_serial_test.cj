@@ -113,6 +113,23 @@ func decompressViaOut(compressed: Array<Byte>, wrap: WrapType, bufLen: Int64, wr
 }
 
 func testZlib(): Unit {
+    runTest("zlib_reused_input_mixed_writes") {
+        let out = ByteBuffer()
+        let original = ByteBuffer()
+        let cs = CompressOutputStream(out, wrap: GzipFormat, bufLen: 31)
+        let input = makePayload(513)
+        for (i in 0..256) {
+            input[0] = Byte(i)
+            let n = if (i == 125) { 513 } else { 1 + i % 256 }
+            original.write(input[..n])
+            cs.write(input[..n])
+            if (i == 175) { cs.flush() }
+        }
+        input.fill(0)
+        cs.close()
+        let decoded = decompressViaIn(out.bytes(), GzipFormat, 127, 4096)
+        expect(decoded == original.bytes(), "buffer ownership and flush/close order")
+    }
     runTest("zlib_empty_inputs") {
         for (wrap in [DeflateFormat, GzipFormat]) {
             let empty = Array<Byte>()
