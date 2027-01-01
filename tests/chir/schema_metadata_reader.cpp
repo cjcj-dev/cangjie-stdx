@@ -1,4 +1,4 @@
-// Independent f07c wire oracle. Only consume bytes emitted by schema_metadata.cj.
+// Independent SDK wire oracle. Only consume bytes emitted by schema_metadata.cj.
 // Use the normally installed N header; do not generate a schema for this test.
 #include "flatbuffers/StdxChirFormat_generated.h"
 #include <array>
@@ -11,18 +11,18 @@
 #include "cangjie/CHIR/IR/AttributeInfo.h"
 namespace F = CHIRFormat;
 using A = Cangjie::CHIR::Attribute;
-static_assert(static_cast<unsigned>(A::JAVA_HAS_DEFAULT) == 35);
-static_assert(static_cast<unsigned>(A::PREVIOUSLY_DESERIALIZED) == 36);
-static_assert(static_cast<unsigned>(A::DOES_NOT_THROW) == 37);
-static_assert(static_cast<unsigned>(A::OBJ_C_EXPORT) == 38);
-static_assert(static_cast<unsigned>(A::MATCH_PATTERN) == 39);
-static_assert(static_cast<unsigned>(A::PLUGIN_ADDED) == 40);
+static_assert(static_cast<unsigned>(A::JAVA_HAS_DEFAULT) == 36);
+static_assert(static_cast<unsigned>(A::PREVIOUSLY_DESERIALIZED) == 37);
+static_assert(static_cast<unsigned>(A::DOES_NOT_THROW) == 38);
+static_assert(static_cast<unsigned>(A::OBJ_C_EXPORT) == 39);
+static_assert(static_cast<unsigned>(A::MATCH_PATTERN) == 40);
+static_assert(static_cast<unsigned>(A::PLUGIN_ADDED) == 41);
 static constexpr uint64_t bit(A attr) { return uint64_t{1} << static_cast<unsigned>(attr); }
 static void require(bool ok, const char* message) {
     if (!ok) throw std::runtime_error(message);
 }
 static void suffixAttributes(const F::Base* base, uint64_t expected) {
-    require(base && (base->attributes() & (uint64_t{63} << 35)) == expected,
+    require(base && (base->attributes() & (uint64_t{63} << 36)) == expected,
         "CPP_METADATA_ATTRIBUTE_SUFFIX_BITS");
 }
 static std::vector<char> load(const char* path) {
@@ -30,7 +30,7 @@ static std::vector<char> load(const char* path) {
     std::vector<char> bytes((std::istreambuf_iterator<char>(input)), {});
     require(bytes.size() > 8, "metadata wire missing");
     flatbuffers::Verifier verifier(reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size());
-    require(F::VerifyCHIRPackageBuffer(verifier), "fixed f07c metadata verifier");
+    require(F::VerifyCHIRPackageBuffer(verifier), "SDK metadata verifier");
     return bytes;
 }
 struct ClassEntry { uint32_t id; const F::ClassDef* value; };
@@ -142,8 +142,8 @@ static Ids inspect(const F::CHIRPackage* p, bool remapped) {
         require(generic == sharedGeneric && m->sigType() == sharedSig && m->originalType() == sharedOriginal,
             "shared vtable type references");
     }
-    // Fixed f07c enum labels, independent of stdx's writer/reader mapping table.
-    const std::array<F::IntrinsicKind, 21> expected = {
+    // SDK enum labels, independent of stdx's writer/reader mapping table.
+    const std::array<F::IntrinsicKind, 27> expected = {
         F::IntrinsicKind_IS_TUPLE, F::IntrinsicKind_IS_FUNCTION, F::IntrinsicKind_IS_ENUM,
         F::IntrinsicKind_IS_BOX, F::IntrinsicKind_GET_TYPE_ARGS, F::IntrinsicKind_GET_INSTANCE_FIELD_NAME,
         F::IntrinsicKind_GET_INSTANCE_FIELD_TYPE, F::IntrinsicKind_GET_INSTANCE_FIELD_ANNOTATIONS,
@@ -152,8 +152,11 @@ static Ids inspect(const F::CHIRPackage* p, bool remapped) {
         F::IntrinsicKind_GET_NUM_OF_FUNCTION_SIGNATURETYPES, F::IntrinsicKind_GET_FUNCTION_SIGNATURE_TYPES,
         F::IntrinsicKind_GET_NUM_OF_ENUM_CONSTRUCTOR_INFOS, F::IntrinsicKind_GET_ENUM_CONSTRUCTOR_INFO,
         F::IntrinsicKind_GET_ENUM_CONSTRUCTOR_NAME, F::IntrinsicKind_GET_ENUM_CONSTRUCTOR_INFO_FROM_ANY,
-        F::IntrinsicKind_GET_JSLAMBDA_ADDR, F::IntrinsicKind_EXCLUSIVE_SCOPE};
-    std::array<unsigned, 21> intrinsicCount{};
+        F::IntrinsicKind_GET_JSLAMBDA_ADDR, F::IntrinsicKind_EXCLUSIVE_SCOPE,
+        F::IntrinsicKind_CANONICALIZE_STRING_BACKING, F::IntrinsicKind_REFERENCE_INVOKE_FINALIZE,
+        F::IntrinsicKind_REFERENCE_WAIT_PENDING, F::IntrinsicKind_REFERENCE_RUNTIME_RUNNING,
+        F::IntrinsicKind_REFERENCE_NANO_TIME, F::IntrinsicKind_REGISTER_FINALIZER};
+    std::array<unsigned, expected.size()> intrinsicCount{};
     std::array<unsigned, 4> lambdaCount{};
     for (uint32_t i = 0; i < p->exprs()->size(); ++i) {
         if (p->exprs_type()->Get(i) == F::ExpressionElem_IntrinsicBase) {

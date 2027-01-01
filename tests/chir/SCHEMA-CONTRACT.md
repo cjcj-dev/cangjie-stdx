@@ -85,13 +85,14 @@ f07c serializes a class's direct instance variables.
 
 `schema_metadata_reader.cpp BEFORE REMAPPED` checks both actual emitted buffers
 against the normally installed fixed compiler header. It resolves type/value/def
-references, checks every vtable field, all four Lambda combinations and 21 added
+references, checks every vtable field, all four Lambda combinations and 27
 intrinsic labels, and requires the child/implementation IDs to change between
-buffers. Its oracle is f07c schema and Serializer/Deserializer, not stdx's enum
-mapping. RAW is asserted for this buffer-plugin API only. No file-phase import
+buffers. Its oracle is the SDK schema, including the six self-hosted compiler
+intrinsics appended after `EXCLUSIVE_SCOPE`, not stdx's enum mapping.
+RAW is asserted for this buffer-plugin API only. No file-phase import
 support is inferred.
 
-The intrinsic nodes in this fixture exercise transport of the 21 tags only;
+The intrinsic nodes in this fixture exercise transport of the 27 tags only;
 their empty calls/unit results are not claims about valid lowering signatures
 or runnable intrinsic programs. Actual compiler-produced input and normal full
 stdx/plugin qualification remain separate requirements.
@@ -105,13 +106,12 @@ from normal package/builder constructors. After decoding, the reused parent
 declaration carries PreviouslyDeserialized in the remapped graph. This checks
 the compiler-origin marker's transport, not the compiler's reuse decision or
 Java/Objective-C lowering. All six attributes are checked for both presence
-and absence, against bits 35–40, before and after serialization.
+and absence, against bits 36–41, before and after serialization.
 
-The independent metadata reader includes the official H's
+The independent metadata reader includes the SDK's
 `cangjie/CHIR/IR/AttributeInfo.h`, asserts its fixed enum indices, and checks
-wire masks via that enum. Compile it using the same H include root as the
-installed `flatbuffers/StdxChirFormat_generated.h`. The old 21 intrinsic tags,
-four Lambda cases, vtable metadata, and reference-remapping assertions remain.
+wire masks via that enum. Compile it using the same SDK include root as the
+installed `flatbuffers/StdxChirFormat_generated.h`.
 Both CJ fixtures call the canonical `@C freeSerializedMemory` in `unsafe`
 context; they still release the shared serialization builder.
 

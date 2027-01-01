@@ -1418,6 +1418,12 @@ class CHIRDeserializerImpl {
             case CHIRFormat_IntrinsicKind.IntrinsicKind_GET_TYPE_FOR_TYPE_PARAMETER => IntrinsicKind.GetTypeForTypeParameter
             case CHIRFormat_IntrinsicKind.IntrinsicKind_IS_SUBTYPE_TYPES => IntrinsicKind.IsSubtypeTypes
             case CHIRFormat_IntrinsicKind.IntrinsicKind_EXCLUSIVE_SCOPE => IntrinsicKind.ExclusiveScope
+            case CHIRFormat_IntrinsicKind.IntrinsicKind_CANONICALIZE_STRING_BACKING => IntrinsicKind.CanonicalizeStringBacking
+            case CHIRFormat_IntrinsicKind.IntrinsicKind_REFERENCE_INVOKE_FINALIZE => IntrinsicKind.ReferenceInvokeFinalize
+            case CHIRFormat_IntrinsicKind.IntrinsicKind_REFERENCE_WAIT_PENDING => IntrinsicKind.ReferenceWaitPending
+            case CHIRFormat_IntrinsicKind.IntrinsicKind_REFERENCE_RUNTIME_RUNNING => IntrinsicKind.ReferenceRuntimeRunning
+            case CHIRFormat_IntrinsicKind.IntrinsicKind_REFERENCE_NANO_TIME => IntrinsicKind.ReferenceNanoTime
+            case CHIRFormat_IntrinsicKind.IntrinsicKind_REGISTER_FINALIZER => IntrinsicKind.RegisterFinalizer
 
             case _ => throw IllegalArgumentException("Unsupported intrinsic kind '${EnumCHIRFormat_IntrinsicKindValues(kind)}'.")
         }

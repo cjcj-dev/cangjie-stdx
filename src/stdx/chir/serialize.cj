@@ -1185,6 +1185,12 @@ class CHIRSerializerImpl {
             case IntrinsicKind.GetTypeForTypeParameter => CHIRFormat_IntrinsicKind.IntrinsicKind_GET_TYPE_FOR_TYPE_PARAMETER
             case IntrinsicKind.IsSubtypeTypes => CHIRFormat_IntrinsicKind.IntrinsicKind_IS_SUBTYPE_TYPES
             case IntrinsicKind.ExclusiveScope => CHIRFormat_IntrinsicKind.IntrinsicKind_EXCLUSIVE_SCOPE
+            case IntrinsicKind.CanonicalizeStringBacking => CHIRFormat_IntrinsicKind.IntrinsicKind_CANONICALIZE_STRING_BACKING
+            case IntrinsicKind.ReferenceInvokeFinalize => CHIRFormat_IntrinsicKind.IntrinsicKind_REFERENCE_INVOKE_FINALIZE
+            case IntrinsicKind.ReferenceWaitPending => CHIRFormat_IntrinsicKind.IntrinsicKind_REFERENCE_WAIT_PENDING
+            case IntrinsicKind.ReferenceRuntimeRunning => CHIRFormat_IntrinsicKind.IntrinsicKind_REFERENCE_RUNTIME_RUNNING
+            case IntrinsicKind.ReferenceNanoTime => CHIRFormat_IntrinsicKind.IntrinsicKind_REFERENCE_NANO_TIME
+            case IntrinsicKind.RegisterFinalizer => CHIRFormat_IntrinsicKind.IntrinsicKind_REGISTER_FINALIZER
         }
     }
 

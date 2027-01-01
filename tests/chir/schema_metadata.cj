@@ -13,7 +13,10 @@ func metadataKinds(): Array<IntrinsicKind> {
         IntrinsicKind.GetNumOfFunctionSignatureTypes, IntrinsicKind.GetFunctionSignatureTypes,
         IntrinsicKind.GetNumOfEnumConstructorInfos, IntrinsicKind.GetEnumConstructorInfo,
         IntrinsicKind.GetEnumConstructorName, IntrinsicKind.GetEnumConstructorInfoFromAny,
-        IntrinsicKind.GetJsLambdaAddr, IntrinsicKind.ExclusiveScope]
+        IntrinsicKind.GetJsLambdaAddr, IntrinsicKind.ExclusiveScope,
+        IntrinsicKind.CanonicalizeStringBacking, IntrinsicKind.ReferenceInvokeFinalize,
+        IntrinsicKind.ReferenceWaitPending, IntrinsicKind.ReferenceRuntimeRunning,
+        IntrinsicKind.ReferenceNanoTime, IntrinsicKind.RegisterFinalizer]
 }
 
 func metadataFunction(pkg: Package, name: String): Function {
@@ -26,15 +29,15 @@ func metadataClass(pkg: Package, name: String): ClassLikeDef {
     throw CHIRException("missing metadata class " + name)
 }
 
-// These suffix bits are fixed by compiler 41b22350 / official 20261025 H.
+// The SDK's AttributeInfo.h places these flags immediately after HAS_INITED_FIELD.
 // Check positive AND absent attributes, not just a writer/reader echo.
 func checkSuffixAttributes(node: Base, expected: UInt64): Unit {
     let attrs = [Attribute.JavaHasDefault, Attribute.PreviouslyDeserialized,
         Attribute.DoesNotThrow, Attribute.ObjCExport, Attribute.MatchPattern, Attribute.PluginAdded]
-    assert((node._attributes.getRawAttrs() & (UInt64(63) << 35)) == expected,
+    assert((node._attributes.getRawAttrs() & (UInt64(63) << 36)) == expected,
         "METADATA_ATTRIBUTE_SUFFIX_BITS")
     for (i in 0..attrs.size) {
-        assert(node._attributes.testAttr(attrs[i]) == ((expected & (UInt64(1) << (35 + i))) != 0),
+        assert(node._attributes.testAttr(attrs[i]) == ((expected & (UInt64(1) << (36 + i))) != 0),
             "METADATA_ATTRIBUTE_SEMANTIC_${i}")
     }
 }
@@ -49,16 +52,16 @@ func checkMetadata(pkg: Package, reused!: Bool = false): Unit {
     let original = FuncType.get([generic], generic)
     assert(child.instanceVars.size == 1 && parent.instanceVars.size == 1, "METADATA_MEMBER_CONTROL")
     println("METADATA_INDEPENDENT_CONTROLS_PASS")
-    let plugin = UInt64(1) << 40
+    let plugin = UInt64(1) << 41
     let defaults = metadataClass(pkg, "JavaDefaults")
     assert(!defaults.isClass() && defaults.methods.size == 1, "METADATA_JAVA_INTERFACE_CONTROL")
     assert(refEq(defaults.methods[0], metadataFunction(pkg, "defaultMethod")), "METADATA_DEFAULT_METHOD_REFERENCE")
-    checkSuffixAttributes(defaults, plugin | (UInt64(1) << 35))
-    checkSuffixAttributes(parent, plugin | (if (reused) { UInt64(1) << 36 } else { UInt64(0) }))
-    checkSuffixAttributes(metadataFunction(pkg, "defaultMethod"), plugin | (UInt64(1) << 37))
-    checkSuffixAttributes(child, plugin | (UInt64(1) << 38))
+    checkSuffixAttributes(defaults, plugin | (UInt64(1) << 36))
+    checkSuffixAttributes(parent, plugin | (if (reused) { UInt64(1) << 37 } else { UInt64(0) }))
+    checkSuffixAttributes(metadataFunction(pkg, "defaultMethod"), plugin | (UInt64(1) << 38))
+    checkSuffixAttributes(child, plugin | (UInt64(1) << 39))
     let patternGroup = metadataFunction(pkg, "pattern").body.getOrThrow()
-    checkSuffixAttributes(patternGroup.entryBlock, plugin | (UInt64(1) << 39))
+    checkSuffixAttributes(patternGroup.entryBlock, plugin | (UInt64(1) << 40))
     let patternBranch = (patternGroup.entryBlock.exprs[0] as MultiBranch).getOrThrow()
     assert(patternBranch.caseValues[0] == UInt64(7), "METADATA_PATTERN_VALUE_CONTROL")
     // Canonical literal interning constructs a Value without PluginAdded.
@@ -97,7 +100,7 @@ func checkMetadata(pkg: Package, reused!: Bool = false): Unit {
         let lambda = (exprs[i] as Lambda).getOrThrow()
         assert(lambda.isLocalFunc == (i >= 2), "METADATA_LAMBDA_LOCAL")
         assert(lambda.isCompileTimeValue == (i % 2 == 1), "METADATA_LAMBDA_CONST")
-        assert(refEq(lambda.body.owner, lambda.result), "METADATA_LAMBDA_BODY_REFERENCE")
+        assert(refEq(lambda.body._ownerExpression.getOrThrow(), lambda), "METADATA_LAMBDA_BODY_REFERENCE")
     }
     let kinds = metadataKinds()
     for (i in 0..kinds.size) {

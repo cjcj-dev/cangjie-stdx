@@ -572,7 +572,13 @@ internal enum IntrinsicKind {
     IsNull |
     GetTypeForTypeParameter |
     IsSubtypeTypes |
-    ExclusiveScope
+    ExclusiveScope |
+    CanonicalizeStringBacking |
+    ReferenceInvokeFinalize |
+    ReferenceWaitPending |
+    ReferenceRuntimeRunning |
+    ReferenceNanoTime |
+    RegisterFinalizer
 }
 
 @Derive[Equatable]
