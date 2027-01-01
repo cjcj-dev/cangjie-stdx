@@ -15,6 +15,7 @@ import std.net.*
 import std.sync.*
 import std.unittest.*
 import std.unittest.testmacro.*
+import stdx.net.tls.TlsClientConfig
 import stdx.encoding.url.URL
 
 private let WAVE40_OK = "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"
@@ -100,6 +101,31 @@ private func wave40KeepsAlive(value: String): Bool {
     }
 }
 
+// Returns the head of the request that a proxy gets for the URL. The proxy refuses the request.
+private func wave40ProxyHead(url: String): Array<String> {
+    wave40Serve<Array<String>> {
+        listener, port =>
+        let server = spawn {
+            wave40Accept<Array<String>>(listener) {
+                socket =>
+                let head = wave40Read(socket, "\r\n\r\n")
+                socket.write("HTTP/1.1 502 Bad Gateway\r\ncontent-length: 0\r\n\r\n".toArray())
+                head.split("\r\n")
+            }
+        }
+        let proxy = "http://127.0.0.1:${port}"
+        let client = ClientBuilder().httpProxy(proxy).httpsProxy(proxy).tlsConfig(TlsClientConfig()).build()
+        try {
+            client.get(url)
+        } catch (_: HttpException) {
+            // A refused tunnel is reported as an exception.
+        } finally {
+            client.close()
+        }
+        server.get()
+    }
+}
+
 @Test
 class Wave40HttpTest {
     // The Content-Length of an upload must not decide how much memory the client allocates.
@@ -176,25 +202,19 @@ class Wave40HttpTest {
     // RFC 9110 section 7.1: the target URI excludes the fragment.
     @TestCase
     func proxyTargetHasNoFragment(): Unit {
-        let line = wave40Serve<String> {
-            listener, port =>
-            let server = spawn {
-                wave40Accept<String>(listener) {
-                    socket =>
-                    let head = wave40Read(socket, "\r\n\r\n")
-                    socket.write(WAVE40_OK.toArray())
-                    head.split("\r\n")[0]
-                }
-            }
-            let client = ClientBuilder().httpProxy("http://127.0.0.1:${port}").build()
-            try {
-                client.send(HttpRequestBuilder().get().url("http://example.test/a?x=1#part").build())
-                server.get()
-            } finally {
-                client.close()
-            }
-        }
-        @Expect(line, "GET http://example.test/a?x=1 HTTP/1.1")
+        let head = wave40ProxyHead("http://example.test/a?x=1#part")
+        @Expect(head[0], "GET http://example.test/a?x=1 HTTP/1.1")
+    }
+
+    // RFC 3986 section 3.2.2: the brackets tell the colons of the address from the one before the port.
+    @TestCase
+    func ipv6HostIsSentInBrackets(): Unit {
+        let plain = wave40ProxyHead("http://[2001:db8::1]:8080/a")
+        @Expect(plain[0], "GET http://[2001:db8::1]:8080/a HTTP/1.1")
+        @Expect(plain[1], "host: [2001:db8::1]:8080")
+        let tunnel = wave40ProxyHead("https://[2001:db8::1]/a")
+        @Expect(tunnel[0], "CONNECT [2001:db8::1]:443 HTTP/1.1")
+        @Expect(tunnel[1], "host: [2001:db8::1]:443")
     }
 
     // The client picks the Keep-Alive value, so it must not be able to break the connection loop.

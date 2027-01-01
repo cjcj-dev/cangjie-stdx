@@ -20,6 +20,7 @@ let TcpSocketConnector = {
     return socket
 }
 
+// addr is a bare host name: an IPv6 address has no brackets here.
 struct AddrPort <: ToString & Hashable & Equatable<AddrPort> {
     AddrPort(let addr: String, let port: UInt16) {}
 
@@ -44,8 +45,9 @@ struct AddrPort <: ToString & Hashable & Equatable<AddrPort> {
         df.write(port)
         df.finish()
     }
+    // The authority of RFC 3986 section 3.2, as the Host field and CONNECT need it.
     public func toString(): String {
-        "${addr}:${port}"
+        if (addr.contains(":") && !addr.startsWith("[")) { "[${addr}]:${port}" } else { "${addr}:${port}" }
     }
 }
 

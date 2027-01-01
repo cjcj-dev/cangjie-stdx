@@ -101,7 +101,7 @@ class HttpClient1 <: HttpClient {
         }
 
         if (request.headers.get("host").isEmpty()) {
-            request.headers.set("host", "${targetAddrPort.addr}:${targetAddrPort.port}")
+            request.headers.set("host", targetAddrPort.toString())
         }
 
         return httpEngine.sendRequest(request, isToProxy, isToHttpsProxy)
@@ -711,7 +711,8 @@ class HttpEngine1 {
      */
     func getTunnelConnector(request: HttpRequest): StreamingSocket {
         let headers = HttpHeaders()
-        let host = request.headers.getFirst("Host") ?? (request.url.hostName + ":" + request.url.port.ifEmpty("443"))
+        let host = request.headers.getFirst("Host") ??
+            AddrPort(request.url.hostName, request.url.port.ifEmpty("443")).toString()
         headers.add("Host", host)
         if (!proxyAuth.isEmpty()) {
             headers.add("proxy-authorization", proxyAuth)
