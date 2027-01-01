@@ -18,12 +18,14 @@ import stdx.plugin.*
 
 @CHIRPlugin
 class WeaveAspects {
-    var processInfos = ArrayList<OutputInfo>()
-    var pkgInitFuncMangledNames = HashMap<String, String>()
-
     public override func run(pkg: Package): Bool {
-        readAnnoInfo(pkg.name)
-        callUpstreamPkgInitFunc(pkg)
+        let (pkgInitFuncMangledNames, processInfos) = try {
+            readAnnoInfo(Path("."), pkg.name)
+        } catch (e: Exception) {
+            printError("Failed to read aspect annotations: ${e.message}")
+            return false
+        }
+        callUpstreamPkgInitFunc(pkg, pkgInitFuncMangledNames)
         for (f in pkg.functions) {
             if (f.body.isNone()) {
                 continue
@@ -224,7 +226,7 @@ class WeaveAspects {
         return (args.toArray(), true)
     }
 
-    private func callUpstreamPkgInitFunc(pkg: Package): Unit {
+    private func callUpstreamPkgInitFunc(pkg: Package, pkgInitFuncMangledNames: HashMap<String, String>): Unit {
         let curPkgInitFunc = pkg.packageInitFunc.getOrThrow()
         let bb = curPkgInitFunc.body.getOrThrow().entryBlock
         let builder = CHIRBuilder(InsertPosition.AtStart(bb))
@@ -296,52 +298,68 @@ class WeaveAspects {
         }
         return false
     }
+}
 
-    private func readAnnoInfo(curPkgName: String): Unit {
-        Directory.walk(
-            Path("."),
-            {
-                fileInfo =>
-                let fileName = fileInfo.name
-                let results = fileName.split(PACKAGE_NAME_CONNECTOR)
-                if (results.size != 2) {
-                    return true
+// Only publish metadata to the weaver after all matching files have been read.
+internal func readAnnoInfo(directory: Path, curPkgName: String): (HashMap<String, String>, ArrayList<OutputInfo>) {
+    let initializers = HashMap<String, String>()
+    let records = ArrayList<OutputInfo>()
+    for (file in Directory.readFrom(directory)) {
+        let parts = file.name.split(PACKAGE_NAME_CONNECTOR, removeEmpty: false)
+        if (parts.size != 2 || parts[1] != curPkgName + ANNO_INFO_FILE_SUFFIX) {
+            continue
+        }
+        var record = 1
+        try (f = File(file.path, OpenMode.Read)) {
+            let reader = StringReader(f)
+            func field(name: String): String {
+                let value = reader.readln() ?? throw IllegalArgumentException("missing ${name}")
+                if (value.isEmpty()) {
+                    throw IllegalArgumentException("empty ${name}")
                 }
-                if (results[1] != curPkgName + ANNO_INFO_FILE_SUFFIX) {
-                    return true
-                }
-                try (f = File(Path(fileName), OpenMode.Read)) {
-                    let reader = StringReader(f)
-                    while (let Some(pkgName) <- reader.readln()) {
-                        // Package init function mangled name
-                        let initFuncMangledName = reader.readln().getOrThrow()
-                        pkgInitFuncMangledNames.add(pkgName, initFuncMangledName)
-                        // Anno class name
-                        let annoClassName = reader.readln().getOrThrow()
-                        // Insert
-                        let inPackageName = reader.readln().getOrThrow()
-                        let methodMangledName = reader.readln().getOrThrow()
-                        let paramsNum = Int64.parse(reader.readln().getOrThrow())
-                        let isMemberFunc = Bool.parse(reader.readln().getOrThrow())
-                        let inIsStatic = Bool.parse(reader.readln().getOrThrow())
-                        let insert = Insert(inPackageName, methodMangledName, paramsNum, isMemberFunc, inIsStatic)
-                        // To
-                        let toPackageName = reader.readln().getOrThrow()
-                        let className = reader.readln().getOrThrow()
-                        let methodName = reader.readln().getOrThrow()
-                        let funcTypeStr = reader.readln().getOrThrow()
-                        let toIsStatic = Bool.parse(reader.readln().getOrThrow())
-                        let recursively = Bool.parse(reader.readln().getOrThrow())
-                        let to = To(toPackageName, className, methodName, funcTypeStr, toIsStatic, recursively)
-                        // OutputInfo
-                        let processInfo = OutputInfo(annoClassName, insert, to)
-                        processInfos.add(processInfo)
-                    }
-                } catch (_: Exception) {}
-                return true
+                return value
             }
-        )
+            while (let Some(pkgName) <- reader.readln()) {
+                let initName = field("package initializer")
+                let anno = field("annotation")
+                let source = field("source package")
+                let method = field("aspect method")
+                let count = Int64.parse(field("parameter count"))
+                let member = Bool.parse(field("member flag"))
+                let isStatic = Bool.parse(field("aspect static flag"))
+                let target = field("target package")
+                // Top-level functions have no enclosing class.
+                let className = reader.readln() ?? throw IllegalArgumentException("missing target class")
+                let name = field("target method")
+                let signature = field("target signature")
+                let targetStatic = Bool.parse(field("target static flag"))
+                let recursive = Bool.parse(field("recursive flag"))
+                if (pkgName != parts[0] || source != pkgName || target != curPkgName) {
+                    throw IllegalArgumentException("inconsistent package names")
+                }
+                if (!isInsertAnno(anno) && !isReplaceBodyAnno(anno)) {
+                    throw IllegalArgumentException("unknown annotation '${anno}'")
+                }
+                if (count < 0 || (isReplaceBodyAnno(anno) && count == 0)) {
+                    throw IllegalArgumentException("invalid parameter count ${count}")
+                }
+                if (let Some(previous) <- initializers.get(pkgName) && previous != initName) {
+                    throw IllegalArgumentException("conflicting initializers for '${pkgName}'")
+                }
+                let insert = Insert(source, method, count, member, isStatic)
+                let to = To(target, className, name, signature, targetStatic, recursive)
+                initializers.add(pkgName, initName)
+                records.add(OutputInfo(anno, insert, to))
+                record++
+            }
+            if (record == 1) {
+                throw IllegalArgumentException("empty annotation file")
+            }
+        } catch (e: Exception) {
+            throw IllegalArgumentException("${file.name}, record ${record}: ${e.message}")
+        }
     }
+    return (initializers, records)
 }
 
 internal class InsertAtExitVisitor <: CHIRVisitor {
