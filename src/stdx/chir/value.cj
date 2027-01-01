@@ -1591,7 +1591,7 @@ public class FloatLiteral <: LiteralValue & Equatable<FloatLiteral> {
      */
     public static func get(ty: FloatType, value: Float64): FloatLiteral {
         let ctx = ty._context
-        return ctx.intern(ctx.floatLiterals, ty, value, { => FloatLiteral(ty, value) })
+        return ctx.intern(ctx.floatLiterals, ty, value.toBits(), { => FloatLiteral(ty, value) })
     }
 
     /**

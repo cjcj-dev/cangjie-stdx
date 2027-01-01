@@ -75,7 +75,8 @@ internal class CHIRContext {
     let tuples = HashMap<TypeSignature, HashMap<ModalInfo, TupleType>>()
 
     let boolLiterals = HashMap<Bool, BoolLiteral>()
-    let floatLiterals = HashMap<FloatType, HashMap<Float64, FloatLiteral>>()
+    // Keyed by bits: 0.0 == -0.0 would merge two constants, and NaN never equals itself.
+    let floatLiterals = HashMap<FloatType, HashMap<UInt64, FloatLiteral>>()
     let intLiterals = HashMap<IntType, HashMap<UInt64, IntLiteral>>()
     let nullLiterals = HashMap<Type, NullLiteral>()
     let runeLiterals = HashMap<Rune, RuneLiteral>()
