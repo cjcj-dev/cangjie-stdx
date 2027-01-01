@@ -75,3 +75,17 @@ class Wave36TarRootLenTest {
         @Expect(isRootPath("c:\\a"), false)
     }
 }
+
+@Test
+func paddedHeaderFieldsOverwriteOldBytes(): Unit {
+    let field = Array<UInt8>(5, repeat: 0xff)
+    9i32.encodeOcatalTo(field)
+    @Expect(field, "0011\0".toArray())
+    7i64.encodeOcatalTo(field)
+    @Expect(field, "0007\0".toArray())
+    "é".encodeTo(field)
+    @Expect(field, "é\0\0\0".toArray())
+    "abcde".encodeTo(field)
+    @Expect(field, "abcde".toArray())
+    @ExpectThrows[TarException]("abcdef".encodeTo(field))
+}

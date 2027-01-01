@@ -94,8 +94,12 @@ public func tokensStableKey(tokens: Tokens): String {
  * stream size when only separators remain.
  */
 public func skipSeparators(tokens: Tokens, start: Int64): Int64 {
+    skipSeparatorsUntil(tokens, start, tokens.size)
+}
+
+private func skipSeparatorsUntil(tokens: Tokens, start: Int64, end: Int64): Int64 {
     var pos = start
-    while (pos < tokens.size && isSeparator(tokens[pos])) {
+    while (pos < end && isSeparator(tokens[pos])) {
         pos += 1
     }
     pos
@@ -166,16 +170,8 @@ public func precededByDot(tokens: Tokens, index: Int64): Bool {
  * @return `true` when the identifier sits in a type-annotation position.
  */
 public func precededByColon(tokens: Tokens, index: Int64): Bool {
-    var cursor = index - 1
-    while (cursor >= 0) {
-        let token = tokens[cursor]
-        if (isSeparator(token)) {
-            cursor -= 1
-            continue
-        }
-        return token.kind == COLON
-    }
-    false
+    let cursor = previousSignificantIndex(tokens, index)
+    cursor >= 0 && tokens[cursor].kind == COLON
 }
 
 /**
@@ -192,10 +188,7 @@ public func precededByColon(tokens: Tokens, index: Int64): Bool {
  * @return `true` when the token at `index` is a named-argument label.
  */
 public func isNamedArgumentLabel(tokens: Tokens, index: Int64): Bool {
-    var previous = index - 1
-    while (previous >= 0 && isSeparator(tokens[previous])) {
-        previous -= 1
-    }
+    let previous = previousSignificantIndex(tokens, index)
     if (previous < 0) {
         return false
     }
@@ -203,10 +196,7 @@ public func isNamedArgumentLabel(tokens: Tokens, index: Int64): Bool {
     if (before != LPAREN && before != COMMA) {
         return false
     }
-    var cursor = index + 1
-    while (cursor < tokens.size && isSeparator(tokens[cursor])) {
-        cursor += 1
-    }
+    let cursor = skipSeparators(tokens, index + 1)
     cursor < tokens.size && tokens[cursor].kind == COLON
 }
 
@@ -224,24 +214,15 @@ public func isNamedArgumentLabel(tokens: Tokens, index: Int64): Bool {
  * @return `true` when the token at `index` follows a named-argument label's colon.
  */
 public func followsNamedArgumentLabel(tokens: Tokens, index: Int64): Bool {
-    var cursor = index - 1
-    while (cursor >= 0 && isSeparator(tokens[cursor])) {
-        cursor -= 1
-    }
+    let cursor = previousSignificantIndex(tokens, index)
     if (cursor < 0 || tokens[cursor].kind != COLON) {
         return false
     }
-    var label = cursor - 1
-    while (label >= 0 && isSeparator(tokens[label])) {
-        label -= 1
-    }
+    let label = previousSignificantIndex(tokens, cursor)
     if (label < 0 || tokens[label].kind != IDENTIFIER) {
         return false
     }
-    var before = label - 1
-    while (before >= 0 && isSeparator(tokens[before])) {
-        before -= 1
-    }
+    let before = previousSignificantIndex(tokens, label)
     before >= 0 && (tokens[before].kind == LPAREN || tokens[before].kind == COMMA)
 }
 
@@ -299,10 +280,7 @@ public func trimNewLine(tokens: Tokens): Tokens {
 
 /// The kind of the next token after `index` with separators skipped, or `END`.
 func nextSignificantKind(tokens: Tokens, index: Int64, end: Int64): TokenKind {
-    var cursor = index + 1
-    while (cursor < end && isSeparator(tokens[cursor])) {
-        cursor += 1
-    }
+    let cursor = skipSeparatorsUntil(tokens, index + 1, end)
     if (cursor < end) {
         tokens[cursor].kind
     } else {
@@ -326,13 +304,7 @@ func previousSignificantKind(tokens: Tokens, index: Int64, start: Int64): TokenK
 /// True when `tokens[index]` stands where a statement can begin: at the stream start,
 /// after a separator that does not continue an expression, or right after a brace.
 func isStatementStart(tokens: Tokens, index: Int64): Bool {
-    if (index == 0) {
-        return true
-    }
-    var cursor = index - 1
-    while (cursor >= 0 && isSeparator(tokens[cursor])) {
-        cursor -= 1
-    }
+    let cursor = previousSignificantIndex(tokens, index)
     if (cursor < 0) {
         return true
     }
@@ -353,8 +325,7 @@ func continuesExpressionKind(kind: TokenKind): Bool {
 /// The index of the `)` closing the `(` at `open`, or -1 when the group stays open.
 func matchingParenIndex(tokens: Tokens, open: Int64, end: Int64): Int64 {
     var depth: Int64 = 0
-    var cursor = open
-    while (cursor < end) {
+    for (cursor in open..end) {
         let kind = tokens[cursor].kind
         if (kind == LPAREN) {
             depth += 1
@@ -364,7 +335,6 @@ func matchingParenIndex(tokens: Tokens, open: Int64, end: Int64): Int64 {
                 return cursor
             }
         }
-        cursor += 1
     }
     -1
 }
@@ -480,17 +450,13 @@ public func inDestructuringGroup(tokens: Tokens, index: Int64): Bool {
  */
 public func lambdaAndCaseBindingSpans(tokens: Tokens, start: Int64, end: Int64): ArrayList<(Int64, Token)> {
     let found = ArrayList<(Int64, Token)>()
-    var index = start
-    while (index < end) {
-        let token = tokens[index]
-        if (token.kind == LCURL) {
-            collectLambdaParameters(tokens, index, end, found)
-        } else if (token.kind == CASE) {
-            collectCaseBindings(tokens, index, end, found)
-        } else if (token.kind == CATCH) {
-            collectCatchBindings(tokens, index, end, found)
+    for (index in start..end) {
+        match (tokens[index].kind) {
+            case LCURL => collectLambdaParameters(tokens, index, end, found)
+            case CASE => collectCaseBindings(tokens, index, end, found)
+            case CATCH => collectCatchBindings(tokens, index, end, found)
+            case _ => ()
         }
-        index += 1
     }
     found
 }
@@ -517,21 +483,13 @@ public func lambdaAndCaseBindingTokens(tokens: Tokens, start: Int64, end: Int64)
 /// inside the parentheses that is followed by a colon. A catch body follows and keeps
 /// being covered by the caller's ordinary scan of the token stream.
 func collectCatchBindings(tokens: Tokens, catchPos: Int64, end: Int64, found: ArrayList<(Int64, Token)>): Unit {
-    var cursor = catchPos + 1
-    while (cursor < end && (tokens[cursor].kind == NL || tokens[cursor].kind == SEMI)) {
-        cursor += 1
-    }
-    if (cursor >= end || tokens[cursor].kind != LPAREN) {
+    let open = skipSeparatorsUntil(tokens, catchPos + 1, end)
+    if (open >= end || tokens[open].kind != LPAREN) {
         return
     }
-    cursor += 1
-    while (cursor < end && (tokens[cursor].kind == NL || tokens[cursor].kind == SEMI)) {
-        cursor += 1
-    }
-    if (cursor < end && tokens[cursor].kind == IDENTIFIER) {
-        if (nextSignificantKind(tokens, cursor, end) == COLON) {
-            found.add((cursor, tokens[cursor]))
-        }
+    let cursor = skipSeparatorsUntil(tokens, open + 1, end)
+    if (cursor < end && tokens[cursor].kind == IDENTIFIER && nextSignificantKind(tokens, cursor, end) == COLON) {
+        found.add((cursor, tokens[cursor]))
     }
 }
 
@@ -550,14 +508,14 @@ class LambdaParameterScan {
 /// the `=>` on success (emitting the bound identifiers) and at the first token that
 /// cannot appear in a parameter list, so ordinary blocks and `match` bodies yield nothing.
 func collectLambdaParameters(tokens: Tokens, open: Int64, end: Int64, found: ArrayList<(Int64, Token)>): Unit {
-    var cursor = open + 1
+    var first = open + 1
     // The parameter list may start on the line after the brace.
-    while (cursor < end && tokens[cursor].kind == NL) {
-        cursor += 1
+    while (first < end && tokens[first].kind == NL) {
+        first += 1
     }
     let candidates = ArrayList<(Int64, Token)>()
     let state = LambdaParameterScan()
-    while (cursor < end) {
+    for (cursor in first..end) {
         let outcome = scanLambdaParameterToken(tokens, cursor, state, candidates)
         if (outcome < 0) {
             return
@@ -566,7 +524,6 @@ func collectLambdaParameters(tokens: Tokens, open: Int64, end: Int64, found: Arr
             for (candidate in candidates) { found.add(candidate) }
             return
         }
-        cursor += 1
     }
 }
 
@@ -695,9 +652,8 @@ func scanLambdaOtherToken(kind: TokenKind): Int64 {
 /// is the safe direction; see the documented macro limitations).
 func collectCaseBindings(tokens: Tokens, casePos: Int64, end: Int64, found: ArrayList<(Int64, Token)>): Unit {
     let candidates = ArrayList<(Int64, Token)>()
-    var cursor = casePos + 1
     var depth: Int64 = 0
-    while (cursor < end) {
+    for (cursor in casePos + 1..end) {
         let current = tokens[cursor]
         let kind = current.kind
         if (depth == 0 && kind == DOUBLE_ARROW) {
@@ -731,7 +687,6 @@ func collectCaseBindings(tokens: Tokens, casePos: Int64, end: Int64, found: Arra
                 candidates.add((cursor, current))
             }
         }
-        cursor += 1
     }
 }
 
@@ -860,9 +815,8 @@ func utf8CharLength(lead: UInt8): Int64 {
 /// so nested braced expressions stay inside the segment. Returns the segment start and the
 /// closing index (-1 when unterminated).
 func interpolationSpan(text: String, start: Int64): (Int64, Int64) {
-    var cursor = start
     var depth: Int64 = 1
-    while (cursor < text.size) {
+    for (cursor in start..text.size) {
         let byte = text[cursor]
         if (byte == 123) {
             depth += 1
@@ -872,7 +826,6 @@ func interpolationSpan(text: String, start: Int64): (Int64, Int64) {
                 return (start, cursor)
             }
         }
-        cursor += 1
     }
     (start, -1)
 }

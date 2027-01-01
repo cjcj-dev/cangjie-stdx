@@ -56,3 +56,44 @@ class Wave28ScenarioTest {
         @Expect(result.report().toString().contains("Total failures: 2\n"), true)
     }
 }
+
+@Test
+class DporOrderTest {
+    @TestCase
+    func spawnChainCrossesWordBoundary(): Unit {
+        let data = DporRunData()
+        @Expect(DporPopHb(data).notablePositions().size, 0)
+        for (actor in 0..66) {
+            data.segments.add(DporSegmentData(actor: actor, ordinal: 0, keyNotes: [],
+                decisionIndex: actor, accesses: []))
+            if (actor > 0) {
+                data.spawnEdges.add(DporSpawnEdge(spawner: actor - 1, spawnerOrdinal: 0, child: actor))
+            }
+        }
+        let order = DporPopHb(data)
+        @Expect(order.notablePositions().size, 66)
+        @Expect(order.hbEdge(0, 65))
+        @Expect(!order.hbEdge(65, 0))
+        @Expect(order.adjacent(63, 64))
+        @Expect(!order.adjacent(63, 65))
+    }
+
+    @TestCase
+    func dependentActorsProduceOneReversal(): Unit {
+        let data = DporRunData()
+        let note = DporKeyNote(key: data, kind: AtomicWrite, offsetValid: false, offset: 0)
+        for (actor in 0..2) {
+            data.segments.add(DporSegmentData(actor: actor, ordinal: 0, keyNotes: [note],
+                decisionIndex: actor, accesses: []))
+            data.decisions.add(DporDecisionData(index: actor, kind: Switch, from: actor - 1,
+                chosen: actor, enabled: [0, 1]))
+        }
+        let driver = DporPopDriver()
+        driver.recordWindow(driver.nextTask().getOrThrow(), data)
+        let child = driver.nextTask().getOrThrow()
+        @Expect(child.guide.size, 1)
+        @Expect(dporGuideMatchesDecision(child.guide[0], data.decisions[1]))
+        @Expect(child.marks[0] && child.heads[0])
+        @Expect(driver.nextTask().isNone())
+    }
+}

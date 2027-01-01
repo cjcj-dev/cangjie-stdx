@@ -49,20 +49,19 @@ struct Lazy<T> {
     }
 
     private func compute(): T {
-        do {
-            match (holder.load()) {
-                case box: HasValue<T> => return box.value
-                case start: Producer<T> =>
-                    let box = start.create()
-                    if (holder.compareAndSwap(start, box)) {
-                        return box.value
-                    }
-                case _: Uninitialized<T> => throw TlsException("Lazy is not initialized.")
-                case _ => break // workaround compiler bug
+        var state = holder.load()
+        while (let start: Producer<T> <- state) {
+            let box = start.create()
+            if (holder.compareAndSwap(start, box)) {
+                return box.value
             }
-        } while (true)
-
-        throw TlsException("Internal error: unreachable code path.")
+            state = holder.load()
+        }
+        match (state) {
+            case box: HasValue<T> => box.value
+            case _: Uninitialized<T> => throw TlsException("Lazy is not initialized.")
+            case _ => throw TlsException("Internal error: unreachable code path.")
+        }
     }
 }
 

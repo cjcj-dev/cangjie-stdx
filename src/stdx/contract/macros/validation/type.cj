@@ -9,7 +9,7 @@
 package stdx.contract.macros.validation
 
 import stdx.contract.macros.syntax.{Diagnostic, InvariantClause, TypeClause, TypeContract, TypeSyntax, VariableClause}
-import stdx.contract.macros.tokens.{destructuringGroupSpans, isValue, lambdaAndCaseBindingSpans, precededByDot, skipSeparators}
+import stdx.contract.macros.tokens.{destructuringGroupSpans, isValue, lambdaAndCaseBindingSpans, precededByDot, previousSignificantIndex, skipSeparators}
 import std.ast.{ASTException, Body, ClassDecl, Decl, DiagReportLevel, ExtendDecl, FuncDecl, FuncParam, InterfaceDecl, Modifier, PrimaryCtorDecl, PropDecl, StructDecl, Token, TokenKind, Tokens, VarDecl, VarPattern, diagReport}
 import std.collection.{ArrayList, HashMap, HashSet, contains, isEmpty}
 
@@ -817,8 +817,7 @@ func macroExtent(tokens: Tokens, nameIndex: Int64): ?Int64 {
 
 func matchingKind(tokens: Tokens, open: Int64, openKind: TokenKind, closeKind: TokenKind): ?Int64 {
     var depth: Int64 = 0
-    var cursor = open
-    while (cursor < tokens.size) {
+    for (cursor in open..tokens.size) {
         let kind = tokens[cursor].kind
         if (kind == openKind) {
             depth += 1
@@ -828,7 +827,6 @@ func matchingKind(tokens: Tokens, open: Int64, openKind: TokenKind, closeKind: T
                 return Some(cursor)
             }
         }
-        cursor += 1
     }
     None
 }
@@ -838,11 +836,11 @@ func gateBlock(tokens: Tokens, start: Int64): ?(Int64, Int64) {
     // `if (_contract_gateEnabled()) { ... }`. The marker is exported publicly, so a bare
     // occurrence in business code (e.g. `let e = _contract_gateEnabled(); if (e) { ... }`)
     // must not turn the following block into contract code.
-    let conditionOpen = previousSignificant(tokens, start - 1)
+    let conditionOpen = previousSignificantIndex(tokens, start)
     if (conditionOpen < 0 || tokens[conditionOpen].kind != LPAREN) {
         return None
     }
-    let ifIndex = previousSignificant(tokens, conditionOpen - 1)
+    let ifIndex = previousSignificantIndex(tokens, conditionOpen)
     if (ifIndex < 0 || !isValue(tokens[ifIndex], "if")) {
         return None
     }
@@ -862,40 +860,18 @@ func gateBlock(tokens: Tokens, start: Int64): ?(Int64, Int64) {
     if (open >= tokens.size || tokens[open].kind != LCURL) {
         return None
     }
-    var cursor = open
-    var level: Int64 = 0
-    while (cursor < tokens.size) {
-        match (tokens[cursor].kind) {
-            case LCURL => level += 1
-            case RCURL =>
-                level -= 1
-                if (level == 0) {
-                    return Some((open, cursor))
-                }
-            case _ => ()
-        }
-        cursor += 1
-    }
-    None
-}
-
-/// Index of the closest preceding token that is neither a newline nor a semicolon.
-func previousSignificant(tokens: Tokens, start: Int64): Int64 {
-    var cursor = start
-    while (cursor >= 0 && (tokens[cursor].kind == NL || tokens[cursor].kind == SEMI)) {
-        cursor -= 1
-    }
-    cursor
+    let close = matchingKind(tokens, open, LCURL, RCURL) ?? return None
+    Some((open, close))
 }
 
 /// Index of the receiver token qualified by the dot before `index`, skipping separators
 /// on both sides of the dot (`this\n.size`, `this.\n size`), or -1 when there is none.
 func receiverBeforeDot(tokens: Tokens, index: Int64): Int64 {
-    let dot = previousSignificant(tokens, index - 1)
+    let dot = previousSignificantIndex(tokens, index)
     if (dot < 0 || tokens[dot].kind != DOT) {
         return -1
     }
-    previousSignificant(tokens, dot - 1)
+    previousSignificantIndex(tokens, dot)
 }
 
 func insideRanges(index: Int64, ranges: ArrayList<(Int64, Int64)>): Bool {
@@ -909,10 +885,7 @@ func insideRanges(index: Int64, ranges: ArrayList<(Int64, Int64)>): Bool {
 }
 
 func followedByLParen(tokens: Tokens, index: Int64): Bool {
-    var cursor = index + 1
-    while (cursor < tokens.size && (tokens[cursor].kind == NL || tokens[cursor].kind == SEMI)) {
-        cursor += 1
-    }
+    let cursor = skipSeparators(tokens, index + 1)
     cursor < tokens.size && tokens[cursor].kind == LPAREN
 }
 
@@ -982,8 +955,7 @@ func skipNewlinesAndSemis(tokens: Tokens, start: Int64, limit: Int64): Int64 {
 /// stays unbalanced before `limit`.
 func skipAngleBrackets(tokens: Tokens, start: Int64, limit: Int64): Int64 {
     var depth = 0
-    var cursor = start
-    while (cursor < limit) {
+    for (cursor in start..limit) {
         if (isValue(tokens[cursor], "<")) {
             depth += 1
         } else if (isValue(tokens[cursor], ">")) {
@@ -992,16 +964,12 @@ func skipAngleBrackets(tokens: Tokens, start: Int64, limit: Int64): Int64 {
                 return skipNewlinesAndSemis(tokens, cursor + 1, limit)
             }
         }
-        cursor += 1
     }
     limit
 }
 
 func nextKind(tokens: Tokens, index: Int64, limit: Int64): TokenKind {
-    var cursor = index + 1
-    while (cursor < limit && (tokens[cursor].kind == NL || tokens[cursor].kind == SEMI)) {
-        cursor += 1
-    }
+    let cursor = skipNewlinesAndSemis(tokens, index + 1, limit)
     if (cursor < limit) {
         return tokens[cursor].kind
     }
@@ -1059,19 +1027,15 @@ func isLocalConstFuncAt(tokens: Tokens, index: Int64, end: Int64): Bool {
     if (!isValue(tokens[index], "const")) {
         return false
     }
-    var cursor = index + 1
-    while (cursor < end && (tokens[cursor].kind == NL || tokens[cursor].kind == SEMI)) {
-        cursor += 1
-    }
+    let cursor = skipNewlinesAndSemis(tokens, index + 1, end)
     cursor < end && isValue(tokens[cursor], "func")
 }
 
 /// Record every identifier of the binding list opened by `keyword`.
 func collectBindingNameSpans(tokens: Tokens, index: Int64, keyword: Token, end: Int64,
     spans: ArrayList<(Int64, Int64, String)>): Unit {
-    var cursor = index + 1
     var depth: Int64 = 0
-    while (cursor < end) {
+    for (cursor in index + 1..end) {
         let current = tokens[cursor]
         if (isBindingSpanEnd(keyword, current, depth)) {
             break
@@ -1087,7 +1051,6 @@ func collectBindingNameSpans(tokens: Tokens, index: Int64, keyword: Token, end: 
                 }
             case _ => ()
         }
-        cursor += 1
     }
 }
 
@@ -1107,8 +1070,7 @@ func lexicalScopeEnd(tokens: Tokens, pos: Int64, end: Int64): Int64 {
     let open = enclosingBraceOpen(tokens, pos, 0)
     let blockEnd = if (open < 0) { end } else { matchingBraceClose(tokens, open, end) + 1 }
     var depth: Int64 = 0
-    var cursor = pos - 1
-    while (cursor > open) {
+    for (cursor in pos - 1..open : -1) {
         let kind = tokens[cursor].kind
         if (kind == RCURL) {
             depth += 1
@@ -1121,7 +1083,6 @@ func lexicalScopeEnd(tokens: Tokens, pos: Int64, end: Int64): Int64 {
         } else if (depth == 0 && (kind == CATCH || isValue(tokens[cursor], "catch"))) {
             return constructBodyEnd(tokens, cursor, end)
         }
-        cursor -= 1
     }
     blockEnd
 }
@@ -1140,8 +1101,7 @@ func enclosingScopeEnd(tokens: Tokens, pos: Int64, end: Int64): Int64 {
 /// `-1` when `pos` is not inside a block.
 func enclosingBraceOpen(tokens: Tokens, pos: Int64, start: Int64): Int64 {
     var depth: Int64 = 0
-    var cursor = pos - 1
-    while (cursor >= start) {
+    for (cursor in pos - 1..=start : -1) {
         match (tokens[cursor].kind) {
             case RCURL => depth += 1
             case LCURL =>
@@ -1151,7 +1111,6 @@ func enclosingBraceOpen(tokens: Tokens, pos: Int64, start: Int64): Int64 {
                 depth -= 1
             case _ => ()
         }
-        cursor -= 1
     }
     -1
 }
@@ -1160,8 +1119,7 @@ func enclosingBraceOpen(tokens: Tokens, pos: Int64, start: Int64): Int64 {
 /// group stays unbalanced before `end`.
 func matchingBraceClose(tokens: Tokens, open: Int64, end: Int64): Int64 {
     var depth: Int64 = 0
-    var cursor = open
-    while (cursor < end) {
+    for (cursor in open..end) {
         match (tokens[cursor].kind) {
             case LCURL => depth += 1
             case RCURL =>
@@ -1171,7 +1129,6 @@ func matchingBraceClose(tokens: Tokens, open: Int64, end: Int64): Int64 {
                 }
             case _ => ()
         }
-        cursor += 1
     }
     end - 1
 }
@@ -1180,8 +1137,7 @@ func matchingBraceClose(tokens: Tokens, open: Int64, end: Int64): Int64 {
 /// `keywordPos` (`for` loop body, `catch` body); `end` when the body is not a block.
 func constructBodyEnd(tokens: Tokens, keywordPos: Int64, end: Int64): Int64 {
     var depth: Int64 = 0
-    var cursor = keywordPos + 1
-    while (cursor < end) {
+    for (cursor in keywordPos + 1..end) {
         match (tokens[cursor].kind) {
             case LPAREN | LSQUARE => depth += 1
             case RPAREN | RSQUARE =>
@@ -1199,7 +1155,6 @@ func constructBodyEnd(tokens: Tokens, keywordPos: Int64, end: Int64): Int64 {
                 }
             case _ => ()
         }
-        cursor += 1
     }
     end
 }
@@ -1216,8 +1171,7 @@ func caseArmEnd(tokens: Tokens, pos: Int64, blockEnd: Int64, end: Int64): Int64 
         return matchingBraceClose(tokens, bodyStart, end) + 1
     }
     var depth: Int64 = 0
-    var cursor = bodyStart
-    while (cursor < end) {
+    for (cursor in bodyStart..end) {
         let kind = tokens[cursor].kind
         if (kind == LPAREN || kind == LSQUARE || kind == LCURL) {
             depth += 1
@@ -1229,7 +1183,6 @@ func caseArmEnd(tokens: Tokens, pos: Int64, blockEnd: Int64, end: Int64): Int64 
         } else if (depth == 0 && (kind == CASE || isValue(tokens[cursor], "case"))) {
             return cursor
         }
-        cursor += 1
     }
     blockEnd
 }
@@ -1239,8 +1192,7 @@ func caseArmEnd(tokens: Tokens, pos: Int64, blockEnd: Int64, end: Int64): Int64 
 /// closer (the `)` closing `Some(x)`) is ignored instead of ending the scan.
 func patternArrowEnd(tokens: Tokens, pos: Int64, end: Int64): Int64 {
     var depth: Int64 = 0
-    var cursor = pos
-    while (cursor < end) {
+    for (cursor in pos..end) {
         let kind = tokens[cursor].kind
         if (depth == 0 && kind == DOUBLE_ARROW) {
             return cursor
@@ -1254,7 +1206,6 @@ func patternArrowEnd(tokens: Tokens, pos: Int64, end: Int64): Int64 {
         } else if (kind == LCURL || kind == RCURL) {
             return -1
         }
-        cursor += 1
     }
     -1
 }
@@ -1269,12 +1220,10 @@ func isBindingSpanEnd(keyword: Token, current: Token, depth: Int64): Bool {
 /// assignment inside a block, so its names are scoped to the enclosing block.
 func addDestructuringNameSpans(tokens: Tokens, span: (Int64, Int64), end: Int64,
     spans: ArrayList<(Int64, Int64, String)>): Unit {
-    var cursor = span[0]
-    while (cursor <= span[1]) {
+    for (cursor in span[0]..=span[1]) {
         if (tokens[cursor].kind == IDENTIFIER) {
             spans.add((cursor, enclosingScopeEnd(tokens, span[0], end), tokens[cursor].value))
         }
-        cursor += 1
     }
 }
 
@@ -1303,19 +1252,13 @@ func declaredLocalNames(tokens: Tokens, start: Int64, end: Int64): HashSet<Strin
 /// Returns None for an `?`-wrapped indirect reference, which stays allowed.
 func directTypeName(ty: TypeSyntax): ?String {
     let tokens = ty.tokens
-    var index = 0
-    if (index < tokens.size && tokens[index].kind == QUEST) {
-        return None
-    }
     var name: ?String = None
-    while (index < tokens.size) {
-        let token = tokens[index]
+    for (token in tokens) {
         if (token.kind == IDENTIFIER) {
             name = token.value
         } else if (token.kind != DOT) {
             break
         }
-        index += 1
     }
     name
 }
@@ -1355,8 +1298,7 @@ func validateInitializerReferences(tokens: Tokens, context: TypeValidationContex
     diagnostics: ArrayList<Diagnostic>): Unit {
     let reported = HashSet<String>()
     let reportedMembers = HashSet<String>()
-    var index = 0
-    while (index < tokens.size) {
+    for (index in 0..tokens.size) {
         let token = tokens[index]
         if (token.kind == IDENTIFIER) {
             // A dot qualifier only exempts *other* receivers. `this.x` / `TypeName.x` still
@@ -1373,7 +1315,6 @@ func validateInitializerReferences(tokens: Tokens, context: TypeValidationContex
                         "type contract", Tokens(token)))
             }
         }
-        index += 1
     }
 }
 

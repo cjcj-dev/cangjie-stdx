@@ -118,3 +118,16 @@ class Wave17StringInternInternalTest {
         @Expect(lfu.getSize(), 2)
     }
 }
+
+@Test
+func appendBeforeUsesExistingKeysOnly(): Unit {
+    let list = ConcurrentSkipingLinkList<String>()
+    list.appendBefore("middle", None)
+    list.appendBefore("last", Some("missing"))
+    list.appendBefore("first", Some("middle"))
+    @Expect(list.getNextNode("first").getOrThrow().value, "middle")
+    @Expect(list.getNextNode("last").isNone())
+    @Expect(list.getNextNode("missing").isNone())
+    @Expect(list.popFirst().getOrThrow(), "first")
+    @Expect(list.popLast().getOrThrow(), "last")
+}

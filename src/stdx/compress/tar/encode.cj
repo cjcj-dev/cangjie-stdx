@@ -36,43 +36,27 @@ extend Int32 {
     }
 
     func encodeOcatalTo(target: Array<UInt8>): Unit {
-        var s = this.toString(radix: OCTAL)
-        if (s.size > target.size) {
-            throw TarException("Value '${this}' is too large to encode as octal in '${target.size}' bytes.")
-        }
-        s = s.padStart(target.size - 1, padding: '0')
-
-        var index = 0
-        while (index < target.size) {
-            if (index < s.size) {
-                target[index] = s[index]
-            } else if (index == s.size) {
-                target[index] = b'\0'
-            } else {
-                target[index] = b' '
-            }
-            index++
-        }
+        writeOctal(this, target)
     }
 }
 
 extend Int64 {
     func encodeOcatalTo(target: Array<UInt8>): Unit {
-        var s = this.toString(radix: OCTAL)
-        if (s.size > target.size) {
-            throw TarException("Value '${this}' is too large to encode as octal in '${target.size}' bytes.")
-        }
-        s = s.padStart(target.size - 1, padding: '0')
+        writeOctal(this, target)
+    }
+}
 
-        var index = 0
-        while (index < target.size) {
-            if (index < s.size) {
-                target[index] = s[index]
-            } else {
-                target[index] = b'\0'
-            }
-            index++
-        }
+// Full-width octal fields use the last byte for a digit instead of a terminator.
+private func writeOctal<T>(value: T, target: Array<UInt8>): Unit where T <: RadixConvertible<T> & ToString {
+    let digits = value.toString(radix: OCTAL)
+    if (digits.size > target.size) {
+        throw TarException("Value '${value}' is too large to encode as octal in '${target.size}' bytes.")
+    }
+    let end = if (digits.size == target.size) { target.size } else { target.size - 1 }
+    target[..end - digits.size].fill(b'0')
+    target[end - digits.size..end] = unsafe { digits.rawData() }
+    if (end < target.size) {
+        target[end] = b'\0'
     }
 }
 
@@ -96,14 +80,7 @@ extend String {
         if (bytes.size > target.size) {
             throw TarException("String '${this}' is too long: '${bytes.size}' bytes, field size is '${target.size}' bytes.")
         }
-        var index = 0
-        while (index < bytes.size) {
-            target[index] = bytes[index]
-            index++
-        }
-        while (index < target.size) {
-            target[index] = b'\0'
-            index++
-        }
+        target[..bytes.size] = bytes
+        target[bytes.size..].fill(b'\0')
     }
 }

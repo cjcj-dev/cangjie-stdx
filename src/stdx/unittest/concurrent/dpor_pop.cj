@@ -145,21 +145,12 @@ internal class DporPopHb {
     internal init(data: DporRunData) { // cjlint-ignore !G.FUN.01 single cohesive algorithm block; splitting it would scatter the invariant across helpers without simplifying any step
         n = Int64(data.segments.size)
         segs = data.segments
-        notableArr = Array<Bool>(n, { _ => false })
-        var j: Int64 = 0
-        while (j < n) {
-            if (data.segments[j].keyNotes.size > 0) {
-                notableArr[j] = true
-            }
-            j += 1
-        }
+        notableArr = Array<Bool>(n, { j => !data.segments[j].keyNotes.isEmpty() })
         // Spawn endpoints are notable even when note-less: the child's
         // first segment sits in hb between the spawner and its later ones.
         let lastSeen = HashMap<Int64, Int64>() // cjlint-ignore !G.VAR.02 the variable threads state across loop/algorithm iterations (accumulator or framework context); narrowing its scope would change semantics
         nextNotableArr = Array<Int64>(n, { _ => -1 })
-        var e: Int64 = 0
-        while (e < Int64(data.spawnEdges.size)) {
-            let edge = data.spawnEdges[e]
+        for (edge in data.spawnEdges) {
             let ps = dporFindSegmentPos(data, edge.spawner, edge.spawnerOrdinal)
             let pc = dporFindSegmentPos(data, edge.child, 0)
             if (ps >= 0) {
@@ -168,29 +159,22 @@ internal class DporPopHb {
             if (pc >= 0) {
                 notableArr[pc] = true
             }
-            e += 1
         }
         // For note-less x: the next notable segment of its actor — x's
         // only hb exit (backward scan, done before the closure loops).
-        j = n - 1
-        while (j >= 0) {
+        for (j in n - 1..=0 : -1) {
             if (notableArr[j]) {
                 nextNotableArr[j] = j
                 lastSeen.add(segs[j].actor, j)
             } else if (let Some(p) <- lastSeen.get(segs[j].actor)) {
                 nextNotableArr[j] = p
             }
-            j -= 1
         }
         nidx = Array<Int64>(n, { _ => -1 })
         nposArr = ArrayList<Int64>()
-        j = 0
-        while (j < n) {
-            if (notableArr[j]) {
-                nidx[j] = Int64(nposArr.size)
-                nposArr.add(j)
-            }
-            j += 1
+        for (j in 0..n where notableArr[j]) {
+            nidx[j] = Int64(nposArr.size)
+            nposArr.add(j)
         }
         let m = Int64(nposArr.size)
         let wordCount = (m + 63) / 64
@@ -205,15 +189,12 @@ internal class DporPopHb {
         }
         // Program order: consecutive notable segments of one actor.
         let lastOf = HashMap<Int64, Int64>() // actor -> notable index // cjlint-ignore !G.VAR.02 the variable threads state across loop/algorithm iterations (accumulator or framework context); narrowing its scope would change semantics
-        var t: Int64 = 0
-        while (t < m) {
+        for (t in 0..m) {
             let a = segs[nposArr[t]].actor
-            match (lastOf.get(a)) {
-                case Some(prev) => addEdge(prev, t)
-                case None => ()
+            if (let Some(prev) <- lastOf.get(a)) {
+                addEdge(prev, t)
             }
             lastOf.add(a, t)
-            t += 1
         }
         // Dependence: dependent note pairs in recorded order (same-actor
         // pairs are covered by program order), enumerated per ordered
@@ -226,59 +207,42 @@ internal class DporPopHb {
             }
         }
         let byActorIdx = ArrayList<ArrayList<Int64>>(actorCount, { _ => ArrayList<Int64>() })
-        t = 0
-        while (t < m) {
+        for (t in 0..m) {
             byActorIdx[segs[nposArr[t]].actor].add(t)
-            t += 1
         }
-        var aa: Int64 = 0
-        while (aa < actorCount) { // cjlint-ignore !G.FUN.01 nesting mirrors the linear match>for>if structure of the validation/exploration algorithm; each level performs one distinct step with an early exit, so flattening would obscure the flow
-            var bb: Int64 = 0
-            while (bb < actorCount) {
-                if (aa != bb) {
-                    for (ta in byActorIdx[aa]) {
-                        for (tb in byActorIdx[bb]) {
-                            if (ta < tb && dporNotesDependent(
-                                    segs[nposArr[ta]].keyNotes, segs[nposArr[tb]].keyNotes)) {
-                                addEdge(ta, tb)
-                            }
+        for (aa in 0..actorCount) { // cjlint-ignore !G.FUN.01 nesting mirrors the linear match>for>if structure of the validation/exploration algorithm; each level performs one distinct step with an early exit, so flattening would obscure the flow
+            for (bb in 0..actorCount where aa != bb) {
+                for (ta in byActorIdx[aa]) {
+                    for (tb in byActorIdx[bb]) {
+                        if (ta < tb && dporNotesDependent(
+                                segs[nposArr[ta]].keyNotes, segs[nposArr[tb]].keyNotes)) {
+                            addEdge(ta, tb)
                         }
                     }
                 }
-                bb += 1
             }
-            aa += 1
         }
-        e = 0
-        while (e < Int64(data.spawnEdges.size)) {
-            let edge = data.spawnEdges[e]
+        for (edge in data.spawnEdges) {
             let ps = dporFindSegmentPos(data, edge.spawner, edge.spawnerOrdinal)
             let pc = dporFindSegmentPos(data, edge.child, 0)
             if (ps >= 0 && pc >= 0) {
                 addEdge(nidx[ps], nidx[pc])
             }
-            e += 1
         }
         // The transitive closure: process notable indices in DESCENDING
         // order — every edge points to a higher index, so each
         // out-neighbor's row is already final; OR it in.
-        var tp: Int64 = m - 1
-        while (tp >= 0) {
+        for (tp in m - 1..=0 : -1) {
             for (b in outEdges[tp]) {
-                var w: Int64 = 0
-                while (w < words) {
+                for (w in 0..words) {
                     if (hbRows[b][w] != 0u64) {
                         hbRows[tp][w] = hbRows[tp][w] | hbRows[b][w]
                     }
-                    w += 1
                 }
             }
-            tp -= 1
         }
-        tp = 0
-        while (tp < m) {
-            var w: Int64 = 0
-            while (w < words) {
+        for (tp in 0..m) {
+            for (w in 0..words) {
                 var bits = hbRows[tp][w]
                 var base: Int64 = w * 64 // cjlint-ignore !G.VAR.02 the variable threads state across loop/algorithm iterations (accumulator or framework context); narrowing its scope would change semantics
                 while (bits != 0u64) {
@@ -289,9 +253,7 @@ internal class DporPopHb {
                     bits = bits >> 1u64
                     base += 1
                 }
-                w += 1
             }
-            tp += 1
         }
     }
 
@@ -345,12 +307,10 @@ internal class DporPopHb {
     internal func adjacent(p: Int64, q: Int64): Bool {
         let tp = nidx[p] // cjlint-ignore !G.VAR.02 the variable threads state across loop/algorithm iterations (accumulator or framework context); narrowing its scope would change semantics
         let tq = nidx[q] // cjlint-ignore !G.VAR.02 the variable threads state across loop/algorithm iterations (accumulator or framework context); narrowing its scope would change semantics
-        var w: Int64 = 0
-        while (w < words) {
+        for (w in 0..words) {
             if ((hbRows[tp][w] & hbCols[tq][w]) != 0u64) {
                 return false
             }
-            w += 1
         }
         return true
     }
@@ -359,13 +319,11 @@ internal class DporPopHb {
 /** The position of actor's ordinal-th segment in the window, or -1 when
  * absent (an aborted spawner's open segment, for instance). */
 internal func dporFindSegmentPos(data: DporRunData, actor: Int64, ordinal: Int64): Int64 {
-    var j: Int64 = 0
-    while (j < Int64(data.segments.size)) {
+    for (j in 0..data.segments.size) {
         let s = data.segments[j]
         if (s.actor == actor && s.ordinal == ordinal) {
             return j
         }
-        j += 1
     }
     return -1
 }
@@ -614,13 +572,11 @@ internal class DporPopDriver {
             }
             // The applied prefix must still match its entries (the claim
             // the scan and markings rest on) — else a real divergence.
-            var k: Int64 = 0
-            while (k < at) {
+            for (k in 0..at) {
                 if (!dporGuideMatchesDecision(task.guide[k], data.decisions[k])) {
                     diverged += 1
                     return
                 }
-                k += 1
             }
         } else {
             // Faithful-shape window: the run must cover the pinned prefix,
@@ -629,19 +585,13 @@ internal class DporPopDriver {
                 diverged += 1
                 return
             }
-            var k: Int64 = 0
-            while (k < L) {
+            // Shape 2: the first mismatched decision is the divergence point,
+            // even when the guide was consumed without abandonment.
+            for (k in 0..L) {
                 if (!dporGuideMatchesDecision(task.guide[k], data.decisions[k])) {
+                    at = k
                     break
                 }
-                k += 1
-            }
-            if (k < L) {
-                // Shape 2 — a σ derailed WITHOUT abandonment: an entry was
-                // consumed at a differently-shaped decision (a Strand
-                // planned for a fair-yield, applied at an op boundary). The
-                // first mismatch IS the divergence point: salvage like 1.
-                at = k
             }
         }
         if (at >= 0) {
@@ -700,28 +650,23 @@ internal class DporPopDriver {
         for (pos in ctx.notablePositions()) {
             byActor[data.segments[pos].actor].add(pos)
         }
-        var q: Int64 = n - 1
-        while (q >= qStart) { // cjlint-ignore !G.FUN.01 nesting mirrors the linear match>for>if structure of the validation/exploration algorithm; each level performs one distinct step with an early exit, so flattening would obscure the flow
+        for (q in n - 1..=qStart : -1) { // cjlint-ignore !G.FUN.01 nesting mirrors the linear match>for>if structure of the validation/exploration algorithm; each level performs one distinct step with an early exit, so flattening would obscure the flow
             if (ctx.notable(q)) {
                 let qa = data.segments[q].actor // cjlint-ignore !G.VAR.02 the variable threads state across loop/algorithm iterations (accumulator or framework context); narrowing its scope would change semantics
                 let cursors = Array<Int64>(actorCount, { _ => 0 }) // cjlint-ignore !G.VAR.02 the variable threads state across loop/algorithm iterations (accumulator or framework context); narrowing its scope would change semantics
                 while (true) {
                     var best: Int64 = -1
                     var bestPos: Int64 = -1
-                    var c: Int64 = 0
-                    while (c < actorCount) {
-                        if (c != qa) {
-                            let list = byActor[c]
-                            let cur = cursors[c]
-                            if (cur < Int64(list.size)) {
-                                let cand = list[cur]
-                                if (q > cand && (best < 0 || bestPos > cand)) {
-                                    best = c
-                                    bestPos = cand
-                                }
+                    for (c in 0..actorCount where c != qa) {
+                        let list = byActor[c]
+                        let cur = cursors[c]
+                        if (cur < Int64(list.size)) {
+                            let cand = list[cur]
+                            if (q > cand && (best < 0 || bestPos > cand)) {
+                                best = c
+                                bestPos = cand
                             }
                         }
-                        c += 1
                     }
                     if (best < 0) {
                         break
@@ -746,7 +691,6 @@ internal class DporPopDriver {
                     }
                 }
             }
-            q -= 1
         }
         // Phase 2: replay the sleep-set characterization over the window,
         // snapshotting the state at the races' E1 positions.
@@ -765,8 +709,7 @@ internal class DporPopDriver {
             }
             let state = ArrayList<DporSsExpr>() // cjlint-ignore !G.VAR.02 the variable threads state across loop/algorithm iterations (accumulator or framework context); narrowing its scope would change semantics
             snaps.add(0, dporSsCloneState(state)) // SSChar[⟨⟩] = ∅
-            var i: Int64 = 0
-            while (i < n) {
+            for (i in 0..n) {
                 let seg = data.segments[i]
                 let ev = DporSsEventView(pos: i, actor: seg.actor, // cjlint-ignore !G.VAR.02 single-use binding whose two-line constructor would make the consuming if-condition unreadable if inlined; the live range is already minimal
                     ordinal: seg.ordinal, histFp: histFps[i], keyNotes: seg.keyNotes)
@@ -782,7 +725,6 @@ internal class DporPopDriver {
                 if (need.contains(i + 1)) {
                     snaps.add(i + 1, dporSsCloneState(state))
                 }
-                i += 1
             }
         }
         // Phase 3: the reversal children (the line-7 check first).
@@ -822,14 +764,22 @@ internal class DporPopDriver {
         if (q < L && !task.heads[q]) {
             return false
         }
-        var r: Int64 = p + 1
-        while (r < q) {
+        for (r in p + 1..q) {
             if (r < L && task.heads[r] && !ctx.hbEdge(r, q)) {
                 return false
             }
-            r += 1
         }
         return true
+    }
+
+    // Only the pinned prefix inherits schedule markings. Fresh positions start clear.
+    private func prefixMarkings(task: DporPopTask, size: Int64, upto: Int64): (Array<Bool>, Array<Bool>) {
+        let marks = Array<Bool>(size, repeat: false)
+        let heads = Array<Bool>(size, repeat: false)
+        let inherited = min(upto, task.marks.size)
+        marks[..inherited] = task.marks[..inherited]
+        heads[..inherited] = task.heads[..inherited]
+        (marks, heads)
     }
 
     /** The E1 guide-prefix synthesis shared by every push: `size` entries
@@ -838,8 +788,7 @@ internal class DporPopDriver {
     private func dporGuidePrefix(data: DporRunData, size: Int64,
         upto: Int64): Array<DporGuideEntry> {
         let entries = Array<DporGuideEntry>(size, { _ => Keep })
-        var kk: Int64 = 0
-        while (kk < upto) {
+        for (kk in 0..upto) {
             let d = data.decisions[kk]
             if (d.chosen >= 0) {
                 entries[kk] = Grant(d.chosen)
@@ -848,7 +797,6 @@ internal class DporPopDriver {
             } else {
                 entries[kk] = Strand
             }
-            kk += 1
         }
         return entries
     }
@@ -907,12 +855,10 @@ internal class DporPopDriver {
         ssCtx!: ?DporSsCtx = None): Unit { // cjlint-ignore !G.FUN.01 config-carrier signature: the named parameters are the structured configuration/context of this framework step; bundling them into a struct would only move the count
         // σ = the hb-predecessors of e′ within E2, in order, then e′.
         let sig = ArrayList<Int64>()
-        var x: Int64 = p + 1
-        while (x < q) {
+        for (x in p + 1..q) {
             if (ctx.hbTo(x, q)) {
                 sig.add(x)
             }
-            x += 1
         }
         sig.add(q)
         let m = Int64(sig.size)
@@ -931,23 +877,15 @@ internal class DporPopDriver {
         // cjlint-ignore -start !G.VAR.02 the variables below thread state across loop/algorithm iterations (accumulators or framework context); narrowing their scopes would change semantics
             let sctx = ssCtx.getOrThrow() // cjlint-ignore !G.ERR.03 invariant-guarded extraction: Some is guaranteed here by construction (see the preceding gate); None would be a framework bug where throwing is the intended behavior
         // cjlint-ignore -end
-            var blocked = false
-            var si: Int64 = 0
-            while (si < m) {
-                let pos = sig[si]
+            for (pos in sig) {
                 let seg = data.segments[pos]
                 let ev = DporSsEventView(pos: pos, actor: seg.actor, // cjlint-ignore !G.VAR.02 the variable threads state across loop/algorithm iterations (accumulator or framework context); narrowing its scope would change semantics
                     ordinal: seg.ordinal, histFp: hf[pos], keyNotes: seg.keyNotes)
                 if (dporSsProcessEvent(work, ev, sctx) == DporSsRes.Sleep) {
-                    blocked = true
-                    break
+                    sleepSkipped += 1
+                    return
                 }
                 dporSsInject(task, seg, hf[pos], work)
-                si += 1
-            }
-            if (blocked) {
-                sleepSkipped += 1
-                return
             }
             // MkSchedChar: σ's schedule expressions ride with the child.
             let eSeg = data.segments[p]
@@ -965,8 +903,7 @@ internal class DporPopDriver {
         // E1: the recorded picks up to decision p (the one that started e).
         let entries = dporGuidePrefix(data, lc, p)
         // The σ block: entry p + i starts schedule event i.
-        var i: Int64 = 0
-        while (i < m) {
+        for (i in 0..m) {
             let target = data.segments[sig[i]].actor
             if (p + i == 0) {
                 entries[0] = Grant(target) // the initial release
@@ -984,7 +921,6 @@ internal class DporPopDriver {
                 }
                 entries[p + i] = dporSigmaEntry(prevCloseDec.kind, prevActor, target, startDec)
             }
-            i += 1
         }
         // The guide's Grant count is the pinned prefix's switch count.
         if (exceedsSwitchBound(entries)) {
@@ -992,21 +928,8 @@ internal class DporPopDriver {
             return
         }
         // E1 inherits the markings; σ is in-schedule with e′ as its head.
-        let marks = Array<Bool>(lc, { _ => false })
-        let heads = Array<Bool>(lc, { _ => false })
-        var j: Int64 = 0
-        while (j < p) {
-            if (j < Int64(task.marks.size)) {
-                marks[j] = task.marks[j]
-                heads[j] = task.heads[j]
-            }
-            j += 1
-        }
-        var w: Int64 = p
-        while (w < lc) {
-            marks[w] = true
-            w += 1
-        }
+        let (marks, heads) = prefixMarkings(task, lc, p)
+        marks[p..lc].fill(true)
         heads[lc - 1] = true
         let child = DporPopTask(guide: entries, marks: marks, heads: heads)
         // The child carries the task's expressions plus σ's own.
@@ -1046,16 +969,7 @@ internal class DporPopDriver {
         // condition (ii)) but NOT a head — heads feed parsimonyOk's
         // hbEdge lookup, which needs a notable position (nidx), and the
         // rescue segment may be note-less. Races with q there are lost.
-        let marks = Array<Bool>(lc, { _ => false })
-        let heads = Array<Bool>(lc, { _ => false })
-        var j: Int64 = 0
-        while (j < decisionIndex) {
-            if (j < Int64(task.marks.size)) {
-                marks[j] = task.marks[j]
-                heads[j] = task.heads[j]
-            }
-            j += 1
-        }
+        let (marks, heads) = prefixMarkings(task, lc, decisionIndex)
         marks[decisionIndex] = true
         let child = DporPopTask(guide: entries, marks: marks, heads: heads) // cjlint-ignore !G.VAR.02 the variable threads state across loop/algorithm iterations (accumulator or framework context); narrowing its scope would change semantics
         for (entry in task.schedExprs) {
@@ -1101,28 +1015,18 @@ internal class DporPopDriver {
         let meGrantable = dec.kind == PctEventKind.Switch || // cjlint-ignore !G.VAR.02 the variable threads state across loop/algorithm iterations (accumulator or framework context); narrowing its scope would change semantics
             dec.kind == PctEventKind.Unlock || dec.kind == PctEventKind.Release ||
             dec.kind == PctEventKind.Notify || dec.kind == PctEventKind.NotifyAll
-        let enabled = dec.enabled
         // Inherited exclusions apply only at their own chain decision.
         let inheritExclusions = task.excludedAt == d
         var cand: Int64 = -1
-        var ei: Int64 = 0
-        while (ei < Int64(enabled.size)) {
-            let a = enabled[ei]
-            var tried = false
-            if (a == blockedActor) {
-                tried = true
+        for (actor in dec.enabled) {
+            if (actor < 0 || actor == blockedActor || (actor == dec.from && !meGrantable)) {
+                continue
             }
-            if (a == dec.from && !meGrantable) {
-                tried = true
+            if (inheritExclusions && task.excluded.contains(actor)) {
+                continue
             }
-            if (inheritExclusions) {
-                tried ||= task.excluded.contains(a)
-            }
-            if (a >= 0 && !tried) {
-                cand = a
-                break
-            }
-            ei += 1
+            cand = actor
+            break
         }
         if (cand < 0) {
             return // every candidate completes a sleeping schedule
@@ -1139,17 +1043,7 @@ internal class DporPopDriver {
             pruned += 1
             return
         }
-        let L = Int64(task.guide.size) // cjlint-ignore !G.VAR.02 the variable threads state across loop/algorithm iterations (accumulator or framework context); narrowing its scope would change semantics
-        let marks = Array<Bool>(d + 1, { _ => false })
-        let heads = Array<Bool>(d + 1, { _ => false })
-        var j: Int64 = 0
-        while (j < d + 1) {
-            if (j < L) {
-                marks[j] = task.marks[j]
-                heads[j] = task.heads[j]
-            }
-            j += 1
-        }
+        let (marks, heads) = prefixMarkings(task, d + 1, d + 1)
         let sib = DporPopTask(guide: entries, marks: marks, heads: heads, checkFrom: d,
             excludedAt: d)
         for (entry in task.schedExprs) {
