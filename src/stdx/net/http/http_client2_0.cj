@@ -696,6 +696,26 @@ class HttpClientEngine2 {
                 if (quit.load() || stream.shouldStopRequestBody()) {
                     return 1
                 }
+                // the peer may have lowered its frame size limit since the frame was built
+                let limit = pendingFieldsBlockSize.load()
+                let bytes = frame.data
+                var written = 0
+                while (bytes.size - written > limit && Int64(remoteWindow.load()) >= limit) {
+                    let part = DataFrame(frame.streamId, bytes[written..written + limit], limit)
+                    try {
+                        if (!stream.preProcess(part)) {
+                            return 1
+                        }
+                    } catch (e: HttpConnectionException) {
+                        return -1
+                    }
+                    remoteWindow.fetchSub(UInt32(limit))
+                    part.writeTo(conn.bufferedWriter)
+                    written += limit
+                }
+                if (written > 0) {
+                    frame.takeHead(written)
+                }
                 // non-blocking connection-level flow control: defer if window is insufficient
                 if (frame.payloadLen > remoteWindow.load()) {
                     if (logger.enabled(LogLevel.DEBUG)) {

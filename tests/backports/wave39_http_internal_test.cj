@@ -287,6 +287,39 @@ class Wave39ServerTest {
         @Expect(response.headers.getFirst("content-length"), Some("1234"))
         @ExpectThrows[HttpException](checkAndSetCl(HttpResponseBuilder().header("content-length", "1234"), false))
     }
+
+    /* RFC 9113 4.2: a peer that lowers SETTINGS_MAX_FRAME_SIZE gets no larger frame, also on open streams. */
+    @TestCase
+    func loweredFrameSizeAppliesToOpenStreams(): Unit {
+        let peer = Wave39Peer()
+        let server = HttpServer2(peer)
+        let http = ServerBuilder().addr("127.0.0.1").port(0).build()
+        let started = AtomicBool(false)
+        let lowered = AtomicBool(false)
+        http.distributor.register("/", {ctx =>
+            started.store(true)
+            wave39Eventually({=> lowered.load()})
+            ctx.responseBuilder.body(Array<Byte>(40000, repeat: b'x'))
+        })
+        server._server = http
+        let serving = spawn {=> server.serve()}
+        try {
+            peer.feed(WAVE39_PREFACE.toArray())
+            peer.feed(wave39Settings(100000))
+            peer.feed(wave39Headers(5, [0x82, 0x87, 0x84, 1, 1, b'x']))
+            @Expect(wave39Eventually({=> started.load()}), true)
+            peer.feed(wave39Frame(4, 0, 0, [0, 5, 0, 0, 0x40, 0]))
+            @Expect(wave39Eventually({=> server.remoteSettings[SettingsMaxFrameSize.code] == 16384}), true)
+            // the setting is stored just before the limit of the writer
+            sleep(Duration.millisecond * 50)
+            lowered.store(true)
+            @Expect(wave39Eventually({=> peer.dataTotal() >= 40000}), true)
+            @Expect(peer.dataSizes(), ArrayList<Int64>([16384, 16384, 7232]))
+        } finally {
+            peer.close()
+            serving.get(Duration.second * 5)
+        }
+    }
 }
 
 @Test
@@ -392,6 +425,27 @@ class Wave39ClientTest {
             peer.feed(wave39Frame(8, 0, 0, [0, 0, 0xff, 0]))
             @Expect(wave39Eventually({=> peer.dataTotal() >= 80000}), true)
             @Expect(peer.dataTotal(), 80000)
+            peer.feed(wave39Headers(5, [0x88]))
+            @Expect(reply.get(Duration.second * 5).getOrThrow().status, 200u16)
+        } finally {
+            engine.shutdown()
+        }
+    }
+
+    /* A frame that waits for the connection window is cut to the limit in force when it is written. */
+    @TestCase
+    func loweredFrameSizeAppliesToWaitingFrames(): Unit {
+        let peer = Wave39Peer()
+        let engine = wave39Engine(peer, 200000)
+        try {
+            let req = HttpRequestBuilder().url("https://127.0.0.1/").version(HTTP2_0).method("POST").header("host",
+                "127.0.0.1:443").body(Array<Byte>(100000, repeat: b'x')).build()
+            let reply = spawn {=> engine.request(req)}
+            @Expect(wave39Eventually({=> peer.dataTotal() >= 65535}), true)
+            peer.feed(wave39Frame(4, 0, 0, [0, 5, 0, 0, 0x40, 0]))
+            peer.feed(wave39Frame(8, 0, 0, [0, 0, 0xff, 0]))
+            @Expect(wave39Eventually({=> peer.dataTotal() >= 100000}), true)
+            @Expect(peer.dataSizes(), ArrayList<Int64>([65535, 16384, 16384, 1697]))
             peer.feed(wave39Headers(5, [0x88]))
             @Expect(reply.get(Duration.second * 5).getOrThrow().status, 200u16)
         } finally {

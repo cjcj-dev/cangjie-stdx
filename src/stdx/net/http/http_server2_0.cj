@@ -887,6 +887,8 @@ class HttpServer2 <: ProtocolService {
     private func writeFrame(frame: Frame, stream: Stream): Bool {
         match (frame) {
             case f: DataFrame =>
+                // the peer may have lowered its frame size limit since the frame was built
+                splitDataFrame(f, pendingFieldsBlockSize.load(), stream)
                 if (frame.payloadLen > remoteWindow.load()) {
                     if (logger.enabled(LogLevel.DEBUG)) {
                         httpLogDebug(logger, "[HttpServer2#writeFrames] no enough window on connection level")
@@ -938,6 +940,22 @@ class HttpServer2 <: ProtocolService {
             case _ => throw HttpException("Internal error: unexpected frame type '${frame}'.")
         }
         true
+    }
+
+    /* Write full frames of limit bytes while the frame is larger and the connection window allows, it keeps the rest. */
+    private func splitDataFrame(frame: DataFrame, limit: Int64, stream: Stream): Unit {
+        let bytes = frame.data
+        var written = 0
+        while (bytes.size - written > limit && Int64(remoteWindow.load()) >= limit) {
+            let part = DataFrame(frame.streamId, bytes[written..written + limit], limit)
+            stream.postProcess(part)
+            remoteWindow.fetchSub(UInt32(limit))
+            part.writeTo(conn.bufferedWriter)
+            written += limit
+        }
+        if (written > 0) {
+            frame.takeHead(written)
+        }
     }
 
     private func writeFieldsFrame(frame: FieldsFrame) {
