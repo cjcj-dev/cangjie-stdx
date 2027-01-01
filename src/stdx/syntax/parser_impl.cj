@@ -270,6 +270,13 @@ private class NodeLoader {
         }
     }
 
+    private static func isBlank(tokens: Tokens): Bool {
+        for (token in tokens where token.kind != TokenKind.NL) {
+            return false
+        }
+        return true
+    }
+
     private unsafe func loadNodeFromTokens(refreshPos: Bool): ?SyntaxFormat_Node {
         var tokensPtr = CPointer<UInt8>()
         var nodePtr = CPointer<UInt8>()
@@ -297,7 +304,9 @@ private class NodeLoader {
                 getDiags(diagPtr)
             }
             if (nodePtr.isNull()) {
-                if (diagPtr.isNull()) {
+                // The native parser reports both "nothing to parse" and "unsupported node" as a null node
+                // without diagnostics. Only the latter is an error.
+                if (diagPtr.isNull() && !isBlank(tokens)) {
                     throw UnsupportedException("Unsupported node type.")
                 }
                 return None
