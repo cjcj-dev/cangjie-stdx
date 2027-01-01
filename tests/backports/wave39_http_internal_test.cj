@@ -95,6 +95,20 @@ private class Wave39Peer <: StreamingSocket {
         return sizes
     }
 
+    /* first byte of the first HEADERS payload, the indexed :status field */
+    func statusIndex(): Byte {
+        synchronized(lock) {
+            var at = 0
+            while (at + 9 < sent.size) {
+                if (sent[at + 3] == 1) {
+                    return sent[at + 9]
+                }
+                at += 9 + ((Int64(sent[at]) << 16) | (Int64(sent[at + 1]) << 8) | Int64(sent[at + 2]))
+            }
+        }
+        return 0
+    }
+
     func dataTotal(): Int64 {
         var total = 0
         for (size in dataSizes()) {
@@ -247,6 +261,31 @@ class Wave39ServerTest {
             peer.close()
             serving.get(Duration.second * 5)
         }
+    }
+
+    /* RFC 9110 8.6: a 304 may announce the length of the representation it does not send. */
+    @TestCase
+    func notModifiedMayAnnounceLength(): Unit {
+        let peer = Wave39Peer()
+        let server = HttpServer2(peer)
+        let http = ServerBuilder().addr("127.0.0.1").port(0).build()
+        http.distributor.register("/", {ctx => ctx.responseBuilder.status(304).header("content-length", "1234")})
+        server._server = http
+        let serving = spawn {=> server.serve()}
+        try {
+            peer.feed(WAVE39_PREFACE.toArray())
+            peer.feed(wave39Settings(100000))
+            peer.feed(wave39Headers(5, [0x82, 0x87, 0x84, 1, 1, b'x']))
+            @Expect(wave39Eventually({=> peer.statusIndex() != 0}), true)
+            @Expect(peer.statusIndex(), 0x8b) // static table entry 11, :status 304
+        } finally {
+            peer.close()
+            serving.get(Duration.second * 5)
+        }
+        let response = HttpResponseBuilder().status(304).header("content-length", "1234")
+        checkAndSetCl(response, false)
+        @Expect(response.headers.getFirst("content-length"), Some("1234"))
+        @ExpectThrows[HttpException](checkAndSetCl(HttpResponseBuilder().header("content-length", "1234"), false))
     }
 }
 

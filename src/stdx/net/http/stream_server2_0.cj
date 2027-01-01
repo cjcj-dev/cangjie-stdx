@@ -1519,7 +1519,9 @@ func parsePriority(value: String): Int64 {
 func checkAndSetCl(responseBuilder: HttpResponseBuilder, setCl: Bool): Unit {
     match ((checkCl(responseBuilder.headers), sizeOf(responseBuilder._body), setCl)) {
         case (Some(cl), Some(bs), false) =>
-            if (cl != bs) {
+            // A 304 may announce the length of the representation it does not send (RFC 9110 8.6).
+            let status = responseBuilder._status ?? HttpStatusCode.STATUS_OK
+            if (cl != bs && status != HttpStatusCode.STATUS_NOT_MODIFIED) {
                 throw HttpException("Content-length and body length do not match.")
             }
         case (None, Some(bs), true) => responseBuilder.headers.add("content-length", "${bs}")
