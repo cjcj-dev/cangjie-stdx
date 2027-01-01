@@ -573,7 +573,8 @@ class HttpTimeoutWheel {
         if (delay <= Duration.Zero) {
             return nowNs / NANOS_PER_MS
         }
-        let delayNs = UInt64(delay.toNanoseconds())
+        // Longer delays do not fit in Int64 nanoseconds; 292 years is as good as never.
+        let delayNs = UInt64(min(delay, Duration.nanosecond * Int64.Max).toNanoseconds())
         let fraction = nowNs % NANOS_PER_MS + delayNs % NANOS_PER_MS
         return nowNs / NANOS_PER_MS + delayNs / NANOS_PER_MS + (fraction + NANOS_PER_MS - 1u64) / NANOS_PER_MS
     }

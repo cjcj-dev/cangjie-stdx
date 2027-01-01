@@ -237,8 +237,7 @@ class HttpServer1 <: ProtocolService {
             return httpKeepAliveTimeout
         }
         if (let Some(v) <- request.headers.slot(HDR_KEEP_ALIVE)?.single) {
-            let timeStr = Str(v).splitFirst(SYMBOL_COMMA)?.splitLast(SYMBOL_EQUAL) ?? return httpKeepAliveTimeout
-            if (let Some(t) <- Int64.tryParse(timeStr.toString())) {
+            if (let Some(t) <- keepAliveSeconds(v)) {
                 if (t <= 0) {
                     return Duration.Zero
                 }
@@ -249,6 +248,17 @@ class HttpServer1 <: ProtocolService {
             }
         }
         return httpKeepAliveTimeout
+    }
+
+    // Returns the "timeout" parameter. A number without a name is a timeout as well.
+    private func keepAliveSeconds(value: String): ?Int64 {
+        for (parameter in value.split(",")) {
+            let parts = parameter.split("=", 2)
+            if (parts.size == 1 || parts[0].trimAscii().toAsciiLower() == "timeout") {
+                return Int64.tryParse(parts[parts.size - 1].trimAscii())
+            }
+        }
+        return None
     }
 
     func keepAlive(request: HttpRequest): Bool {

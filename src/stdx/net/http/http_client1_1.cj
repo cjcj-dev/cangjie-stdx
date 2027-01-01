@@ -1043,9 +1043,8 @@ class ConnNode <: BodyProviderConn {
     private func checkUpgradeAndCloseInHeader(request: HttpRequest): Unit {
         // isUpgraded will be true if the HttpRequest is a request for upgrading to WebSocket.
         // see Client.send(req: HttpRequest)
-        if (!request.headers.get("upgrade").isEmpty()) {
-            isUpgraded = true
-        }
+        // The connection may have served a declined upgrade before, so the flag is set for every request.
+        isUpgraded = !request.headers.get("upgrade").isEmpty()
         if (let Some(values) <- request.headers.getInternal("connection")) {
             if (values.splitAnyMatch(SYMBOL_COMMA, "close")) {
                 shouldClose.store(true)
@@ -1233,7 +1232,10 @@ class ConnNode <: BodyProviderConn {
         // a client send the target URI in "absolute-form" as the request-target
         } else if (isToProxy) {
             // absolute-form
-            requestTarget.append(request.url.toString())
+            // The target URI excludes the fragment, which starts at the only literal "#" of a URL.
+            // RFC 9110 7.1.
+            let target = request.url.toString()
+            requestTarget.append(target[..(target.indexOf("#") ?? target.size)])
         // origin-form
         // absolute-path ["?" query]
         } else {
@@ -1507,9 +1509,9 @@ class ConnNode <: BodyProviderConn {
                         return
                     }
                 }
-                let data = Array<Byte>(contentLen, repeat: 0)
+                let data = Array<Byte>(min(CHUNK_SIZE, remainLen), repeat: 0)
                 while (true) {
-                    let readLen = body.read(data.slice(0, remainLen))
+                    let readLen = body.read(data.slice(0, min(data.size, remainLen)))
                     if (readLen <= 0 || remainLen < readLen) {
                         shouldClose.store(true)
                         httpLogError(logger, "[ConnNode#sendBody] the content-length is wrong")
