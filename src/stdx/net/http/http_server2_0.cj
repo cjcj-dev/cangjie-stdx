@@ -1302,7 +1302,7 @@ class HttpServer2 <: ProtocolService {
             // that only received PRIORITY_UPDATE would fire readHeaderTimeout/readTimeout
             // before the actual HEADERS arrive and reset requests that older versions
             // processed. The SettingsMaxConcurrentStreams check above already bounds the
-            // memory of such idle streams (MC-6 mechanism)
+            // memory used by these idle streams.
             if (let Some(stream) <- createClientStream(frame.prioritizedId, startReadTimer: false)) {
                 stream.queuePriority = MAX_URGENCY - parsePriority(frame.fieldValue)
             }

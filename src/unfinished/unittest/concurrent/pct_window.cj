@@ -123,7 +123,7 @@ internal func runPctWindow<S>(
 private func runInitialActor<S>(coord: PctCoordinator, rec: ActorRecorder<S>): Unit {
     try {
         if (pctRoute(coord, { => coord.childEnter(None, Thread.currentThread.id) }).isNone()) {
-            // S-08: the recorded registration failure must not fall
+            // The recorded registration failure must not fall
             // through unregistered — rethrow it so the spawn's future
             // carries it (childExit in the finally no-ops for the
             // never-registered tid).

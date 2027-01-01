@@ -837,7 +837,7 @@ internal class PctCoordinator {
         // LOCK HELD (the spawn closure's route). A recorded registration
         // failure (the route returns None) is rethrown by the CALLER —
         // runInitialActor, via recordedFailure — so the child never falls
-        // through unregistered (the S-08 contract).
+        // through unregistered.
         if (let Some(id) <- ident) {
             var matched = false
             if (let Some(pending) <- registrar.expectation() && refEq(pending, id)) {

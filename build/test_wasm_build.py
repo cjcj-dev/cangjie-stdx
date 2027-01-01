@@ -4,6 +4,7 @@ import importlib.util
 import logging
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -401,8 +402,8 @@ class WasmP3HttpComponentWiring(unittest.TestCase):
         self.assertIn(b"wasi:http/client@0.3.0", wired)
         self.assertEqual(self.wirer.wire_component_bytes(wired), wired)
 
-        wasmtime = Path("/root/.local/wasmtime/wasmtime")
-        if wasmtime.is_file():
+        wasmtime = os.environ.get("WASMTIME") or shutil.which("wasmtime")
+        if wasmtime:
             with tempfile.TemporaryDirectory() as tmp:
                 comp = Path(tmp) / "wired.wasm"
                 comp.write_bytes(wired)

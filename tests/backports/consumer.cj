@@ -73,9 +73,9 @@ func x509(mode: Int32, fixtures: String) {
     var badCsr = false
     try { X509CertificateRequest.decodeFromDer(DerBlob([0,0])) } catch (_: X509Exception) { badCsr = true }
     check(badCsr, "csr_invalid_der")
-    let name = X509Name(commonName: "lane-test")
-    let info = X509CertificateRequestInfo(subject: name, dnsNames: ["lane.example"],
-        emailAddresses: ["lane@example.invalid"], IPAddresses: [[127,0,0,1]])
+    let name = X509Name(commonName: "csr-test")
+    let info = X509CertificateRequestInfo(subject: name, dnsNames: ["csr.example"],
+        emailAddresses: ["csr@example.invalid"], IPAddresses: [[127,0,0,1]])
     unsafe { probe_mode(mode) }
     var message = ""
     try {

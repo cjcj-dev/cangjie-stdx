@@ -13,7 +13,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-// ---- CjWasmWasip3 runtime contract (wt_008_wasip3_rt/runtime/src/wasm/CjWasmWasip3.h) ----
+// Runtime contract: runtime/src/wasm/CjWasmWasip3.h
 enum { CJW_P3_SUBTASK_STARTING = 0, CJW_P3_SUBTASK_STARTED = 1, CJW_P3_SUBTASK_RETURNED = 2 };
 #define CJW_P3_BLOCKED 0xffffffffu
 enum { CJW_P3_COMPLETED = 0, CJW_P3_DROPPED = 1, CJW_P3_CANCELLED = 2 };

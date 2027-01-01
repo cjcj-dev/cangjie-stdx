@@ -137,9 +137,6 @@ def find_wasmtime() -> str:
     env_wt = os.environ.get("WASMTIME")
     if env_wt:
         return env_wt
-    local_wt = Path("/root/.local/wasmtime/wasmtime")
-    if local_wt.is_file():
-        return str(local_wt)
     found = shutil.which("wasmtime")
     if not found:
         raise RuntimeError("wasmtime 51+ not found (set WASMTIME or PATH)")
