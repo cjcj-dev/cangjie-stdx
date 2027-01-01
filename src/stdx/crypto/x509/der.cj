@@ -8,7 +8,7 @@
 
 package stdx.crypto.x509
 
-import std.time.DateTime
+import std.time.{DateTime, TimeParseException}
 import std.collection.{ArrayList, map}
 import stdx.crypto.common.*
 
@@ -39,6 +39,14 @@ struct DerField <: ToString {
     }
 
     func asTime(): DateTime {
+        try {
+            parseTime()
+        } catch (e: IllegalArgumentException | TimeParseException) {
+            throw X509Exception("Invalid date: ${e.message}")
+        }
+    }
+
+    private func parseTime(): DateTime {
         let content = match {
             case fieldType == DerType.GENERALIZED_TIME || fieldType == DerType.UTC_TIME => String.fromUtf8(body)
             case _ => throw X509Exception("Unsupported field type: '${fieldType}'.")
