@@ -232,9 +232,6 @@ public class JsonWriter {
         }
 
         // indent
-        if (writeConfig.indent.isEmpty()) {
-            return
-        }
         for (_ in 0..indentLevel) {
             for (b in writeConfig.indent) {
                 buffer[curPos] = b
@@ -244,6 +241,10 @@ public class JsonWriter {
                     flushOutBuf()
                 }
             }
+        }
+        // Callers checked for room before the line break, so restore it for the token that follows.
+        if (curPos > FLUSH_THRESHOLD) {
+            flushOutBuf()
         }
     }
 
