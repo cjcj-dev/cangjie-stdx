@@ -1507,6 +1507,9 @@ class CHIRDeserializerImpl {
             case ExprKind.UnboxToValue =>
                 UnboxToValue(getValue(operands[0]))
             case ExprKind.VArrayBuilder =>
+                if (operands.size != 3) {
+                    throw CHIRException("Invalid VArrayBuilder operand count: ${operands.size}, expected 3.")
+                }
                 VArrayBuilder(getValue(operands[0]), getValue(operands[1]), getValue(operands[2]))
             case ExprKind.VArrayExpr =>
                 VArrayExpr(collectArrayList<Value>(getValue(operands)))
