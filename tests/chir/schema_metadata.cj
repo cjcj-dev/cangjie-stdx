@@ -193,10 +193,13 @@ main(): Int64 {
     CHIRBuilder(entry).createExit()
     checkMetadata(pkg)
     let decoded = emitMetadata("METADATA_BYTES_BEFORE", pkg)
+    let decodedSignature = FuncType.get(Array<Type>(), UnitType.get())
+    assert(!refEq(decodedSignature, unitSignature), "METADATA_SEPARATE_PACKAGE_TYPES")
+    assert(refEq(decodedSignature, metadataFunction(decoded, "transport").funcType), "METADATA_INTERNED_SIGNATURE")
     // Add a root, remove the implementation's direct root, and reorder defs.
     // The vtable still owns the implementation reference: the real serializer
     // queue must discover and retain it, assigning fresh IDs.
-    let padding = decoded.addFunction(unitSignature, "padding", "padding", decoded.name)
+    let padding = decoded.addFunction(decodedSignature, "padding", "padding", decoded.name)
     decoded._functions = ArrayList<Function>([padding, metadataFunction(decoded, "transport"),
         metadataFunction(decoded, "defaultMethod"), metadataFunction(decoded, "pattern")])
     decoded._classDefs = ArrayList<ClassLikeDef>([metadataClass(decoded, "Parent"), metadataClass(decoded, "Child"),
