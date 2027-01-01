@@ -6,6 +6,8 @@
  * See https://cangjie-lang.cn/pages/LICENSE for license information.
  */
 
+package stdx.encoding.json
+
 // JSON parse microbenchmark: median throughput of 7 batches in process CPU time, which includes GC,
 // and heap bytes per parse. Run with a heap large enough to avoid a collection inside the
 // allocation window, for example cjHeapSize=8GB; an interrupted window is reported as n/a.
@@ -14,7 +16,6 @@ import std.convert.*
 import std.io.*
 import std.runtime.*
 import std.sort.*
-import stdx.encoding.json.*
 import stdx.encoding.json.stream.*
 
 // Process CPU time in microseconds, matching encoding_logger_bench.cj.

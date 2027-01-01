@@ -167,7 +167,7 @@ class TapeTreeBuilder {
  * containers are navigated by skipping over the nodes of their children. Only the RFC 8259
  * grammar is accepted. A JsonTape is immutable and can be shared between threads.
  */
-public class JsonTape {
+internal class JsonTape {
     let source: String
     let nodes: Array<UInt64>
 
@@ -181,7 +181,7 @@ public class JsonTape {
      *
      * @throws JsonException if the text is not a valid RFC 8259 document.
      */
-    public static func parse(text: String): JsonTape {
+    internal static func parse(text: String): JsonTape {
         let bytes = unsafe { text.rawData() }
         let tape = unsafe { CJ_JSON_TapeCreate(bytes.size) }
         if (!tape.isNull()) {
@@ -210,7 +210,7 @@ public class JsonTape {
     /**
      * The top-level value.
      */
-    public func root(): JsonTapeValue {
+    internal func root(): JsonTapeValue {
         JsonTapeValue(this, 0)
     }
 
@@ -236,7 +236,7 @@ public class JsonTape {
 /**
  * One value of a JsonTape.
  */
-public struct JsonTapeValue {
+internal struct JsonTapeValue {
     private let tape: JsonTape
     private let index: Int64
 
@@ -281,7 +281,7 @@ public struct JsonTapeValue {
     /**
      * The JSON type of this value.
      */
-    public func kind(): JsonKind {
+    internal func kind(): JsonKind {
         match (tapeKind(head(index))) {
             case 0 => JsNull
             case 1 | 2 => JsBool
@@ -296,7 +296,7 @@ public struct JsonTapeValue {
     /**
      * @throws JsonException if this value is not true or false.
      */
-    public func asBool(): Bool {
+    internal func asBool(): Bool {
         match (tapeKind(head(index))) {
             case 1 => false
             case 2 => true
@@ -308,7 +308,7 @@ public struct JsonTapeValue {
      * @throws JsonException if this value is not an integer.
      */
     @OverflowWrapping
-    public func asInt(): Int64 {
+    internal func asInt(): Int64 {
         Int64(expect(TAPE_INT, "Int64"))
     }
 
@@ -316,7 +316,7 @@ public struct JsonTapeValue {
      * @throws JsonException if this value is not a number.
      */
     @OverflowWrapping
-    public func asFloat(): Float64 {
+    internal func asFloat(): Float64 {
         if (tapeKind(head(index)) == TAPE_INT) {
             return Float64(Int64(payload(index)))
         }
@@ -326,7 +326,7 @@ public struct JsonTapeValue {
     /**
      * @throws JsonException if this value is not a string.
      */
-    public func asString(): String {
+    internal func asString(): String {
         expect(TAPE_STRING, "String")
         text(index)
     }
@@ -336,7 +336,7 @@ public struct JsonTapeValue {
      *
      * @throws JsonException if this value is not an array or an object.
      */
-    public prop size: Int64 {
+    internal prop size: Int64 {
         get() {
             if (tapeKind(head(index)) < TAPE_ARRAY) {
                 throw JsonException("JsonTapeValue is not an array or an object.")
@@ -350,7 +350,7 @@ public struct JsonTapeValue {
      *
      * @throws JsonException if this value is not an object.
      */
-    public func get(key: String): ?JsonTapeValue {
+    internal func get(key: String): ?JsonTapeValue {
         let count = Int64(expect(TAPE_OBJECT, "object") >> 32)
         // A shape id guarantees distinct, escape-free names, so the first match is the answer.
         let shaped = (head(index) >> 40) != 0
@@ -377,8 +377,11 @@ public struct JsonTapeValue {
      *
      * @throws JsonException if this value is not an array.
      */
-    public func elements(): Iterator<JsonTapeValue> {
-        TapeElements(tape, index + 1, Int64(expect(TAPE_ARRAY, "array") >> 32))
+    internal func elements(): Iterator<JsonTapeValue> {
+        let count = Int64(expect(TAPE_ARRAY, "array") >> 32)
+        TapeIterator<JsonTapeValue>(index + 1, count) { cursor =>
+            (JsonTapeValue(tape, cursor), after(cursor))
+        }
     }
 
     /**
@@ -386,61 +389,24 @@ public struct JsonTapeValue {
      *
      * @throws JsonException if this value is not an object.
      */
-    public func members(): Iterator<(String, JsonTapeValue)> {
-        TapeMembers(tape, index + 1, Int64(expect(TAPE_OBJECT, "object") >> 32))
-    }
-
-    // Internal cursor steps for the iterators.
-    func following(): Int64 {
-        after(index)
-    }
-
-    func rawText(): String {
-        text(index)
+    internal func members(): Iterator<(String, JsonTapeValue)> {
+        let count = Int64(expect(TAPE_OBJECT, "object") >> 32)
+        TapeIterator<(String, JsonTapeValue)>(index + 1, count) { cursor =>
+            ((text(cursor), JsonTapeValue(tape, cursor + 1)), after(cursor + 1))
+        }
     }
 }
 
-class TapeElements <: Iterator<JsonTapeValue> {
-    private let tape: JsonTape
-    private var cursor: Int64
-    private var left: Int64
+internal class TapeIterator<T> <: Iterator<T> {
+    TapeIterator(private var cursor: Int64, private var left: Int64, private let read: (Int64) -> (T, Int64)) {}
 
-    init(tape: JsonTape, cursor: Int64, left: Int64) {
-        this.tape = tape
-        this.cursor = cursor
-        this.left = left
-    }
-
-    public func next(): ?JsonTapeValue {
+    public func next(): ?T {
         if (left == 0) {
             return None
         }
+        let (value, following) = read(cursor)
+        cursor = following
         left--
-        let value = JsonTapeValue(tape, cursor)
-        cursor = value.following()
         return value
-    }
-}
-
-class TapeMembers <: Iterator<(String, JsonTapeValue)> {
-    private let tape: JsonTape
-    private var cursor: Int64
-    private var left: Int64
-
-    init(tape: JsonTape, cursor: Int64, left: Int64) {
-        this.tape = tape
-        this.cursor = cursor
-        this.left = left
-    }
-
-    public func next(): ?(String, JsonTapeValue) {
-        if (left == 0) {
-            return None
-        }
-        left--
-        let name = JsonTapeValue(tape, cursor).rawText()
-        let value = JsonTapeValue(tape, cursor + 1)
-        cursor = value.following()
-        return (name, value)
     }
 }

@@ -6,11 +6,12 @@
  * See https://cangjie-lang.cn/pages/LICENSE for license information.
  */
 
-// Public tests for the tape engine behind JsonValue.fromStr and for JsonTape.
+// Compile alongside src/stdx/encoding/json/*.cj to exercise both parser paths.
+package stdx.encoding.json
+
 import std.collection.*
 import std.convert.*
 import std.io.*
-import stdx.encoding.json.*
 import stdx.encoding.json.stream.*
 
 var checks: Int64 = 0
@@ -155,6 +156,7 @@ func testObjectShapes(): Unit {
     }
     homogeneous.append("]")
     let text = homogeneous.toString()
+    expect(tryParseWithTape(text).isSome(), "large object array takes the tape path")
     expectBoth(text, "homogeneous array")
     var at = 0
     for (item in JsonTape.parse(text).root().elements()) {
