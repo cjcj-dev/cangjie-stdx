@@ -10,7 +10,9 @@ package stdx.effect
 
 import std.collection.ArrayList
 
-class FrameBox {
+// Protected declarations remain in the package metadata for effect lowering
+// even with --no-sub-pkg, without becoming part of the public API.
+protected class FrameBox {
     var ref: Option<HandlerFrame>
 
     init() {
@@ -23,13 +25,13 @@ abstract class HandlerCase {
 }
 
 // This class represents the possible returns of an immediate handler
-enum ImmediateHandlerReturn<T> {
+protected enum ImmediateHandlerReturn<T> {
     Result(T)
     | Exc(Exception)
     | Err(Error)
 }
 
-abstract class HandlerFrame {
+protected abstract class HandlerFrame {
     static let ACTIVE_FRAME_KEY = ThreadLocal<FrameBox>()
 
     public static func getActiveFrameBox(): FrameBox {
@@ -54,7 +56,7 @@ abstract class HandlerFrame {
     private var first: ?HandlerCase = None
     private var second: ?HandlerCase = None
     private var extra: ?ArrayList<HandlerCase> = None
-    var parent: Option<HandlerFrame> = None
+    protected var parent: Option<HandlerFrame> = None
     var finalizer: () -> Unit = {=>}
     public func setFinally(finalizer: () -> Unit): Unit {
         this.finalizer = finalizer

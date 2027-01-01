@@ -8,18 +8,18 @@
 
 package stdx.effect
 
-internal abstract class ImmediateEffectHandlerEarlyExit {}
+protected abstract class ImmediateEffectHandlerEarlyExit {}
 
 // This class is used internally when an Exception occurs within an immediate
 // handler case
-class ImmediateFrameExceptionWrapper <: ImmediateEffectHandlerEarlyExit {
-    ImmediateFrameExceptionWrapper(let frame: Option<HandlerFrame>, let exception: Exception) {}
+protected class ImmediateFrameExceptionWrapper <: ImmediateEffectHandlerEarlyExit {
+    protected ImmediateFrameExceptionWrapper(protected let frame: Option<HandlerFrame>, protected let exception: Exception) {}
 }
 
 // This class is used internally when an Error occurs within an immediate
 // handler case
-class ImmediateFrameErrorWrapper <: ImmediateEffectHandlerEarlyExit {
-    ImmediateFrameErrorWrapper(let frame: Option<HandlerFrame>, let error: Error) {}
+protected class ImmediateFrameErrorWrapper <: ImmediateEffectHandlerEarlyExit {
+    protected ImmediateFrameErrorWrapper(protected let frame: Option<HandlerFrame>, protected let error: Error) {}
 }
 
 // This class is used internally when an immediate handler case finishes
@@ -27,8 +27,8 @@ class ImmediateFrameErrorWrapper <: ImmediateEffectHandlerEarlyExit {
 //
 // Note: there's an issue with generics in Cangjie that don't allow us to
 // have the type of result be generic
-class ImmediateEarlyReturn <: ImmediateEffectHandlerEarlyExit {
-    ImmediateEarlyReturn(let frame: Option<HandlerFrame>, let result: Any) {}
+protected class ImmediateEarlyReturn <: ImmediateEffectHandlerEarlyExit {
+    protected ImmediateEarlyReturn(protected let frame: Option<HandlerFrame>, protected let result: Any) {}
 }
 
 class ImmediateHandlerCase<Cmd, Res, Ret> <: HandlerCase {
@@ -52,7 +52,7 @@ class ImmediateHandlerCase<Cmd, Res, Ret> <: HandlerCase {
     }
 }
 
-class ImmediateFrame<Ret> <: HandlerFrame {
+protected class ImmediateFrame<Ret> <: HandlerFrame {
     public ImmediateFrame(let fn: () -> Ret) {}
     public func start(): Ret {
         let box = HandlerFrame.getActiveFrameBox()

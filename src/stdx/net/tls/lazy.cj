@@ -57,11 +57,10 @@ struct Lazy<T> {
             }
             state = holder.load()
         }
-        match (state) {
-            case box: HasValue<T> => box.value
-            case _: Uninitialized<T> => throw TlsException("Lazy is not initialized.")
-            case _ => throw TlsException("Internal error: unreachable code path.")
+        if (let box: HasValue<T> <- state) {
+            return box.value
         }
+        throw TlsException("Lazy is not initialized.")
     }
 }
 
