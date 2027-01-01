@@ -1,9 +1,10 @@
 #!/usr/bin/env zx
 // Real public SDK launcher, production weave/collect rules and paired target output.
 import fs from 'node:fs';import path from 'node:path';import assert from 'node:assert/strict';
-import {spawnSync} from 'node:child_process';import {fileURLToPath} from 'node:url';
-const source=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'../..'),base=path.dirname(source);
-const mode=process.argv[2],sdk=process.env.TEST_EXEC_SDK,oldHost=process.env.TEST_OLD_HOST;
+import {spawnSync} from 'node:child_process';
+import {runClosureModes} from './closure-workspace.mjs';
+await runClosureModes((mode, source, base) => {
+const sdk=process.env.TEST_EXEC_SDK,oldHost=process.env.TEST_OLD_HOST;
 const configurationMode=mode==='configure-closure'||mode==='configure-native';
 assert(path.isAbsolute(sdk));const tuple='linux_x86_64_cjnative';
 const build=source+'/build_temp/build',closure=build+'/host-closure',out=base+'/evidence-'+mode;
@@ -206,8 +207,8 @@ configuration_only("\${CMAKE_SOURCE_DIR}")
    run('explicit-configure',publicBuild);check('explicit',build,true);
    run('default-configure',publicBuild,{STDX_HOST_CANGJIE_HOME:undefined});check('default',build,false);
    if(mode==='configure-closure'){
-    const ohos=process.env.TEST_OHOS_NATIVE??path.dirname(base)+'/cross-providers/ohos/sdk/native';
-    assert(path.isAbsolute(ohos),'OHOS native provider must be an absolute path');
+    const ohos=process.env.TEST_OHOS_NATIVE;
+    assert(ohos && path.isAbsolute(ohos),'set TEST_OHOS_NATIVE to the OHOS native provider');
     const argv=[...publicBuild,'--target','ohos-aarch64','--target-toolchain',ohos+'/llvm/bin','--target-sysroot',ohos+'/sysroot'];
     run('cross-configure',argv);check('cross',source+'/build_temp/build-libs-aarch64-linux-ohos',true,true);
    }
@@ -234,10 +235,14 @@ configuration_only("\${CMAKE_SOURCE_DIR}")
  if(!configurationMode)status='FINITE_PUBLIC_LAUNCHER_PASS';
 }finally{
  const cgroup=fs.readFileSync('/proc/self/cgroup','utf8').trim().split(':').slice(2).join(':');const resource={};
- for(const name of ['memory.peak','memory.events','memory.max','memory.swap.max','cpuset.cpus.effective']){try{resource[name]=fs.readFileSync('/sys/fs/cgroup'+cgroup+'/'+name,'utf8');}catch{}}
+ for(const name of ['memory.peak','memory.events','memory.max','memory.swap.max','cpuset.cpus.effective']){
+  try{resource[name]=fs.readFileSync('/sys/fs/cgroup'+cgroup+'/'+name,'utf8');}
+  catch(error){resource[name]={unavailable:error.code};}
+ }
  const scope=configurationMode?
   (mode==='configure-native'?'native configuration graph only; cross NOT_RUN; no stdx build/install/consumer qualification':
    'native and OHOS configuration graph; no stdx build/install/consumer qualification'):
   'finite actual launcher/target consumers, not full stdx install';
  fs.writeFileSync(out+'/result.json',JSON.stringify({status,mode,sdk,oldHost,rows,resource,scope},null,2));
 }
+});

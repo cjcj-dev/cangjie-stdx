@@ -1,5 +1,12 @@
 # Host macro production and public SDK execution
 
+These historical fixtures require a source tree containing `build.py` and the
+root CMake graph. Set `TEST_CLOSURE_SOURCE` to that tree. For the current
+`build.cj` hook, see `cjpm-cross.test.mjs` instead. Each invocation copies its
+inputs to a new temporary directory and removes the directory on exit. Pass
+dependent modes together, for example `node tests/build/launcher-closure.test.mjs normal loader-cut target-metadata`.
+Command summaries go to stdout; intermediate evidence is private to the run.
+
 Current explicit host configuration must use the SDK containing the public `cjc`
 selected on PATH. `STDX_HOST_CANGJIE_HOME=<execution-sdk>` is not permission to
 mix an official host compiler's macros with a different target-producing compiler.
@@ -19,7 +26,7 @@ same macro staged under `modules/<tuple>/stdx`. Windows continues using the host
 closure entries in PATH; Darwin uses its loader-relative paths. These paths do
 not establish ABI compatibility by themselves.
 
-`launcher-closure.test.mjs` is the current public-launcher regression. Its explicit
+`launcher-closure.test.mjs` tests the public launcher. Its explicit
 inputs are `TEST_EXEC_SDK`, `TEST_OLD_HOST` (negative configuration input),
 `TEST_DEPS`, `TEST_FLATC` and `TEST_SUPPORT`. It selects the actual weave/collect
 producer targets in a disposable export, invokes public `build.py`, checks actual
@@ -63,10 +70,9 @@ not an installed target stdx package.
 * `TEST_FLATC`: an already normally produced, executable host flatc.
 * `TEST_FLATBUFFER_SUPPORT`: corresponding Cangjie support sources.
 
-Run modes `normal`, `incremental`, `selection-cut`, `host-configuration`, then
-`cross-host`, retaining each evidence directory. The cross mode also requires
-the existing OHOS toolchain at the sibling
-`cross-providers/ohos/sdk/native`; it compiles only host dependencies in the
+Run `normal incremental selection-cut host-configuration cross-host verify-evidence`
+in one invocation. Both runners require `TEST_OHOS_NATIVE` for OHOS modes.
+The host fixture compiles only host dependencies in the
 cross-configured build, and executes those consumers on the real Linux host.
 It does not execute or qualify OHOS libraries.
 

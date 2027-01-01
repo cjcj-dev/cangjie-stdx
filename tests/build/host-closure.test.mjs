@@ -2,10 +2,10 @@
 // Finite public build.py gate. Real production CMake rules and CJ sources;
 // only unrelated ALL targets are excluded and an already produced flatc reused.
 import fs from 'node:fs';import path from 'node:path';import assert from 'node:assert/strict';
-import {spawnSync} from 'node:child_process';import {fileURLToPath} from 'node:url';
+import {spawnSync} from 'node:child_process';
+import {runClosureModes} from './closure-workspace.mjs';
 import {createHash} from 'node:crypto';
-const source=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'../..');
-const base=path.dirname(source),mode=process.argv[2];
+await runClosureModes((mode, source, base) => {
 const host=process.env.TEST_HOST_SDK,target=process.env.TEST_TARGET_SDK;
 const deps=process.env.TEST_STDX_DEPENDENCIES;
 for(const p of [host,target,deps])assert(p&&path.isAbsolute(p),'explicit existing input paths');
@@ -158,7 +158,8 @@ main(): Int64 {
   consume('host-config-restored');
  } else if(mode.startsWith('cross-host')){
   const p=source+'/CMakeLists.txt';fs.writeFileSync(p,fs.readFileSync(p,'utf8').replaceAll('STDX_HOST_CLOSURE_ENABLED','TARGET host_stdx_chir'));
-  const ohos=path.dirname(base)+'/cross-providers/ohos/sdk/native';
+  const ohos=process.env.TEST_OHOS_NATIVE;
+  assert(ohos && path.isAbsolute(ohos),'set TEST_OHOS_NATIVE to the OHOS native provider');
   assert(fs.existsSync(ohos+'/llvm/bin/clang'),'existing real OHOS toolchain');
   const argv=[...publicBuild,'--target','ohos-aarch64','--target-toolchain',ohos+'/llvm/bin','--target-sysroot',ohos+'/sysroot'];
   if(mode==='cross-host'){
@@ -200,3 +201,4 @@ main(): Int64 {
 } finally {
  fs.writeFileSync(out+'/result.json',JSON.stringify({status,mode,rows,host,target,limits:'Finite host production/consumer only; full SDK, platform cross execution not granted'},null,2));
 }
+});
