@@ -15,6 +15,7 @@
  *   STDX_TARGET, STDX_TARGET_DIR      override the values taken from the cjpm command line
  *   STDX_CC, STDX_CXX, STDX_AR        native tools (then CC, CXX, CJPM_AR or AR, then clang)
  *   STDX_SYSROOT                      sysroot for cross compilation
+ *   STDX_DARWIN_LD, STDX_DARWIN_RT    Mach-O linker and compiler-rt archive (link only)
  *   STDX_NATIVE_ONLY=1                stop after the C/C++ glue
  *   OPENSSL_INCLUDE_DIR, OPENSSL_ROOT_DIR, STDX_ZLIB_SOURCE_DIR
  *   NUM_JOBS                          number of parallel compiler processes
@@ -25,15 +26,14 @@ import std.convert.*
 import std.env.*
 import std.fs.*
 import std.io.*
-import std.math.*
 import std.process.*
 import std.sort.*
 
 @When[os == "Windows"]
-let isWin = true
+let HOST_EXE = ".exe"
 
 @When[os != "Windows"]
-let isWin = false
+let HOST_EXE = ""
 
 @When[os == "Linux"]
 let hostOs = "unknown-linux-gnu"
@@ -65,7 +65,7 @@ func parentPid(): Int64 {
 
 let NATIVE_ROOT = "build-script-cache/native"
 let PACKAGE_ROOT = "build/packages"
-let FLATBUFFERS_DIR = "build-script-cache/flatbuffers-private/flatbuffers"
+let HOST_TRIPLE = "${hostArch}-${hostOs}"
 let OPENSSL_FFI = "cangjie-dynamicLoader-opensslFFI"
 let ZLIB_REPOSITORY = "https://gitcode.com/openharmony/third_party_zlib.git"
 let ZLIB_REVISION = "0a0c45d7e478826b59e67cc613be3e4b6957432c"
@@ -87,7 +87,24 @@ func env(names: Array<String>): ?String {
 }
 
 func sdkHome(): String {
-    env(["CANGJIE_HOME", "CJPM_SDK_ROOT"]) ?? throw BuildError("CANGJIE_HOME is not set")
+    env(["CJPM_SDK_ROOT", "CANGJIE_HOME"]) ?? throw BuildError("CANGJIE_HOME is not set")
+}
+
+func compilerPath(): String {
+    env(["CJPM_CJC"]) ?? (sdkHome() + "/bin/cjc" + HOST_EXE)
+}
+
+func flatbuffersDir(triple: String): String {
+    "build-script-cache/flatbuffers-private/${triple}/flatbuffers"
+}
+
+func darwinLinkOptions(arguments: ArrayList<String>): Unit {
+    if (let Some(ld) <- env(["STDX_DARWIN_LD"])) {
+        arguments.add("--ld-path=" + ld)
+    }
+    if (let Some(rt) <- env(["STDX_DARWIN_RT"])) {
+        arguments.add(rt)
+    }
 }
 
 func runChecked(command: String, arguments: Array<String>): Unit {
@@ -177,14 +194,14 @@ func optionValue(arguments: Array<String>, name: String): ?String {
 
 func invocation(): Invocation {
     let arguments = cjpmArguments()
-    let host = "${hostArch}-${hostOs}"
+    let host = HOST_TRIPLE
     let requested = env(["STDX_TARGET", "TARGET"]) ?? optionValue(arguments, "--target") ?? ""
     // cjpm canonicalizes WASI triples, but the SDK directories and source sets use short names.
     let target = if (isWasm(requested)) {
         requested.replace("wasm32-unknown-", "wasm32-").replace("wasm32-wasip1", "wasm32-wasi")
     } else { requested }
-    var targetDir = env(["STDX_TARGET_DIR"]) ?? optionValue(arguments, "--target-dir") ?? "target"
-    if (arguments.contains("--mock")) {
+    var targetDir = env(["STDX_TARGET_DIR", "CJPM_TARGET_DIR"]) ?? optionValue(arguments, "--target-dir") ?? "target"
+    if (arguments.contains("--mock") && !targetDir.endsWith("/mock")) {
         targetDir += "/mock"
     }
     let debug = (getVariable("PROFILE") ?? "") == "debug" || arguments.contains("-g")
@@ -292,11 +309,17 @@ class Toolchain {
         }
         ar = env(["STDX_AR", "CJPM_AR", "AR"]) ?? findTool([prefix + "llvm-ar", "ar"])
         clang = (capture(cc, ["--version"]) ?? "").contains("clang")
-        if (clang && call.cross) {
-            let preview1 = target == "wasm32-wasi" || target == "wasm32-js"
-            targetFlags.add("--target=" + (if (preview1) { "wasm32-wasip1" } else { target }))
-        }
         let sysroot = sysrootFor(target)
+        if (clang && call.cross) {
+            // wasi-sdk 25 supplies P2 libc for P3. Only clang's libc target changes;
+            // the Cangjie packages, HTTP bindings and staged tuple stay P3.
+            let clangTarget = if (target == "wasm32-wasi" || target == "wasm32-js") {
+                "wasm32-wasip1"
+            } else if (target == "wasm32-wasip3" && !exists(sysroot + "/lib/wasm32-wasip3/libc.a")) {
+                "wasm32-wasip2"
+            } else { target }
+            targetFlags.add("--target=" + clangTarget)
+        }
         if (!sysroot.isEmpty()) {
             targetFlags.add("--sysroot=" + sysroot)
         }
@@ -322,6 +345,7 @@ func opensslIncludeFlags(call: Invocation): Array<String> {
     for (directory in candidates) {
         let header = directory + "/openssl/opensslv.h"
         if (exists(header) && String.fromUtf8(File.readFrom(header)).contains("OPENSSL_VERSION_MAJOR  3")) {
+            println("cjpm::rerun-if-changed=${directory}/openssl")
             println("stdx native: OpenSSL 3 headers in ${directory}")
             // /usr/include is searched by default; naming it would change the header order.
             return if (directory == "/usr/include" && !call.cross) { [] } else { ["-I" + directory] }
@@ -502,9 +526,15 @@ class NativeBuild {
                 let (command, arguments) = jobs[i]
                 batch.add(spawn {=> runChecked(command, arguments)})
             }
+            var failure: ?Exception = None
             for (job in batch) {
-                job.get()
+                try {
+                    job.get()
+                } catch (error: Exception) {
+                    if (failure.isNone()) { failure = Some(error) }
+                }
             }
+            if (let Some(error) <- failure) { throw BuildError(error.message) }
             next = end
         }
     }
@@ -543,6 +573,7 @@ class NativeBuild {
         }
         if (isApple(target)) {
             arguments.add("-Wl,-install_name,@rpath/" + name)
+            darwinLinkOptions(arguments)
         } else if (isWindows(target)) {
             arguments.add(all: ["-lcrypt32", "-lws2_32", "-pthread", "-Wl,--export-all-symbols"])
         } else {
@@ -590,7 +621,7 @@ class NativeBuild {
             } else if (unit.library == "stdx.syntaxFFI") {
                 let generated = objects + "/include"
                 ensureDirectory(generated + "/flatbuffers")
-                let flatc = sdkHome() + "/third_party/flatbuffers/bin/flatc" + (if (isWin) { ".exe" } else { "" })
+                let flatc = sdkHome() + "/third_party/flatbuffers/bin/flatc" + HOST_EXE
                 runChecked(flatc, ["--no-warnings", "-c", "-o", generated + "/flatbuffers",
                     "schema/StdxSyntaxFormat.fbs"])
                 extra.add(all: ["-I" + generated, "-I${sdkHome()}/third_party/flatbuffers/include"])
@@ -670,19 +701,14 @@ class Staging {
         }
     }
 
-    private func stagePackageArchive(name: String, directory: String, variant: String): Unit {
+    private func stagePackageArchive(name: String, directory: String, inputs: HashMap<String, String>): Unit {
         copyInto("${compiled}/${name}", directory)
         let additions = ArrayList<String>()
         if (name == "libstdx.chir.a" || name == "libstdx.syntax.a") {
-            additions.add(FLATBUFFERS_DIR + "/libflatbuffers.a")
+            additions.add(flatbuffersDir(call.target) + "/libflatbuffers.a")
         }
         for (archive in nativeArchives(name)) {
-            let preferred = "${native}/${variant}/${archive}"
-            let path = if (exists(preferred)) { preferred } else { "${native}/static/${archive}" }
-            // Some targets leave out part of the native sources.
-            if (exists(path)) {
-                additions.add(path)
-            }
+            additions.add(inputs[archive])
         }
         for (addition in additions) {
             let work = native + "/stage"
@@ -732,8 +758,13 @@ class Staging {
         if (isApple(target)) {
             arguments.add(all: ["-Wl,-force_load," + archive, "-Wl,-install_name,@rpath/lib${name}${suffix}",
                 "-Wl,-rpath,@loader_path"])
+            if (name == "stdx.fuzz") {
+                arguments.add("-Wl,-undefined,dynamic_lookup")
+            }
+            darwinLinkOptions(arguments)
         } else {
-            arguments.add(all: ["-fuse-ld=${sdk}/third_party/llvm/bin/ld.lld", "${library}/cjstart.o",
+            let linker = "${sdk}/third_party/llvm/bin/ld.lld" + HOST_EXE
+            arguments.add(all: [if (tools.clang) { "--ld-path=" + linker } else { "-fuse-ld=lld" }, "${library}/cjstart.o",
                 "-Wl,--whole-archive", archive, "-Wl,--no-whole-archive", "-Wl,--as-needed"])
             // The instrumented program that loads stdx.fuzz provides the __sanitizer_* symbols.
             if (name != "stdx.fuzz") {
@@ -766,17 +797,15 @@ class Staging {
         } else {
             arguments.add("-ldl")
         }
-        if (name == "stdx.syntax") {
-            arguments.add(if (isApple(target)) { "-lc++" } else { "-lstdc++" })
-        }
-        let (code, _, error) = executeWithOutput(tools.cc, arguments.toArray())
+        let driver = if (name == "stdx.syntax") { tools.cxx } else { tools.cc }
+        let (code, _, error) = executeWithOutput(driver, arguments.toArray())
         return (code, String.fromUtf8(error))
     }
 
     // cjpm does not scan src/stdx/aspect_cj/plugins, because that directory has no source of its own.
     // The compiler loads these two as plugins, so they exist only as shared libraries.
     private func buildAspectPlugins(staticDir: String, strongDir: String, dynamicDir: String): Unit {
-        let compiler = sdkHome() + "/bin/cjc" + (if (isWin) { ".exe" } else { "" })
+        let compiler = compilerPath()
         // As for the packages, use cjc's default optimization: forcing -O2 here can
         // leave weave_aspects referencing private std.fs symbols across the DSO boundary.
         for (name in ["collect_aspects", "weave_aspects"]) {
@@ -795,39 +824,79 @@ class Staging {
 
     func run(): Unit {
         if (!exists(compiled)) {
-            println("stdx stage: ${compiled} does not exist, nothing to stage")
-            return
+            throw BuildError("missing compiled stdx: ${compiled}")
         }
         let staticDir = root + "/static/stdx"
         let strongDir = root + "/static-static-link-extern/stdx"
         let dynamicDir = root + "/dynamic/stdx"
-        for (directory in [staticDir, strongDir, dynamicDir]) {
-            resetDirectory(directory)
-        }
         let packages = ArrayList<String>()
+        let interfaces = ArrayList<String>()
+        let regular = HashMap<String, String>()
+        let strong = HashMap<String, String>()
+        let shared = ArrayList<String>()
+        for (unit in nativeUnits() where unit.platform.matches(call.target)) {
+            let archive = "lib${unit.library}.a"
+            regular[archive] = "${native}/static/${archive}"
+            strong[archive] = if (unit.openssl) { "${native}/static-strong/${archive}" } else { regular[archive] }
+            if (unit.openssl) {
+                shared.add("${native}/dynamic/lib${unit.library}${sharedSuffix(call.target)}")
+            }
+        }
         for (name in listFiles(compiled)) {
+            if (isWindows(call.target) && name.contains("stdx.fuzz")) {
+                continue
+            }
             // Exists only to make cjc export the private items of stdx.effect; never distributed.
             if (name.contains("stdx.effect.unused")) {
                 continue
             }
             if (name.startsWith("libstdx") && name.endsWith(".a")) {
-                stagePackageArchive(name, staticDir, "static")
-                stagePackageArchive(name, strongDir, "static-strong")
+                for (archive in nativeArchives(name)) {
+                    if (!regular.contains(archive)) {
+                        throw BuildError("unexpected package ${name} for ${call.target}")
+                    }
+                }
                 packages.add(name[3..name.size - 2])
             } else if (name.endsWith(".cjo") || name.startsWith("lib-macro_")) {
-                for (directory in [staticDir, strongDir, dynamicDir]) {
-                    copyInto("${compiled}/${name}", directory)
+                interfaces.add(name)
+            }
+        }
+        // Validate both resolver and strong inputs before replacing the last good install.
+        if (!packages.isEmpty()) {
+            let required = ArrayList<String>(shared)
+            for ((archive, file) in regular) {
+                required.add(file)
+                required.add(strong[archive])
+            }
+            if (packages.contains("stdx.chir") || packages.contains("stdx.syntax")) {
+                required.add(flatbuffersDir(call.target) + "/libflatbuffers.a")
+            }
+            for (file in required) {
+                if (!exists(file)) {
+                    throw BuildError("missing required FFI: ${file}")
                 }
             }
         }
-        for (name in listFiles(native + "/static")) {
-            copyInto("${native}/static/${name}", staticDir)
-            let strong = "${native}/static-strong/${name}"
-            copyInto(if (exists(strong)) { strong } else { "${native}/static/${name}" }, strongDir)
+        for (directory in [staticDir, strongDir, dynamicDir]) {
+            resetDirectory(directory)
+            for (name in interfaces) {
+                copyInto("${compiled}/${name}", directory)
+            }
+        }
+        if (packages.isEmpty()) {
+            return
+        }
+        for (name in packages) {
+            stagePackageArchive("lib${name}.a", staticDir, regular)
+            stagePackageArchive("lib${name}.a", strongDir, strong)
+        }
+        for ((archive, file) in regular) {
+            copyInto(file, staticDir)
+            copyInto(strong[archive], strongDir)
         }
         if (!isWasm(call.target)) {
-            for (name in listFiles(native + "/dynamic")) {
-                copyInto("${native}/dynamic/${name}", dynamicDir)
+            for (file in shared) {
+                copyInto(file, dynamicDir)
             }
             copyInto(native + "/static/libstdx.syntaxFFI.a", dynamicDir)
             linkPackages(packages, dynamicDir)
@@ -850,6 +919,9 @@ func cleanPackages(): Unit {
 // Match cjpm discovery: a directory without its own .cj files is not a package,
 // and neither are its children (e.g. the separately built aspect plugins).
 func copyPackage(pkg: String, target: String): Unit {
+    if (isWindows(target) && pkg == "fuzz") {
+        return
+    }
     let source = "src/stdx/${pkg}"
     let dest = "${PACKAGE_ROOT}/${pkg}"
     var found = false
@@ -909,14 +981,36 @@ func printDirectives(call: Invocation, units: Array<NativeUnit>): Unit {
     println("cjpm::rerun-if-changed=${PACKAGE_ROOT}")
     println("cjpm::rerun-if-changed=schema/StdxSyntaxFormat.fbs")
     for (name in ["STDX_TARGET", "STDX_CC", "STDX_CXX", "STDX_AR", "STDX_SYSROOT", "CC", "CXX", "OPENSSL_INCLUDE_DIR",
-        "OPENSSL_ROOT_DIR", "STDX_ZLIB_SOURCE_DIR", "CANGJIE_HOME"]) {
+        "OPENSSL_ROOT_DIR", "STDX_ZLIB_SOURCE_DIR", "CANGJIE_HOME", "STDX_NATIVE_ONLY", "STDX_DARWIN_LD",
+        "STDX_DARWIN_RT", "CJPM_SDK_ROOT", "CJPM_CJC", "CJPM_AR", "AR", "CJCJ_WASI_SYSROOT"]) {
         println("cjpm::rerun-if-env-changed=${name}")
     }
-    println("cjpm::link-search=native=${canonicalize("${NATIVE_ROOT}/${platformDirectory(call.target)}/static")}")
+    for (name in ["STDX_DARWIN_LD", "STDX_DARWIN_RT"]) {
+        if (let Some(file) <- env([name])) {
+            println("cjpm::rerun-if-changed=${file}")
+        }
+    }
+    println("cjpm::rerun-if-changed=${zlibSourceDirectory()}")
+    if (!isWasm(call.target)) {
+        let flat = sdkHome() + "/third_party/flatbuffers"
+        let flatc = flat + "/bin/flatc" + HOST_EXE
+        println("cjpm::rerun-if-changed=${flatc}")
+        println("cjpm::rerun-if-changed=${flat}/include")
+        println("cjpm::rerun-if-changed=${sdkHome()}/schema/StdxChirFormat.fbs")
+    }
+    let native = "${NATIVE_ROOT}/${platformDirectory(call.target)}"
+    println("cjpm::link-search=native=${canonicalize(native + "/static")}")
     for (unit in units) {
         if (unit.platform.matches(call.target)) {
             println("cjpm::rerun-if-changed=${unit.directory}")
-            println("cjpm::link-lib=static=${unit.library}")
+            println("cjpm::rerun-if-changed=${native}/static/lib${unit.library}.a")
+            if (unit.openssl) {
+                println("cjpm::rerun-if-changed=${native}/static-strong/lib${unit.library}.a")
+                println("cjpm::rerun-if-changed=${native}/dynamic/lib${unit.library}${sharedSuffix(call.target)}")
+            }
+            if (unit.library != "stdx.fuzzFFI") {
+                println("cjpm::link-lib=static=${unit.library}")
+            }
         }
     }
     if (isWindows(call.target)) {
@@ -935,7 +1029,8 @@ func preBuild(): Int64 {
         return 0
     }
     // Even for cross builds cjpm verifies the host's bin-dependencies.
-    if (buildPrivateFlatbuffers() != 0 || (!isWasm(call.target) && generateFlatbuffersCjSources() != 0)) {
+    buildPrivateFlatbuffers(call)
+    if (!isWasm(call.target) && generateFlatbuffersCjSources() != 0) {
         return 1
     }
     preparePackages(call.target)
@@ -943,6 +1038,9 @@ func preBuild(): Int64 {
 }
 
 func postBuild(): Int64 {
+    if ((getVariable("STDX_NATIVE_ONLY") ?? "") == "1") {
+        return 0
+    }
     let call = invocation()
     Staging(call, Toolchain(call)).run()
     return 0
@@ -967,7 +1065,9 @@ main(): Int64 {
         return match (stage) {
             case "pre-build" => preBuild()
             // update/check/tree also need flatbuffers.cjo for bin-dependencies verification.
-            case "pre-update" | "pre-check" | "pre-tree" => buildPrivateFlatbuffers()
+            case "pre-update" | "pre-check" | "pre-tree" =>
+                buildPrivateFlatbuffers(invocation())
+                0
             case "post-build" => postBuild()
             case "pre-clean" => preClean()
             case _ => 0
@@ -983,20 +1083,8 @@ main(): Int64 {
  * StdxChirFormat_generated.cj into the package source trees.
  */
 func generateFlatbuffersCjSources(): Int64 {
-    let home = getVariable("CANGJIE_HOME") ?? ""
-    if (home.isEmpty()) {
-        println("Error: CANGJIE_HOME is not set; cannot generate flatbuffers Cangjie sources.")
-        return 1
-    }
-    // The compiler installs target flatc as flatc${CMAKE_EXECUTABLE_SUFFIX}
-    // (flatc.exe on Windows). This script runs on the host; native stdx builds
-    // use a same-OS SDK, so the host OS selects the suffix. Do not hardcode "flatc".
-    let flatcName = if (isWin) {
-        "flatc.exe"
-    } else {
-        "flatc"
-    }
-    let flatc = home + "/third_party/flatbuffers/bin/" + flatcName
+    let home = sdkHome()
+    let flatc = home + "/third_party/flatbuffers/bin/flatc" + HOST_EXE
     if (!exists(Path(flatc))) {
         println("Error: flatc not found: ${flatc}")
         return 1
@@ -1032,55 +1120,29 @@ func generateFlatbuffersCjSources(): Int64 {
     return 0
 }
 
-/**
- * Compiles $CANGJIE_HOME/third_party/flatbuffers/cangjie into
- * build-script-cache/flatbuffers-private/flatbuffers/{flatbuffers.cjo,libflatbuffers.a}.
- */
-func buildPrivateFlatbuffers(): Int64 {
-    let home = getVariable("CANGJIE_HOME") ?? ""
-    if (home.isEmpty()) {
-        println("Error: CANGJIE_HOME is not set; cannot build private flatbuffers library.")
-        return 1
+func buildPrivateFlatbuffers(call: Invocation): Unit {
+    let srcDir = sdkHome() + "/third_party/flatbuffers/cangjie"
+    let compiler = compilerPath()
+    println("cjpm::rerun-if-changed=${srcDir}")
+    println("cjpm::rerun-if-changed=${compiler}")
+    let triples = ArrayList<String>([HOST_TRIPLE])
+    if (call.cross && !isWasm(call.target)) {
+        triples.add(call.target)
     }
-    let srcDir = home + "/third_party/flatbuffers/cangjie"
-    if (!exists(Path(srcDir))) {
-        println("Error: flatbuffers sources not found: ${srcDir}")
-        return 1
-    }
-
-    let outDir = "build-script-cache/flatbuffers-private/flatbuffers"
-    let outLib = outDir + "/libflatbuffers.a"
-    let outCjo = outDir + "/flatbuffers.cjo"
-
-    // Directory.create throws if the path already exists (unlike mkdir -p).
-    // cjpm may invoke pre-build more than once, so skip creation when present.
-    try {
-        if (!exists(Path(outDir))) {
-            Directory.create(Path(outDir), recursive: true)
+    for (triple in triples) {
+        let outDir = flatbuffersDir(triple)
+        resetDirectory(outDir)
+        let arguments = ArrayList<String>(["--no-sub-pkg", "--output-type=staticlib", "-p", srcDir,
+            "--output", outDir + "/libflatbuffers.a", "-O2"])
+        if (triple != HOST_TRIPLE) {
+            arguments.add("--target=" + triple)
         }
-    } catch (e: Exception) {
-        println("Error: failed to create ${outDir}: ${e}")
-        return 1
+        runChecked(compiler, arguments.toArray())
+        for (file in ["libflatbuffers.a", "flatbuffers.cjo"]) {
+            if (!exists("${outDir}/${file}")) {
+                throw BuildError("missing private flatbuffers artifact: ${outDir}/${file}")
+            }
+            println("cjpm::rerun-if-changed=${outDir}/${file}")
+        }
     }
-
-    println("building private flatbuffers from ${srcDir} ...")
-    let code = execute(
-        "cjc",
-        "--no-sub-pkg",
-        "--output-type=staticlib",
-        "-p",
-        srcDir,
-        "--output",
-        outLib,
-        "-O2")
-    if (code != 0) {
-        println("Error: failed to build private flatbuffers (cjc exit ${code})")
-        return code
-    }
-    if (!exists(Path(outLib)) || !exists(Path(outCjo))) {
-        println("Error: private flatbuffers artifacts missing under ${outDir}")
-        return 1
-    }
-    println("private flatbuffers ready: ${outDir}")
-    return 0
 }
