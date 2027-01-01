@@ -13,12 +13,13 @@
  */
 
 #include "AstApi.h"
+#include <vector>
 #include "NodeWriter.h"
-#include "TokenWriter.h" 
 #include "ParserSyntax.h"
 #include "cangjie/Basic/DiagnosticEmitter.h"
 #include "cangjie/Basic/SourceManager.h"
 #include "cangjie/Frontend/CompilerInstance.h"
+#include "cangjie/Lex/Token.h"
 
 #include "cangjie/Parse/Parser.h"
 #include "cangjie/Macro/MacroCommon.h"
