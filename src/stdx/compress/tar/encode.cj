@@ -49,6 +49,9 @@ extend Int64 {
 // Full-width octal fields use the last byte for a digit instead of a terminator.
 private func writeOctal<T>(value: T, target: Array<UInt8>): Unit where T <: RadixConvertible<T> & ToString {
     let digits = value.toString(radix: OCTAL)
+    if (digits.startsWith("-")) {
+        throw TarException("Value '${value}' is negative and cannot be encoded as octal.")
+    }
     if (digits.size > target.size) {
         throw TarException("Value '${value}' is too large to encode as octal in '${target.size}' bytes.")
     }

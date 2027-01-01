@@ -139,15 +139,15 @@ class TarHeader {
 
         let header = TarHeader(
             format: format,
-            name: parseString(buffer[FieldLocation.NAME]).normalizePath(),
-            mode: Int32.parseOctal(buffer[FieldLocation.MODE]),
+            name: parseNameField(buffer[FieldLocation.NAME]).normalizePath(),
+            mode: Int32.parseNumeric(buffer[FieldLocation.MODE]),
             mTime: parseTimestamp(buffer[FieldLocation.M_TIME]),
             entryType: entryType,
             checksum: checksum,
             size: size,
-            uid: Int32.parseOctal(buffer[FieldLocation.UID]),
-            gid: Int32.parseOctal(buffer[FieldLocation.GID]),
-            linkName: parseString(buffer[FieldLocation.LINK_NAME]).normalizePath()
+            uid: Int32.parseNumeric(buffer[FieldLocation.UID]),
+            gid: Int32.parseNumeric(buffer[FieldLocation.GID]),
+            linkName: parseNameField(buffer[FieldLocation.LINK_NAME]).normalizePath()
         )
 
         return header

@@ -209,3 +209,21 @@ func parsePaxTimestamp(buffer: Array<UInt8>): DateTime {
 func parseString(buffer: Array<UInt8>): String {
     return String.fromUtf8(buffer.trimEnd(b'\0'))
 }
+
+// Writers that keep the full name in a PAX or GNU extension cut the copy in the fixed-size header field
+// at a byte limit, which can split the last character.
+func parseNameField(buffer: Array<UInt8>): String {
+    let bytes = buffer.trimEnd(b'\0')
+    var start = bytes.size - 1
+    while (start >= 0 && bytes.size - start < 4 && (bytes[start] & 0xC0) == 0x80) {
+        start--
+    }
+    if (start >= 0) {
+        let lead = bytes[start]
+        let length = if (lead >= 0xF0) { 4 } else if (lead >= 0xE0) { 3 } else if (lead >= 0xC0) { 2 } else { 1 }
+        if (length > bytes.size - start) {
+            return String.fromUtf8(bytes[..start])
+        }
+    }
+    return String.fromUtf8(bytes)
+}
