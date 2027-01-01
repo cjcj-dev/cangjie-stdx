@@ -9,7 +9,7 @@
 package stdx.crypto.x509
 
 import std.time.DateTime
-import std.collection.{ArrayList, HashSet, contains, map, collectString, filter}
+import std.collection.{ArrayList, HashSet, contains, map, collectArray, collectString, filter, filterMap}
 import std.fs.*
 import stdx.crypto.common.*
 
@@ -203,9 +203,11 @@ public class X509Certificate <: Certificate & Equatable<X509Certificate> & Hasha
         let parsedPem = Pem.decode(pem)
         let result = ArrayBuilder<X509Certificate>(parsedPem.size)
         for (it in parsedPem) {
-            if ((it.label == PemEntry.LABEL_CERTIFICATE || it.label == PemEntry.LABEL_TRUSTED_CERTIFICATE)) {
-                if (let Some(v) <- it.body) {
+            if (let Some(v) <- it.body) {
+                if (it.label == PemEntry.LABEL_CERTIFICATE) {
                     result.append(decodeFromDer(v))
+                } else if (it.label == PemEntry.LABEL_TRUSTED_CERTIFICATE) {
+                    result.append(decodeFromDer(withoutTrustSettings(v)))
                 }
             }
         }
@@ -648,21 +650,40 @@ func verifyCertChain(cert: DerBlob, roots: Array<DerBlob>, intermediates: Array<
     }
 }
 
+// A TRUSTED CERTIFICATE entry is a certificate followed by the trust settings of OpenSSL.
+func withoutTrustSettings(blob: DerBlob): DerBlob {
+    var parser = DerParser(blob.body)
+    parser.skipDerField()
+    DerBlob(blob.body[..parser.at])
+}
+
+// One bad file or entry must not make the other certificates unavailable, so those are left out.
+// TRUSTED CERTIFICATE entries are left out as well: their settings may say that a certificate is not trusted.
+@When[os != "Windows"]
+private func addRootCerts(file: Path, result: HashSet<X509Certificate>): Unit {
+    try {
+        let data = File.readFrom(file)
+        let blobs = try {
+            Pem.decode(String.fromUtf8(data)) |> filter {entry: PemEntry => entry.label == PemEntry.LABEL_CERTIFICATE} |>
+                filterMap {entry: PemEntry => entry.body} |> collectArray
+        } catch (_: IllegalArgumentException) {
+            [DerBlob(data)]
+        }
+        for (blob in blobs) {
+            try {
+                let cert = X509Certificate.decodeFromDer(blob)
+                result.add(cert)
+            } catch (_: X509Exception) {}
+        }
+    } catch (_: Exception) {}
+}
+
 @When[os != "Windows"]
 func getCertsRecursively(root: Path, result: HashSet<X509Certificate>): Unit {
     if (isRegular(root)) {
-        let condition1 = root.extensionName == "pem"
-        let condition2 = root.extensionName == "crt"
-        let condition3 = root.extensionName == "cer"
-        if (condition1 || condition2 || condition3) {
-            try {
-                let pem = String.fromUtf8(File.readFrom(root))
-                result.add(all: X509Certificate.decodeFromPem(pem))
-            } catch (e: IllegalArgumentException) {
-                result.add(X509Certificate.decodeFromDer(DerBlob(File.readFrom(root))))
-            } catch (e: X509Exception) {
-                throw X509Exception("'${root}' is not a valid certificate PEM file.")
-            }
+        let extension = root.extensionName
+        if (extension == "pem" || extension == "crt" || extension == "cer") {
+            addRootCerts(root, result)
         }
     } else if (isDirectory(root)) {
         // File and Directories

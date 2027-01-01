@@ -399,7 +399,12 @@ func cloneStrAndFreeX509Result(data: CPointer<ByteArrayResult>): Array<String> {
                 if (byteBuf.isNull()) {
                     ""
                 } else {
-                    String.fromUtf8(Array<Byte>(Int64(byteRes.size)) {j => unsafe { byteBuf.read(j) }})
+                    let bytes = Array<Byte>(Int64(byteRes.size)) {j => unsafe { byteBuf.read(j) }}
+                    try {
+                        String.fromUtf8(bytes)
+                    } catch (e: IllegalArgumentException) {
+                        throw X509Exception("Alternative name is not valid UTF-8: ${e.message}")
+                    }
                 }
             }
         } else {

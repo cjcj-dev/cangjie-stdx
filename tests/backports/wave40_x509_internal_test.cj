@@ -9,8 +9,11 @@
 // Compile with cjc --test alongside src/stdx/crypto/x509/*.cj.
 package stdx.crypto.x509
 
+import std.collection.HashSet
+import std.fs.*
 import std.unittest.*
 import std.unittest.testmacro.*
+import stdx.crypto.common.*
 import stdx.crypto.keys.*
 
 private let COMMON_NAME: Array<Byte> = [0x55, 4, 3]
@@ -115,5 +118,48 @@ class Wave40X509InternalTest {
         @Expect(name.commonName, "A")
         @Expect(name.email, "B")
         @Expect(name.toString(), "cn=A,email=B")
+    }
+
+    // A name is an IA5String, but nothing stops the sender from putting other bytes in it.
+    @TestCase
+    func malformedAlternativeNameIsReportedAsX509Exception(): Unit {
+        let der = X509Certificate.decodeFromPem(IP_IN_DNS_SAN)[0].encodeToDer().body.clone()
+        let label = "www.example.com".toArray()
+        let start = (0..der.size - label.size).iterator().filter({i => der[i..i + label.size] == label}).first()
+        der[start.getOrThrow()] = 0xff
+        let cert = X509Certificate.decodeFromDer(DerBlob(der))
+        @ExpectThrows[X509Exception](cert.dnsNames)
+    }
+
+    // OpenSSL writes the trust settings after the certificate. These reject the use as a TLS server.
+    private func trustedEntry(): String {
+        let settings: Array<Byte> = [0x30, 0x0c, 0xa0, 0x0a, 6, 8, 0x2b, 6, 1, 5, 5, 7, 3, 1]
+        let der = X509Certificate.decodeFromPem(IP_IN_DNS_SAN)[0].encodeToDer().body
+        PemEntry("TRUSTED CERTIFICATE", DerBlob(der.concat(settings))).encode()
+    }
+
+    @TestCase
+    func trustSettingsAreNotPartOfTheCertificate(): Unit {
+        let expected = X509Certificate.decodeFromPem(IP_IN_DNS_SAN)
+        @Expect(X509Certificate.decodeFromPem(trustedEntry()) == expected)
+    }
+
+    @TestCase
+    func badFileDoesNotHideOtherRootCertificates(): Unit {
+        let directory = Directory.createTemp("/tmp")
+        try {
+            let malformed = PemEntry("CERTIFICATE", DerBlob([0x30, 0])).encode()
+            File.writeTo(directory.join("a.pem"), malformed.toArray())
+            File.writeTo(directory.join("b.crt"), trustedEntry().toArray())
+            File.writeTo(directory.join("c.cer"), [0xff])
+            let found = HashSet<X509Certificate>()
+            getCertsRecursively(directory, found)
+            @Expect(found.size, 0)
+            File.writeTo(directory.join("d.pem"), (malformed + "\n" + IP_IN_DNS_SAN).toArray())
+            getCertsRecursively(directory, found)
+            @Expect(found.size, 1)
+        } finally {
+            remove(directory, recursive: true)
+        }
     }
 }
