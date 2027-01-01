@@ -121,7 +121,10 @@ func capture(command: String, arguments: Array<String>): ?String {
         if (code == 0) {
             return String.fromUtf8(out).trimAscii()
         }
-    } catch (_: Exception) {}
+    } catch (_: ProcessException) {
+        // Optional tool not available; let the caller try the next candidate.
+        return None
+    }
     return None
 }
 
@@ -326,8 +329,26 @@ class Toolchain {
     }
 }
 
+// Ask the target preprocessor for active definitions, ignoring comments and disabled branches.
+func hasOpenSSL3(tools: Toolchain, directory: String): Bool {
+    let header = directory + "/openssl/opensslv.h"
+    if (!exists(header)) {
+        return false
+    }
+    let args = ArrayList<String>(tools.targetFlags)
+    args.add(all: ["-E", "-dM", "-x", "c", "-I" + directory, header])
+    let macros = capture(tools.cc, args.toArray()) ?? ""
+    for (line in macros.split("\n")) {
+        let tokens = line.trimAscii().replace("\t", " ").split(" ", removeEmpty: true)
+        if (tokens.size == 3 && tokens[0] == "#define" && tokens[1] == "OPENSSL_VERSION_MAJOR") {
+            return tokens[2] == "3"
+        }
+    }
+    return false
+}
+
 // OpenSSL is opened at run time, so only its headers are needed here.
-func opensslIncludeFlags(call: Invocation): Array<String> {
+func opensslIncludeFlags(call: Invocation, tools: Toolchain): Array<String> {
     let candidates = ArrayList<String>()
     if (let Some(directory) <- env(["OPENSSL_INCLUDE_DIR"])) {
         candidates.add(directory)
@@ -343,8 +364,7 @@ func opensslIncludeFlags(call: Invocation): Array<String> {
             "/usr/local/include", "/usr/include"])
     }
     for (directory in candidates) {
-        let header = directory + "/openssl/opensslv.h"
-        if (exists(header) && String.fromUtf8(File.readFrom(header)).contains("OPENSSL_VERSION_MAJOR  3")) {
+        if (hasOpenSSL3(tools, directory)) {
             println("cjpm::rerun-if-changed=${directory}/openssl")
             println("stdx native: OpenSSL 3 headers in ${directory}")
             // /usr/include is searched by default; naming it would change the header order.
@@ -590,7 +610,7 @@ class NativeBuild {
         }
         var opensslFlags: Array<String> = []
         if (!isWasm(target)) {
-            opensslFlags = opensslIncludeFlags(call)
+            opensslFlags = opensslIncludeFlags(call, tools)
             // Static archives carry their own resolver; the strong variant binds to a linked libcrypto/libssl.
             for (mode in ["AUTO", "STRONG"]) {
                 let flags = ArrayList<String>(opensslFlags)
@@ -790,7 +810,15 @@ class Staging {
                 arguments.add("-l" + entry[3..entry.size - suffix.size])
             }
         }
-        arguments.add(all: ["-lclang_rt-builtins", "-lm"])
+        // Some targets rely on the toolchain runtime instead of an SDK archive.
+        for (file in ["libclang_rt-builtins.a", "libclang_rt.builtins.a"]) {
+            let builtins = "${library}/${file}"
+            if (exists(builtins)) {
+                arguments.add(builtins)
+                break
+            }
+        }
+        arguments.add("-lm")
         if (isWindows(target)) {
             arguments.add(all: ["-lcrypt32", "-lws2_32"])
         } else {

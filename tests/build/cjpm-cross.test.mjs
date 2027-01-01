@@ -29,7 +29,7 @@ const args = process.argv.slice(2);
 if (args[0] === '--version') console.log('clang');
 else if (args.includes('--package')) {
   const out = args[args.indexOf('-o') + 1];
-  fs.writeFileSync(out.replace(/libstdx\\.(.*)\\.dylib$/, 'stdx.aspect_cj.plugins.$1.cjo'), 'plugin');
+  fs.writeFileSync(out.replace(/libstdx\\.(.*)\\.(dylib|so)$/, 'stdx.aspect_cj.plugins.$1.cjo'), 'plugin');
 } else fs.appendFileSync('links', JSON.stringify(args) + '\\n');
 `);
   const env = { ...process.env, STDX_CC: recorder, STDX_CXX: recorder, CJPM_CJC: recorder,
@@ -72,10 +72,26 @@ else if (args.includes('--package')) {
     assert.equal(args.includes('-lstdx.fuzzFFI'), fuzz);
     assert.ok(args.includes('--ld-path=' + env.STDX_DARWIN_LD));
     assert.equal(args.filter(a => a === env.STDX_DARWIN_RT).length, 1);
+    assert.ok(!args.some(a => /clang_rt[-.]builtins/.test(a)));
   }
   const installed = `out/${tuple}/static/stdx/libstdx.syntax.a`;
   const members = () => execFileSync(env.STDX_AR, ['t', installed], { cwd, encoding: 'utf8' }).trim();
   assert.equal(members(), 'guest.o');
+  const linux = 'linux_aarch64_cjnative';
+  env.STDX_TARGET = 'aarch64-unknown-linux-gnu';
+  put(`runtime/lib/${linux}/libcangjie-runtime.so`);
+  put(`out/${env.STDX_TARGET}/release/stdx/libstdx.actors.a`, archive);
+  const linuxNative = `build-script-cache/native/${linux}`;
+  fs.cpSync(path.join(cwd, native), path.join(cwd, linuxNative), { recursive: true });
+  for (const name of openssl) put(`${linuxNative}/dynamic/lib${name}.so`);
+  for (const file of [null, 'libclang_rt.builtins.a', 'libclang_rt-builtins.a']) {
+    const builtins = file && put(`lib/${linux}/${file}`, archive);
+    fs.unlinkSync(path.join(cwd, 'links'));
+    post();
+    const args = JSON.parse(fs.readFileSync(path.join(cwd, 'links'), 'utf8'));
+    assert.deepEqual(args.filter(a => /clang_rt[-.]builtins/.test(a)), builtins ? [builtins] : []);
+  }
+  env.STDX_TARGET = 'aarch64-apple-darwin';
   fs.unlinkSync(path.join(cwd, native, 'static-strong/libstdx.net.tlsFFI.a'));
   const missing = spawnSync(hook, ['post-build'], { cwd, env, encoding: 'utf8' });
   assert.equal(missing.status, 1);
