@@ -70,6 +70,8 @@ def main():
     functions = c_functions(root)
     checked, errors = 0, []
     for path in sorted(root.rglob('*.cj')):
+        if path.name.endswith('_test.cj'):
+            continue
         text = re.sub(r'/\*.*?\*/|//[^\n]*', '', path.read_text(errors='replace'), flags=re.S)
         for match in re.finditer(r'\bfunc\s+(\w+)\s*\(([^{}()]*)\)\s*:\s*[\w<>]+(?!\s*\{)', text):
             params = split(match[2])

@@ -14,8 +14,6 @@ import stdx.crypto.x509.*
 import stdx.crypto.common.*
 import stdx.crypto.keys.RSAPrivateKey
 
-foreign func CJ_TLS_GenerateFakePrivateKey(bits: Int64): CString
-
 /* For keyless provider load status */
 const KEYLESS_LOAD_SUCCESS = 0i8
 const KEYLESS_PROVIDER_ADD_FAILED = 1i8

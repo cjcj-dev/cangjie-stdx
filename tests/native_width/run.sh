@@ -17,7 +17,7 @@ trap 'rm -rf "$work"' EXIT
 cd "$work"
 export TMPDIR=$work
 export LD_LIBRARY_PATH="$sdk/runtime/lib/$target:$sdk/lib/$target:$sdk/tools/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-cjc=("$sdk/bin/cjc" --experimental --enable-local-mode --cfg local_mode_api=on -Woff all)
+cjc=("$sdk/bin/cjc" --experimental --enable-local-mode --cfg local_mode_api=on)
 
 libraries=()
 for package in encoding.base64 encoding.hex crypto.common crypto.digest crypto.keys crypto.crypto; do
@@ -25,8 +25,12 @@ for package in encoding.base64 encoding.hex crypto.common crypto.digest crypto.k
     libraries=("-lstdx.$package" "${libraries[@]}")
 done
 for file in "$src"/dynamicLoader/opensslSymbols.c "$src"/crypto/{keys,x509}/native/*.c; do
-    clang -c -fPIC -O1 -w -I"$src/dynamicLoader" -I"$src" "$file" -o "$(basename "$file" .c).o"
+    clang -c -fPIC -O1 -I"$src/dynamicLoader" -I"$src" "$file" -o "$(basename "$file" .c).o"
 done
 ar rcs libffi.a ./*.o
-"${cjc[@]}" "$src"/crypto/x509/*.cj "$tests/keys.cj" --import-path . -L . "${libraries[@]}" -lffi -ldl -o keys
+x509=()
+for file in "$src"/crypto/x509/*.cj; do
+    [[ $file == *_test.cj ]] || x509+=("$file")
+done
+"${cjc[@]}" "${x509[@]}" "$tests/keys.cj" --import-path . -L . "${libraries[@]}" -lffi -ldl -o keys
 ./keys

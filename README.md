@@ -11,7 +11,7 @@
 - `src/` contains the stdx packages and WASI implementations.
 - `build/` and `third_party/` contain build scripts, toolchain settings and dependency build rules.
 - `schema/` contains the FlatBuffers schema for syntax trees. The SDK supplies the CHIR schema.
-- `tests/` contains build, regression and platform tests.
+- `src/stdx/` packages keep their unit tests in `*_test.cj`. `tests/` contains build, schema, native ABI and WASI checks.
 - `doc/` and `figures/` contain reference documentation and architecture diagrams.
 
 ## Build from source
@@ -39,7 +39,24 @@ cjpm build
 
 ### Cross builds
 
-`build.cj` selects sources and flags for Linux, macOS, Windows, OpenHarmony and WASI triples, for example `cjpm build --target wasm32-wasi`. Only the Linux x86_64 build has been run end to end.
+`build.cj` selects sources and flags for Linux, macOS, Windows, OpenHarmony and WASI triples, for example `cjpm build --target wasm32-wasi`. See the [WASI 0.2](tests/wasip2/README.md) and [WASI 0.3](tests/wasip3/README.md) HTTP checks for host requirements.
+
+### Tests
+
+Run `cjpm test` from the repository root. The hook stages package sources in `build/packages`; edit the originals in `src/stdx`. Run `node scripts/check-public-api.mjs` to compare public declarations with the registry.
+
+The contract token helpers and the two compiler plugins are outside the package tree discovered by cjpm. On Linux, after `cjpm build`, run their tests separately:
+
+```bash
+cjc --test --no-sub-pkg -p src/stdx/contract/macros/tokens -o target/tokens_test
+target/tokens_test
+lib="$PWD/target/linux_x86_64_cjnative/dynamic/stdx"
+for plugin in collect_aspects weave_aspects; do
+    cjc --test --no-sub-pkg -p "src/stdx/aspect_cj/plugins/$plugin" --import-path "$lib" \
+        -L "$lib" -lstdx.aspect_cj -lstdx.chir -lstdx.plugin.manager -o "target/${plugin}_test"
+    LD_LIBRARY_PATH="$lib:$LD_LIBRARY_PATH" "target/${plugin}_test"
+done
+```
 
 ### Using cjpm
 

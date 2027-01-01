@@ -158,7 +158,7 @@ def main(lib: Path) -> None:
         tmp = Path(tmp_str)
         check_mock_http(tmp)
 
-        unwired = tmp / "http_unwired.wasm"
+        compiled = tmp / "compiled.wasm"
         component = tmp / "http.wasm"
         sysroot = os.environ.get("CJCJ_WASI_SYSROOT")
         flags = [f"--sysroot={sysroot}"] if sysroot else []
@@ -176,28 +176,24 @@ def main(lib: Path) -> None:
                 "-lstdx.encoding.url",
                 str(HERE / "http.cj"),
                 "-o",
-                str(unwired),
+                str(compiled),
             ],
             check=True,
         )
 
         run_base = [wasmtime, "run", "-W", "exceptions=y", "-W", "component-model-async=y", "-S", "p3=y"]
 
-        # Unwired component must fail closed with HttpException instead of trapping on a null funcref.
-        unwired_run = subprocess.run(
-            [*run_base, str(unwired), "http://127.0.0.1:1", "--expect-unwired"],
-            text=True,
-            capture_output=True,
-            timeout=30,
-        )
-        unwired_run.check_returncode()
-        if "PASS wasi:http@0.3.0 unwired guard" not in unwired_run.stdout:
-            raise AssertionError(unwired_run.stdout + unwired_run.stderr)
-        print("PASS unwired component fails closed with HttpException", flush=True)
-
-        # Wire WASI 0.3 HTTP imports (`wasi:http/{types,client}@0.3.0`).
-        subprocess.run([sys.executable, str(WIRER), str(unwired), "-o", str(component)], check=True)
+        # Newer compilers wire HTTP at link time. The adapter is idempotent in that case.
+        subprocess.run([sys.executable, str(WIRER), str(compiled), "-o", str(component)], check=True)
         raw_bytes = component.read_bytes()
+        if compiled.read_bytes() != raw_bytes:
+            unwired = subprocess.run(
+                [*run_base, str(compiled), "http://127.0.0.1:1", "--expect-unwired"],
+                text=True, capture_output=True, timeout=30,
+            )
+            if unwired.returncode or "PASS wasi:http@0.3.0 unwired guard" not in unwired.stdout:
+                raise AssertionError(unwired.stdout + unwired.stderr)
+            print("PASS unwired component fails closed with HttpException", flush=True)
         for required in (b"wasi:http/types@0.3.0", b"wasi:http/client@0.3.0", b"wasi:cli/run@0.3.0"):
             if required not in raw_bytes:
                 raise AssertionError(f"missing {required!r} in wired component")

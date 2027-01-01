@@ -11,7 +11,7 @@
 - `src/` 包含 stdx 源码及 WASI 平台实现。
 - `build/` 和 `third_party/` 包含构建脚本、工具链配置和第三方依赖的构建规则。
 - `schema/` 包含语法树的 FlatBuffers 定义。CHIR 定义由 SDK 提供。
-- `tests/` 包含构建、回归和平台测试。
+- `src/stdx/` 各包中的 `*_test.cj` 包含单元测试。`tests/` 包含构建、模式、原生 ABI 和 WASI 检查。
 - `doc/` 和 `figures/` 包含参考文档和架构图。
 
 ## 编译构建
@@ -39,7 +39,11 @@ cjpm build
 
 ### 交叉构建
 
-`build.cj` 会按 Linux、macOS、Windows、OpenHarmony 和 WASI 三元组选择源文件和编译选项，例如 `cjpm build --target wasm32-wasi`。目前只有 Linux x86_64 完整构建并验证过。
+`build.cj` 会按 Linux、macOS、Windows、OpenHarmony 和 WASI 三元组选择源文件和编译选项，例如 `cjpm build --target wasm32-wasi`。HTTP 测试的宿主环境要求见 [WASI 0.2](tests/wasip2/README.md) 和 [WASI 0.3](tests/wasip3/README.md)。
+
+### 测试
+
+在仓库根目录运行 `cjpm test`。构建脚本会将各包的源码复制到 `build/packages`，修改测试时请编辑 `src/stdx` 中的原文件。运行 `node scripts/check-public-api.mjs` 核对公开声明。合约词法标记工具和两个编译器插件不在 cjpm 自动发现的包树中，单独测试的方法见[英文说明](README.md#tests)。
 
 ### 使用 cjpm
 

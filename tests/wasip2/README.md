@@ -6,13 +6,7 @@ LLVM, and a WASI sysroot containing the generated `cjcj_network.h`,
 and Wasmtime 39 on PATH. Run from the stdx repository root.
 
 ```sh
-python3 build/test_wasm_build.py
-python3 build.py build -t release --target wasm32-wasip2 \
-  --target-toolchain "$CANGJIE_HOME/third_party/llvm/bin" \
-  --target-sysroot "$CJCJ_WASI_SYSROOT" \
-  --build-args=--experimental --build-args=--enable-local-mode \
-  --build-args=--cfg --build-args=local_mode_api=off
-python3 build.py install --prefix "$PWD/target"
+cjpm build --target wasm32-wasip2
 python3 tests/wasip2/run_http.py "$PWD/target/wasm32_wasip2_cjnative/static/stdx"
 ```
 

@@ -183,6 +183,11 @@ func cjpmArguments(): Array<String> {
     return []
 }
 
+func isTestCommand(): Bool {
+    let arguments = cjpmArguments()
+    return arguments.size > 1 && arguments[1] == "test"
+}
+
 func optionValue(arguments: Array<String>, name: String): ?String {
     for (i in 0..arguments.size) {
         if (arguments[i] == name && i + 1 < arguments.size) {
@@ -972,7 +977,7 @@ func copyPackage(pkg: String, target: String): Unit {
 }
 
 // cjpm scans every subpackage of src-dir; package.exclude only filters bundles.
-// Use the guest package set from build/libs/WasmStdxPackages.cmake.
+// Guest builds use a subset of the native packages and a target-specific HTTP client.
 func preparePackages(target: String): Unit {
     cleanPackages()
     if (!isWasm(target)) {
@@ -1044,6 +1049,11 @@ func printDirectives(call: Invocation, units: Array<NativeUnit>): Unit {
         println("cjpm::link-lib=dylib=crypt32")
         println("cjpm::link-lib=dylib=ws2_32")
     }
+    // Unlike the SDK shared library, the syntax test links AstApi.cpp without the C++ driver.
+    if (call.target.endsWith("linux-gnu") && isTestCommand()) {
+        println("cjpm::link-lib=dylib=stdc++")
+        println("cjpm::link-lib=dylib=gcc_s")
+    }
 }
 
 func preBuild(): Int64 {
@@ -1057,15 +1067,16 @@ func preBuild(): Int64 {
     }
     // Even for cross builds cjpm verifies the host's bin-dependencies.
     buildPrivateFlatbuffers(call)
+    preparePackages(call.target)
     if (!isWasm(call.target) && generateFlatbuffersCjSources() != 0) {
         return 1
     }
-    preparePackages(call.target)
     return 0
 }
 
 func postBuild(): Int64 {
-    if ((getVariable("STDX_NATIVE_ONLY") ?? "") == "1") {
+    // cjpm test builds archives with --export-for-test. Never install them as SDK libraries.
+    if ((getVariable("STDX_NATIVE_ONLY") ?? "") == "1" || isTestCommand()) {
         return 0
     }
     let call = invocation()
@@ -1091,8 +1102,8 @@ main(): Int64 {
     try {
         return match (stage) {
             case "pre-build" => preBuild()
-            // update/check/tree also need flatbuffers.cjo for bin-dependencies verification.
-            case "pre-update" | "pre-check" | "pre-tree" =>
+            // cjpm test validates bin-dependencies before invoking pre-build.
+            case "pre-test" | "pre-update" | "pre-check" | "pre-tree" =>
                 buildPrivateFlatbuffers(invocation())
                 0
             case "post-build" => postBuild()
@@ -1105,10 +1116,7 @@ main(): Int64 {
     }
 }
 
-/**
- * Run flatc from the compiler SDK to emit StdxSyntaxFormat_generated.cj and
- * StdxChirFormat_generated.cj into the package source trees.
- */
+// Generate bindings only in the staged packages so they don't enter the public API scan.
 func generateFlatbuffersCjSources(): Int64 {
     let home = sdkHome()
     let flatc = home + "/third_party/flatbuffers/bin/flatc" + HOST_EXE
@@ -1125,8 +1133,8 @@ func generateFlatbuffersCjSources(): Int64 {
     // Pass --cangjie-package when flatc supports it; older patched flatc binaries
     // map CHIRFormat/SyntaxFormat namespaces to stdx.chir/stdx.syntax directly.
     let jobs: Array<(String, String, String)> = [
-        ("schema/StdxSyntaxFormat.fbs", "src/stdx/syntax", "stdx.syntax"),
-        (home + "/schema/StdxChirFormat.fbs", "src/stdx/chir", "stdx.chir")
+        ("schema/StdxSyntaxFormat.fbs", "${PACKAGE_ROOT}/syntax", "stdx.syntax"),
+        (home + "/schema/StdxChirFormat.fbs", "${PACKAGE_ROOT}/chir", "stdx.chir")
     ]
     for ((schema, outDir, packageName) in jobs) {
         if (!exists(Path(schema))) {
