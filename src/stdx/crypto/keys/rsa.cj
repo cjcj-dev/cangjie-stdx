@@ -628,8 +628,8 @@ unsafe func encryptOAEP(
 ) {
     var keySize = getSize(pkey)
     var blockSize = Int64(keySize) - 2 * hash.size - 2
-    if (blockSize < 0) {
-        throw CryptoException("RSA key size is smaller than (2 * hash size - 2).")
+    if (blockSize <= 0) {
+        throw CryptoException("RSA key is too small for OAEP: its size must exceed (2 * hash size + 2).")
     }
     var readbuff = Array<Byte>(blockSize, repeat: 0)
     var writebuff = Array<Byte>(Int64(keySize), repeat: 0)
