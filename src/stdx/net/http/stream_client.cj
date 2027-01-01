@@ -461,7 +461,7 @@ class ClientStream {
         // truncate the remaining body.
         var maxFrameSize = min(Int64(engine.remoteSettings[SettingsMaxFrameSize.code]), remoteWindow.load())
         var firstByteToWrite: ?UInt8 = None
-        if (maxFrameSize == 0) {
+        if (maxFrameSize <= 0) {
             if (status == Closed || (engineConn?.quit ?? false)) {
                 return
             }
@@ -481,25 +481,24 @@ class ClientStream {
 
     private func replayBufferedBody(body: InputStream): Unit {
         if (let Some(bb) <- (body as HttpBufferedBody)) {
-            let cached = bb.bytes
-            var index = 0
-            while (index < cached.size) {
-                if (status == Closed || (engineConn?.quit ?? false)) {
-                    return
-                }
-                var chunkCap = min(Int64(engine.remoteSettings[SettingsMaxFrameSize.code]),
-                    remoteWindow.load())
-                if (chunkCap <= 0) {
-                    chunkCap = min(blockForWindowUpdate(),
-                        Int64(engine.remoteSettings[SettingsMaxFrameSize.code]))
-                    if (chunkCap <= 0) {
-                        continue
-                    }
-                }
-                let chunkLen = min(chunkCap, Int64(cached.size) - index)
-                engineConn?.writeBody(cached[index..index + chunkLen], false)
-                index += chunkLen
+            writeWithinWindow(bb.bytes)
+        }
+    }
+
+    /* Write bytes as DATA frames that fit the stream window, waiting for credit when there is none. */
+    private func writeWithinWindow(bytes: Array<UInt8>): Unit {
+        var index = 0
+        while (index < bytes.size) {
+            if (status == Closed || (engineConn?.quit ?? false)) {
+                return
             }
+            let chunkCap = blockForWindowUpdate()
+            if (chunkCap <= 0) {
+                continue
+            }
+            let chunkLen = min(chunkCap, bytes.size - index)
+            engineConn?.writeBody(bytes[index..index + chunkLen], false)
+            index += chunkLen
         }
     }
 
@@ -510,6 +509,10 @@ class ClientStream {
         while (true) {
             if (status == Closed || (engineConn?.quit ?? false)) {
                 return
+            }
+            if (maxFrameSize <= 0) {
+                maxFrameSize = blockForWindowUpdate()
+                continue
             }
             let buf = Array<UInt8>(maxFrameSize, repeat: 0)
             let len = match (firstByteToWrite) {
@@ -528,18 +531,19 @@ class ClientStream {
             if (len <= 0) {
                 break
             }
-            engineConn?.writeBody(buf[0..len], false)
+            // SETTINGS may have lowered the window while body.read was blocked
+            writeWithinWindow(buf[0..len])
             maxFrameSize = min(Int64(engine.remoteSettings[SettingsMaxFrameSize.code]), remoteWindow.load())
-            if (maxFrameSize == 0) {
-                maxFrameSize = blockForWindowUpdate()
-            }
         }
         if (!hasTrailer) {
             engineConn?.writeBody("".toArray(), true)
         }
     }
 
-    /* block when remote window is zero, and return new max frame size */
+    /*
+     * block while the remote window is not positive, and return the new max frame size;
+     * the result is not positive if the stream was closed or the window shrank again, so callers have to check it
+     */
     private func blockForWindowUpdate(): Int64 {
         while (remoteWindow.load() <= 0 && status != Closed && !(engineConn?.quit ?? false)) {
             remoteWindowMonitor.lock()
@@ -551,11 +555,7 @@ class ClientStream {
             remoteWindowMonitor.unlock()
         }
 
-        let maxFrameSize = min(Int64(engine.remoteSettings[SettingsMaxFrameSize.code]), remoteWindow.load())
-        if (maxFrameSize == 0 && status != Closed && !(engineConn?.quit ?? false)) {
-            throw HttpStreamException(FlowControlError, "Stream remote window is 0.")
-        }
-        return maxFrameSize
+        return min(Int64(engine.remoteSettings[SettingsMaxFrameSize.code]), remoteWindow.load())
     }
 
     private func writeHeaders(streamEnd: Bool): Unit {
