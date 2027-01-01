@@ -89,11 +89,13 @@ class HashMeta <: Digest {
     private let _size: Int64
     private let _blockSize: Int64
     private let _algorithm: String
+    let nativeName: Array<Byte>
 
     init(size: Int64, blockSize: Int64, algorithm: String) {
         this._size = size
         this._blockSize = blockSize
         this._algorithm = algorithm
+        nativeName = (algorithm + "\0").toArray()
     }
 
     public prop size: Int64 {
@@ -130,7 +132,7 @@ let HASH_META_SHA384 = HashMeta(SHA384_DIGEST_LENGTH, SHA384_BLOCK_SIZE, SHA384_
 let HASH_META_SHA512 = HashMeta(SHA512_DIGEST_LENGTH, SHA512_BLOCK_SIZE, SHA512_DIGEST_ALGORITHM_NAME)
 let HASH_META_SM3 = HashMeta(SM3_DIGEST_LENGTH, SM3_BLOCK_SIZE, SM3_DIGEST_ALGORITHM_NAME)
 
-func getHashMeta(algorithm: HashType): Digest {
+func getHashMeta(algorithm: HashType): HashMeta {
     match (algorithm.toString()) {
         case "SHA1" => HASH_META_SHA1
         case "SHA224" => HASH_META_SHA224
@@ -148,7 +150,7 @@ func getHashMeta(algorithm: HashType): Digest {
  */
 public class HMAC <: Digest {
     private var ctxPtr: CPointer<Unit>
-    private var hashName: String
+    private let meta: HashMeta
     private var hash: Digest
     private var hasFinished: Bool = false
     private var key: Array<Byte>
@@ -167,7 +169,7 @@ public class HMAC <: Digest {
 
     public prop algorithm: String {
         get() {
-            return "HMAC-${hashName}"
+            return "HMAC-${meta.algorithm}"
         }
     }
 
@@ -181,7 +183,7 @@ public class HMAC <: Digest {
      */
     public init(key: Array<Byte>, digest: () -> Digest) {
         this.hash = digest()
-        this.hashName = getHashName(this.hash)
+        this.meta = getHashMeta(HashType(getHashName(this.hash)))
         if (key.size <= 0) {
             throw CryptoException("Key is empty.")
         }
@@ -192,7 +194,7 @@ public class HMAC <: Digest {
         }
         this.ctxPtr = ctxPtr
         try {
-            hmacInitC(this.ctxPtr, this.key, Int32(this.key.size), this.hashName)
+            hmacInitC(this.ctxPtr, this.key, Int32(this.key.size), this.meta)
         } catch (e: Exception) {
             hmacCtxFree(this.ctxPtr)
             this.ctxPtr = CPointer<Unit>()
@@ -215,7 +217,7 @@ public class HMAC <: Digest {
         if (key.size <= 0) {
             throw CryptoException("Key is empty.")
         }
-        this.hashName = algorithm.toString()
+        this.meta = meta
         this.key = key.clone()
         this.hash = meta
         var ctxPtr = hmacCtxNew()
@@ -224,7 +226,7 @@ public class HMAC <: Digest {
         }
         this.ctxPtr = ctxPtr
         try {
-            hmacInitC(this.ctxPtr, this.key, Int32(this.key.size), this.hashName)
+            hmacInitC(this.ctxPtr, this.key, Int32(this.key.size), this.meta)
         } catch (e: Exception) {
             hmacCtxFree(this.ctxPtr)
             this.ctxPtr = CPointer<Unit>()
@@ -294,7 +296,7 @@ public class HMAC <: Digest {
             }
             this.ctxPtr = newCtx
             try {
-                hmacInitC(this.ctxPtr, this.key, Int32(this.key.size), this.hashName)
+                hmacInitC(this.ctxPtr, this.key, Int32(this.key.size), this.meta)
             } catch (e: Exception) {
                 hmacCtxFree(this.ctxPtr)
                 this.ctxPtr = CPointer<Unit>()
@@ -336,14 +338,14 @@ public class HMAC <: Digest {
     }
 }
 
-func hmacInitC(ctx: CPointer<Unit>, key: Array<Byte>, len: Int32, algorithm: String): Unit {
+func hmacInitC(ctx: CPointer<Unit>, key: Array<Byte>, len: Int32, meta: HashMeta): Unit {
     unsafe {
-        let algorithmCstr: CString = LibC.mallocCString(algorithm)
-        var md: CPointer<Unit> = CPointer<Unit>()
-        try {
-            md = getDigestbyname(algorithmCstr)
+        // Only the NUL-terminated algorithm name is shared, never keys or contexts.
+        let name = acquireArrayRawData(meta.nativeName)
+        let md = try {
+            getDigestbyname(CString(name.pointer))
         } finally {
-            LibC.free(algorithmCstr)
+            releaseArrayRawData(name)
         }
         var dynMsg = DynMsg()
         let keyptr: CPointerHandle<UInt8> = acquireArrayRawData(key)
