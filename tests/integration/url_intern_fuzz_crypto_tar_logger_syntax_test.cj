@@ -8,6 +8,7 @@
 
 import std.ast.*
 import std.collection.*
+import std.env.*
 import std.fs.*
 import std.io.*
 import std.time.*
@@ -327,7 +328,7 @@ hz0IUX6gXMyxsHzCcOiQJSD/eppwEGr9bG0CIFCJLwJ6sl3P8RXcMwK3yFzb7UWJ
         let leafPub = ECDSAPublicKey(leafKey)
         let name = X509Name(countryName: "CN", organizationName: "TestOrg", commonName: "hist.example.com")
 
-        // Create an already-expired cert (valid 2026-12-29 03:00Z..04:00Z, current date is 2026-12-30)
+        // Verify halfway through the leaf's one-hour validity interval.
         let nb = caCert.notBefore.addHours(1)
         let na = nb.addHours(1)
         let certInfo = X509CertificateInfo(
@@ -421,13 +422,18 @@ func makeTarHeaderWithChecksum(name: String, size: Int64, entryType: Byte, mtime
 
 func testTarFixes(): Unit {
     runCheck("tar_gnu_long_name_no_trailing_nul_and_uname_gname_trimmed") {
-        let tmpFile = "/tmp/w2b_tar_src.txt"
-        File.writeTo(tmpFile, "hello-tar".toArray())
         let longName = "dir_" + String(Array<Rune>(110, repeat: r'a')) + ".txt"
         let buf = ByteBuffer()
-        let writer = TarWriter(buf, TarEntryFormat.Gnu)
-        writer.write(path: tmpFile, entryName: longName)
-        writer.finish()
+        let root = Directory.createTemp(getVariable("TMPDIR") ?? "/tmp")
+        try {
+            let tmpFile = root.join("source.txt")
+            File.writeTo(tmpFile, "hello-tar".toArray())
+            let writer = TarWriter(buf, TarEntryFormat.Gnu)
+            writer.write(tmpFile, entryName: longName)
+            writer.finish()
+        } finally {
+            remove(root, recursive: true)
+        }
 
         let reader = TarReader(buf)
         var gotName = ""
@@ -440,7 +446,6 @@ func testTarFixes(): Unit {
                 gotGname = pe.groupName
             }
         }
-        remove(tmpFile)
         assertTrue(gotName == longName, "longName mismatch: size=${gotName.size} expected=${longName.size} endsWithNul=${gotName.endsWith("\0")}")
         assertTrue(!gotUname.contains("\0"), "userName contains NUL: len=${gotUname.size}")
         assertTrue(!gotGname.contains("\0"), "groupName contains NUL: len=${gotGname.size}")
@@ -518,15 +523,14 @@ func testTarFixes(): Unit {
         archive.write(makeSymlinkHdr("a/b/c/escape", ".."))
         archive.write(Array<Byte>(1024, repeat: 0u8))
 
-        let dest = "/tmp/w2b_tar_symlink_test"
-        if (exists(dest)) { remove(dest, recursive: true) }
+        let root = Directory.createTemp(getVariable("TMPDIR") ?? "/tmp")
         var rejected = false
         try {
-            Tar.extract(fromStream: archive, destDir: dest, overwrite: true)
+            Tar.extract(fromStream: archive, destDir: root.join("extract"), overwrite: true)
         } catch (_: TarException) {
             rejected = true
         } finally {
-            if (exists(dest)) { remove(dest, recursive: true) }
+            remove(root, recursive: true)
         }
         assertTrue(rejected, "intermediate symlink escape was not rejected")
     }
@@ -549,7 +553,7 @@ func testLoggerFixes(): Unit {
         let out = ByteBuffer()
         let logger = TextLogger(out)
         setGlobalLogger(logger)
-        let g = getGlobalLogger([("svc", "w2b")])
+        let g = getGlobalLogger([("svc", "logger")])
         g.error("global-ok")
         assertTrue(String.fromUtf8(out.bytes()).contains("global-ok"), "global logger failed to write")
     }

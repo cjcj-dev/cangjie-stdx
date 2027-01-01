@@ -75,17 +75,17 @@ func testTarChainedSymlinkEscape(): Unit {
         archive.write(makeSymlinkTarHeader("escape", "prelink/outside"))
         archive.write(Array<Byte>(1024, repeat: 0u8))
 
-        let dest = "/tmp/w3_tar_chained_escape"
-        if (exists(dest)) { remove(dest, recursive: true) }
-        Directory.create(dest, recursive: true)
-        SymbolicLink.create(Path(dest).join("prelink"), to: Path(".."))
+        let root = Directory.createTemp(getVariable("TMPDIR") ?? "/tmp")
         var rejected = false
         try {
+            let dest = root.join("extract")
+            Directory.create(dest)
+            SymbolicLink.create(dest.join("prelink"), to: Path(".."))
             Tar.extract(fromStream: archive, destDir: dest, overwrite: true)
         } catch (_: TarException) {
             rejected = true
         } finally {
-            if (exists(dest)) { remove(dest, recursive: true) }
+            remove(root, recursive: true)
         }
         assertTrue(rejected, "chained symlink escape (escape -> prelink/outside) was not rejected")
     }
@@ -98,15 +98,14 @@ func testTarChainedSymlinkEscape(): Unit {
         archive.write(makeSymlinkTarHeader("a/b/up/sub/escape", "../.."))
         archive.write(Array<Byte>(1024, repeat: 0u8))
 
-        let dest = "/tmp/w3_tar_nested_parent_escape"
-        if (exists(dest)) { remove(dest, recursive: true) }
+        let root = Directory.createTemp(getVariable("TMPDIR") ?? "/tmp")
         var rejected = false
         try {
-            Tar.extract(fromStream: archive, destDir: dest, overwrite: true)
+            Tar.extract(fromStream: archive, destDir: root.join("extract"), overwrite: true)
         } catch (_: TarException) {
             rejected = true
         } finally {
-            if (exists(dest)) { remove(dest, recursive: true) }
+            remove(root, recursive: true)
         }
         assertTrue(rejected, "nested symlink parent escape was not rejected")
     }
@@ -118,15 +117,14 @@ func testTarChainedSymlinkEscape(): Unit {
         archive.write(makeSymlinkTarHeader("trigger", "loop1/foo"))
         archive.write(Array<Byte>(1024, repeat: 0u8))
 
-        let dest = "/tmp/w3_tar_symlink_loop"
-        if (exists(dest)) { remove(dest, recursive: true) }
+        let root = Directory.createTemp(getVariable("TMPDIR") ?? "/tmp")
         var rejected = false
         try {
-            Tar.extract(fromStream: archive, destDir: dest, overwrite: true)
+            Tar.extract(fromStream: archive, destDir: root.join("extract"), overwrite: true)
         } catch (_: TarException) {
             rejected = true
         } finally {
-            if (exists(dest)) { remove(dest, recursive: true) }
+            remove(root, recursive: true)
         }
         assertTrue(rejected, "symlink loop was not rejected")
     }
@@ -137,13 +135,13 @@ func testTarChainedSymlinkEscape(): Unit {
         archive.write(makeSymlinkTarHeader("oklink", "a/b/up/inside.txt"))
         archive.write(Array<Byte>(1024, repeat: 0u8))
 
-        let dest = "/tmp/w3_tar_safe_symlink"
-        if (exists(dest)) { remove(dest, recursive: true) }
+        let root = Directory.createTemp(getVariable("TMPDIR") ?? "/tmp")
         try {
+            let dest = root.join("extract")
             Tar.extract(fromStream: archive, destDir: dest, overwrite: true)
-            assertTrue(FileInfo(Path(dest).join("oklink")).isSymbolicLink(), "safe symlink not created")
+            assertTrue(FileInfo(dest.join("oklink")).isSymbolicLink(), "safe symlink not created")
         } finally {
-            if (exists(dest)) { remove(dest, recursive: true) }
+            remove(root, recursive: true)
         }
     }
 }
@@ -158,7 +156,7 @@ func testTls13DistinctClientSessions(certPath: String, keyPath: String): Unit {
         var srvCfg = TlsServerConfig(certs, key)
         srvCfg.supportedVersions = [V1_3]
         let frozenSrvCfg = srvCfg
-        let srvSess = TlsServerSession.fromName("w3-tls13-distinct")
+        let srvSess = TlsServerSession.fromName("distinct-tls13-sessions")
 
         let listener = TcpServerSocket(bindAt: IPSocketAddress("127.0.0.1", 0))
         listener.bind()
