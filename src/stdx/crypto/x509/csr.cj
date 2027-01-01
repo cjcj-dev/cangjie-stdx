@@ -237,6 +237,7 @@ func setAttributes(req: CPointer<Unit>, dnsNames: Array<String>, emailAddresses:
 }
 
 func addName(nameStack: CPointer<Unit>, nid: Int32, str: String) {
+    checkNameHasNoNul(str)
     unsafe {
         try (strPtr = LibC.mallocCString(str).asResource()) {
             let ret = addName(nameStack, nid, strPtr.value)

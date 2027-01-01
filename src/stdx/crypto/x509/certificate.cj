@@ -414,6 +414,7 @@ public class X509Name <: ToString {
     }
 
     private static func setX509NameEntry(name: CPointer<Unit>, nameType: String, nameString: String): Unit {
+        checkNameHasNoNul(nameString)
         unsafe {
             try (nameTypePtr = LibC.mallocCString(nameType).asResource(), nameStringPtr = LibC.mallocCString(nameString).
                 asResource()) {
@@ -506,17 +507,21 @@ public class X509Name <: ToString {
             map<(Oid, () -> DerField), String> {
             it =>
             let (oid, lazyField) = it
-            let field = lazyField()
-            let v = field.asString()
-            match {
-                case oid == PrincipalOids.COUNTRY_NAME => "c=${v}"
-                case oid == PrincipalOids.STATE_OR_PROVINCE_NAME => "st=${v}"
-                case oid == PrincipalOids.LOCALITY_NAME => "l=${v}"
-                case oid == PrincipalOids.ORGANIZATION_NAME => "o=${v}"
-                case oid == PrincipalOids.ORGANIZATIONAL_UNIT_NAME => "ou=${v}"
-                case oid == PrincipalOids.COMMON_NAME => "cn=${v}"
-                case oid == PrincipalOids.EMAIL => "email=${v}"
+            // The value of an unknown attribute may be of any type, so only the known ones are decoded.
+            let label = match {
+                case oid == PrincipalOids.COUNTRY_NAME => "c"
+                case oid == PrincipalOids.STATE_OR_PROVINCE_NAME => "st"
+                case oid == PrincipalOids.LOCALITY_NAME => "l"
+                case oid == PrincipalOids.ORGANIZATION_NAME => "o"
+                case oid == PrincipalOids.ORGANIZATIONAL_UNIT_NAME => "ou"
+                case oid == PrincipalOids.COMMON_NAME => "cn"
+                case oid == PrincipalOids.EMAIL => "email"
                 case _ => ""
+            }
+            if (label.isEmpty()) {
+                ""
+            } else {
+                "${label}=${lazyField().asString()}"
             }
         } |> filter<String> {it => !it.isEmpty()} |> collectString<String>(delimiter: ",")
     }

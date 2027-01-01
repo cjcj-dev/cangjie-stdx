@@ -69,7 +69,37 @@ struct DerField <: ToString {
     }
 
     func asString(): String {
-        String.fromUtf8(body)
+        match {
+            // TeletexString holds Latin-1 in practice.
+            case fieldType == DerType.TELETEX_STRING => decodeCodePoints(1)
+            case fieldType == DerType.BMP_STRING => decodeCodePoints(2)
+            case fieldType == DerType.UNIVERSAL_STRING => decodeCodePoints(4)
+            case _ =>
+                try {
+                    String.fromUtf8(body)
+                } catch (e: IllegalArgumentException) {
+                    throw X509Exception("Invalid string: ${e.message}")
+                }
+        }
+    }
+
+    /* Decodes big-endian code points of the same width. */
+    private func decodeCodePoints(width: Int64): String {
+        if (body.size % width != 0) {
+            throw X509Exception("Invalid string: length '${body.size}' is not a multiple of '${width}'.")
+        }
+        let result = StringBuilder()
+        for (start in 0..body.size : width) {
+            var code: UInt32 = 0
+            for (i in start..start + width) {
+                code = (code << 8) | UInt32(body[i])
+            }
+            if (code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff)) {
+                throw X509Exception("Invalid string: '${code}' is not a character.")
+            }
+            result.append(Rune(code))
+        }
+        result.toString()
     }
 
     func checkVersion(): Unit {

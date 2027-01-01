@@ -226,11 +226,29 @@ func getAltNameString(dnsNames: Array<String>, emails: Array<String>, ips: Array
     strBuilder.toString()
 }
 
+/* OpenSSL reads names as C strings, so it would silently use only the part before a NUL. */
+func checkNameHasNoNul(name: String): Unit {
+    if (name.contains("\0")) {
+        throw X509Exception("Invalid name: it contains a NUL character.")
+    }
+}
+
+/*
+ * OpenSSL parses the joined names as a list: a comma starts another name of any type, and a line break ends the list.
+ */
+private func checkAltName(name: String): Unit {
+    checkNameHasNoNul(name)
+    if (name.contains(",") || name.contains("\n") || name.contains("\r")) {
+        throw X509Exception("Invalid alternative name: it contains a comma or a line break.")
+    }
+}
+
 func addString(strBuilder: StringBuilder, extensions: Array<String>, name: String) {
     for (i in 0..extensions.size) {
         if (i == 0 && strBuilder.size != 0) {
             strBuilder.append(", ")
         }
+        checkAltName(extensions[i])
         strBuilder.append(name)
         strBuilder.append(extensions[i])
         if (i != extensions.size - 1) {

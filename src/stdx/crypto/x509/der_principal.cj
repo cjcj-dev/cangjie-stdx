@@ -8,7 +8,7 @@
 
 package stdx.crypto.x509
 
-import std.collection.{filter, map}
+import std.collection.ArrayList
 import stdx.crypto.common.*
 
 class X500Principal <: ToString {
@@ -41,7 +41,7 @@ class X500Principal <: ToString {
             let value = parser()
             let valuePresentation = match {
                 case value.fieldType == DerType.UTF8_STRING || value.fieldType == DerType.IA5_STRING ||
-                    value.fieldType == DerType.PRINTABLE_STRING => String.fromUtf8(value.body)
+                    value.fieldType == DerType.PRINTABLE_STRING => value.asString()
                 case _ => value.toString()
             }
 
@@ -55,43 +55,28 @@ class X500Principal <: ToString {
         return result.toString()
     }
 
+    /* A relative distinguished name is a set, so each component may hold several attributes. */
     func fields(): Iterator<(Oid, () -> DerField)> {
-        let body = DerSequence(content.body, depth: content.depth)
-        body |> filter<DerField> {it => it.fieldType == DerType.ISSUER_COMPONENT} |>
-            map<DerField, ?(Oid, () -> DerField)> {
-            item =>
-            var parser = DerParser(item.body)
-            parser = DerParser(parser.parseNextDerField(body.depth).body)
-            let idField = parser.parseNextDerField(body.depth)
-
-            if (idField.fieldType != DerType.ASN_OBJECT_IDENTIFIER) {
-                return None
+        let attributes = ArrayList<(Oid, () -> DerField)>()
+        let components = DerSequence(content.body, depth: content.depth)
+        for (component in components where component.fieldType == DerType.ISSUER_COMPONENT) {
+            for (attribute in DerSequence(component.body, depth: components.depth)) {
+                var parser = DerParser(attribute.body)
+                let idField = parser.parseNextDerField(components.depth)
+                if (idField.fieldType != DerType.ASN_OBJECT_IDENTIFIER) {
+                    continue
+                }
+                var idParser = DerParser(idField.body)
+                let id = idParser.parseDerObjId()
+                let memo = parser
+                attributes.add(
+                    (id, {
+                        =>
+                        var parser = memo
+                        parser.parseNextDerField(components.depth)
+                    }))
             }
-
-            var idParser = DerParser(idField.body)
-            let id = idParser.parseDerObjId()
-            let memo = parser
-
-            (id, {
-                    =>
-                    var parser = memo
-                    parser.parseNextDerField(body.depth)
-                })
-        } |> filterNotNone
-    }
-}
-
-func filterNotNone<T>(iterable: Iterable<Option<T>>) {
-    iterable |> filter<Option<T>> {
-        it => match (it) {
-            case Some(_) => true
-            case None => false
         }
-    } |>
-        map<Option<T>, T> {
-        it => match (it) {
-            case Some(it) => it
-            case None => throw X509Exception("Filter result is None, expected Some value.")
-        }
+        attributes.iterator()
     }
 }
