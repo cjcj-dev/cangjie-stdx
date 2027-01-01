@@ -891,6 +891,14 @@ class HttpServer2 <: ProtocolService {
                     if (logger.enabled(LogLevel.DEBUG)) {
                         httpLogDebug(logger, "[HttpServer2#writeFrames] no enough window on connection level")
                     }
+                    let window = remoteWindow.load()
+                    if (window > 0) {
+                        // the frame may be larger than the peer ever lets this window grow, so use what there is
+                        let head = f.takeHead(Int64(window))
+                        stream.postProcess(head)
+                        remoteWindow.fetchSub(window)
+                        head.writeTo(conn.bufferedWriter)
+                    }
                     return false
                 }
                 stream.postProcess(frame) //may throw stream exception and should not write
@@ -1461,19 +1469,30 @@ class HttpServer2 <: ProtocolService {
         shutdown()
     }
 
-    private func activeStreamNumIsZero(): Bool {
+    func activeStreamNumIsZero(): Bool {
         return activeClientStreamNum.load() == 0u32 && activePushStreamNum.load() == 0u32 &&
             activeClientRstStreamNum.load() == 0u32 && activePushRstStreamNum.load() == 0u32
     }
 
-    func addRstStreamCnt(rstFrame: RstStreamFrame): Unit {
-        match (isPushStream(rstFrame.streamId)) {
-            case true =>
-                activePushRstStreamNum.fetchAdd(1)
-                activePushStreamNum.fetchSub(1)
-            case false =>
-                activeClientRstStreamNum.fetchAdd(1)
-                activeClientStreamNum.fetchSub(1)
+    /*
+     * Move the stream from the active count to the reset count.
+     * The writer may have finished the response and settled the stream after the reader looked it up,
+     * counting it again would wrap the active count around and refuse every later stream.
+     */
+    func addRstStreamCnt(stream: Stream, rstFrame: RstStreamFrame): Unit {
+        synchronized(streamsMutex) {
+            if (stream.isRstCounted.load() || stream.isRst.load()) {
+                return
+            }
+            match (isPushStream(rstFrame.streamId)) {
+                case true =>
+                    activePushRstStreamNum.fetchAdd(1)
+                    activePushStreamNum.fetchSub(1)
+                case false =>
+                    activeClientRstStreamNum.fetchAdd(1)
+                    activeClientStreamNum.fetchSub(1)
+            }
+            stream.isRst.store(true)
         }
     }
 

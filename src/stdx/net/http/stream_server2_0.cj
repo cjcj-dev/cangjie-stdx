@@ -369,8 +369,7 @@ class Stream {
         status = Closed
         cancelAllTimers()
         cleanDataQueue()
-        server.addRstStreamCnt(frame)
-        this.isRst.store(true)
+        server.addRstStreamCnt(this, frame)
         purgeStream(rstCount: false)
     }
 
@@ -1171,9 +1170,10 @@ class HttpEngineConn2 <: HttpEngineConn & InputStream {
             if (stream.isClosed()) {
                 throw HttpException("Cannot write body: connection is closed.")
             }
-            waitIfWindowNegative()
+            // the window is loaded once: SETTINGS may lower it again at any moment
+            let window = waitForWindow()
             let remainLen = bodyData.size - bodyIndex
-            let permitLen = min(Int64(maxFrameSize), stream.remoteWindow.load())
+            let permitLen = min(Int64(maxFrameSize), window)
             let (frame, writeLen) = if (remainLen <= permitLen) {
                 let cache = arrayPool?.get(remainLen) ?? ArrayWrapper(remainLen) // cjlint-ignore !G.EXP.03
                 bodyData.copyTo(cache.data, bodyIndex, 0, remainLen)
@@ -1195,21 +1195,31 @@ class HttpEngineConn2 <: HttpEngineConn & InputStream {
         }
     }
 
-    private func waitIfWindowNegative(): Unit {
-        while (stream.remoteWindow.load() <= 0 && !quit.load()) {
-            if (stream.isClosed()) {
+    /*
+     * Wait until the stream window is positive and return it.
+     *
+     * @throws HttpException if the stream is closed, no window will be granted then
+     */
+    private func waitForWindow(): Int64 {
+        while (true) {
+            let window = stream.remoteWindow.load()
+            if (window > 0) {
+                return window
+            }
+            if (stream.isClosed() || quit.load()) {
                 throw HttpException("Stream is closed while waiting for window update on stream '${stream.streamId}'.") // to handler or stream.handle, which will log the exception and go on
             }
             if (logger.enabled(LogLevel.DEBUG)) {
                 httpLogDebug(
                     stream.server.logger,
-                    "[Stream#waitIfWindowNegative] server stream ${stream.streamId} wait for window_update, current window is negative: ${stream.remoteWindow.load()}"
+                    "[Stream#waitForWindow] server stream ${stream.streamId} wait for window_update, current window: ${window}"
                 )
             }
             windowMonitor.lock()
             windowMonitor.wait(timeout: Duration.millisecond * 10)
             windowMonitor.unlock()
         }
+        return 0
     }
 
     /*
@@ -1411,8 +1421,6 @@ class WebSocketConn2 <: WebSocketConn {
 }
 
 class StreamingSocket2 <: StreamingSocket {
-    var closed = false
-
     StreamingSocket2(let engine: HttpEngineConn2) {}
 
     public prop localAddress: SocketAddress {
@@ -1454,7 +1462,7 @@ class StreamingSocket2 <: StreamingSocket {
     }
 
     public func isClosed(): Bool {
-        return closed
+        return engine.quit.load() || engine.isClosed()
     }
 
     public func close(): Unit {

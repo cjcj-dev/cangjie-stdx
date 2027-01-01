@@ -486,7 +486,7 @@ class ClientStream {
     }
 
     /* Write bytes as DATA frames that fit the stream window, waiting for credit when there is none. */
-    private func writeWithinWindow(bytes: Array<UInt8>): Unit {
+    func writeWithinWindow(bytes: Array<UInt8>): Unit {
         var index = 0
         while (index < bytes.size) {
             if (status == Closed || (engineConn?.quit ?? false)) {
@@ -642,7 +642,7 @@ class ClientStream {
         }
 
         request = decodeRequest()
-        response = constructResponseInternal()
+        response = constructFinalResponse()
         response?._request = request.getOrThrow()
         return response.getOrThrow()
     }
@@ -661,7 +661,10 @@ class ClientStream {
 
         if (expectContinuation) {
             httpLogDebug(logger, "[ClientStream#constructResponse] read continuation response")
-            let resp = constructResponseInternal(continuation: true)
+            var resp = constructResponseInternal(continuation: true)
+            while (resp.status != 100 && isInterim(resp.status)) {
+                resp = constructResponseInternal(continuation: true)
+            }
             expectContinuation = false
             // server skip 100-continue or meet error
             match (resp.status) {
@@ -672,8 +675,21 @@ class ClientStream {
                     return resp
             }
         }
-        response = constructResponseInternal()
+        response = constructFinalResponse()
         return response.getOrThrow()
+    }
+
+    /* 1xx responses only announce the final one; 101 is not allowed in HTTP/2 and is handed out as it is. */
+    private func isInterim(status: UInt16): Bool {
+        return status / 100 == 1 && status != 101
+    }
+
+    private func constructFinalResponse(): HttpResponse {
+        var rsp = constructResponseInternal()
+        while (isInterim(rsp.status)) {
+            rsp = constructResponseInternal()
+        }
+        return rsp
     }
 
     private func constructResponseInternal(continuation!: Bool = false): HttpResponse {
@@ -802,9 +818,8 @@ class ClientStream {
         for ((key, values) in headerList) {
             trailers.add(key, values)
         }
-        let rsp = response.getOrThrow()
-        checkTrailer(rsp)
-        rsp._trailers = trailers
+        dropForbiddenTrailers(trailers)
+        response.getOrThrow()._trailers = trailers
     }
 
     /**************************************** status machine ****************************************/
@@ -1207,7 +1222,8 @@ class Http2ClientEngineConn <: StreamingSocket {
 
     /* write raw bytes, normally used in upgraded protocol, e.g. websocket. */
     public func write(bytes: Array<UInt8>): Unit {
-        writeBody(bytes, false)
+        // frames are written later by another thread, the caller may reuse its buffer before that
+        stream.writeWithinWindow(bytes.clone())
     }
 
     /* for websocket close*/

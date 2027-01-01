@@ -703,6 +703,20 @@ class HttpClientEngine2 {
                             "[HttpClientEngine2#parseFrame] connection window insufficient, defer DATA frame: current window:${remoteWindow.load()}, toWrite payloadLen:${frame.payloadLen}"
                         )
                     }
+                    let window = remoteWindow.load()
+                    if (window > 0) {
+                        // the frame may be larger than the peer ever lets this window grow, so use what there is
+                        let head = frame.takeHead(Int64(window))
+                        try {
+                            if (!stream.preProcess(head)) {
+                                return 1
+                            }
+                        } catch (e: HttpConnectionException) {
+                            return -1
+                        }
+                        remoteWindow.fetchSub(window)
+                        head.writeTo(conn.bufferedWriter)
+                    }
                     return 0
                 }
                 try {
@@ -1049,6 +1063,15 @@ class HttpClientEngine2 {
         } catch (e: HttpStreamException) {
             stream.close(e.h2Error)
             throw HttpException("Transport error on stream: ${e.message}")
+        } catch (e: HttpTimeoutException) {
+            // the timer has already closed the stream
+            throw e
+        } catch (e: Exception) {
+            // e.g. a malformed response: without a reset the stream would stay registered for good
+            if (!quit.load() && !stream.isGoawayRejected() && !stream.isPeerReset()) {
+                stream.close(ProtocolError)
+            }
+            throw e
         }
         if (stream.streamId == MAX_STREAM_ID) {
             sendGoaway(MAX_STREAM_ID, NoError, debugMsg: "stream id used up")

@@ -781,6 +781,18 @@ func checkUserTrailersForSend(request: HttpRequest): Unit {
     }
 }
 
+func dropForbiddenTrailers(trailers: HttpHeaders): Unit {
+    let toRemove = ArrayList<Str>()
+    for ((n, _) in trailers.map) {
+        if (trailerNameForbidden(n)) {
+            toRemove.add(n)
+        }
+    }
+    for (n in toRemove) {
+        trailers.remove(n)
+    }
+}
+
 func checkTrailer(request: HttpRequest): Unit {
     if (let Some(tr) <- request._trailers) {
         // forbidden fields are always dropped, regardless of any "Trailer"
@@ -789,15 +801,7 @@ func checkTrailer(request: HttpRequest): Unit {
         // receive path; sender-side fail-fast validation lives in checkRequest.
         // The "Trailer" declaration is an optional hint (RFC 9110 6.5.1) and
         // is NOT enforced: undeclared (non-forbidden) entries are kept.
-        let toRemove = ArrayList<Str>()
-        for ((n, _) in tr.map) {
-            if (trailerNameForbidden(n)) {
-                toRemove.add(n)
-            }
-        }
-        for (n in toRemove) {
-            tr.remove(n)
-        }
+        dropForbiddenTrailers(tr)
     }
 }
 

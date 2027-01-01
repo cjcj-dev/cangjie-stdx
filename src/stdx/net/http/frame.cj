@@ -284,6 +284,16 @@ class DataFrame <: Frame {
         }
     }
 
+    /* Cut the first size bytes off an unpadded frame, this frame keeps the rest and END_STREAM. */
+    func takeHead(size: Int64): DataFrame {
+        let bytes = data
+        let head = DataFrame(streamId, bytes[..size], size)
+        // the payload may belong to the caller or to the array pool, so the rest is copied
+        payloadWrapper = ArrayWrapper(bytes[size..].clone())
+        payloadLen -= UInt32(size)
+        return head
+    }
+
     public func writeTo(conn: BufferedWriter): Unit {
         writeHead(conn, Data, streamId, flags, payloadLen)
         conn.write(payloadWrapper.data[..Int64(payloadLen)])
