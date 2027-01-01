@@ -323,6 +323,15 @@ private class NodeLoader {
 }
 
 private class FlatbufferNodeTranslator {
+    // The intermediate table is required even when its NodeBase is absent.
+    private func typeNodeBase(base: ?SyntaxFormat_TypeBase): ?SyntaxFormat_NodeBase {
+        (base ?? throw NoneValueException()).GetBase()
+    }
+
+    private func declNodeBase(base: ?SyntaxFormat_DeclBase): ?SyntaxFormat_NodeBase {
+        (base ?? throw NoneValueException()).GetBase()
+    }
+
     private let builder = SyntaxNodeBuilder()
     private var cursorLine: Int32 = 1 // default (line: 1, column: 1)
     private var cursorColumn: Int32 = 1
@@ -774,7 +783,7 @@ private class FlatbufferNodeTranslator {
     }
 
     private func transPrimitiveType(primitiveType: SyntaxFormat_PrimitiveType): ?SyntaxNodeImpl {
-        return transPrimitiveTypeNode(primitiveType.GetBase().getOrThrow().GetBase(), primitiveType.GetKind(), true)
+        return transPrimitiveTypeNode(typeNodeBase(primitiveType.GetBase()), primitiveType.GetKind(), true)
     }
 
     private func transPrimitiveTypeNode(nodeBase: ?SyntaxFormat_NodeBase, primitiveKind: UInt16,
@@ -806,7 +815,7 @@ private class FlatbufferNodeTranslator {
         addLeadCommentNodesToRet(ret)
         curChildren = ret
 
-        let nodeBase = ty.GetBase().getOrThrow().GetBase()
+        let nodeBase = typeNodeBase(ty.GetBase())
         let (leadCmts, innerCmts, trailCmts) = getCommentGroups(nodeBase)
         addLeadingComments(nodeBase, ret, leadCmts)
         innerComments = innerCmts
@@ -847,7 +856,7 @@ private class FlatbufferNodeTranslator {
         addLeadCommentNodesToRet(ret)
         curChildren = ret
 
-        let nodeBase = ty.GetBase().getOrThrow().GetBase()
+        let nodeBase = typeNodeBase(ty.GetBase())
         let (leadCmts, innerCmts, trailCmts) = getCommentGroups(nodeBase)
         addLeadingComments(nodeBase, ret, leadCmts)
         innerComments = innerCmts
@@ -879,7 +888,7 @@ private class FlatbufferNodeTranslator {
         addLeadCommentNodesToRet(ret)
         curChildren = ret
 
-        let nodeBase = ty.GetBase().getOrThrow().GetBase()
+        let nodeBase = typeNodeBase(ty.GetBase())
         let (leadCmts, innerCmts, trailCmts) = getCommentGroups(nodeBase)
         addLeadingComments(nodeBase, ret, leadCmts)
         innerComments = innerCmts
@@ -899,7 +908,7 @@ private class FlatbufferNodeTranslator {
         addLeadCommentNodesToRet(ret)
         curChildren = ret
 
-        let nodeBase = ty.GetBase().getOrThrow().GetBase()
+        let nodeBase = typeNodeBase(ty.GetBase())
         let (leadCmts, innerCmts, trailCmts) = getCommentGroups(nodeBase)
         addLeadingComments(nodeBase, ret, leadCmts)
         innerComments = innerCmts
@@ -936,7 +945,7 @@ private class FlatbufferNodeTranslator {
             addLeadCommentNodesToRet(ret)
             curChildren = ret
 
-            let nodeBase = ty.GetBase().getOrThrow().GetBase()
+            let nodeBase = typeNodeBase(ty.GetBase())
             let (leadCmts, innerCmts, trailCmts) = getCommentGroups(nodeBase)
             addLeadingComments(nodeBase, ret, leadCmts)
             innerComments = innerCmts
@@ -961,7 +970,7 @@ private class FlatbufferNodeTranslator {
         addWhitespace(questVec[0])
         curChildren = ret
 
-        let nodeBase = ty.GetBase().getOrThrow().GetBase()
+        let nodeBase = typeNodeBase(ty.GetBase())
         let (leadCmts, innerCmts, trailCmts) = getCommentGroups(nodeBase)
         addLeadingComments(nodeBase, ret, leadCmts)
         innerComments = innerCmts
@@ -988,7 +997,7 @@ private class FlatbufferNodeTranslator {
         addLeadCommentNodesToRet(ret)
         curChildren = ret
 
-        let nodeBase = parenType.GetBase().getOrThrow().GetBase()
+        let nodeBase = typeNodeBase(parenType.GetBase())
         let (leadCmts, innerCmts, trailCmts) = getCommentGroups(nodeBase)
         addLeadingComments(nodeBase, ret, leadCmts)
         innerComments = innerCmts
@@ -1035,7 +1044,7 @@ private class FlatbufferNodeTranslator {
         addLeadCommentNodesToRet(ret)
         curChildren = ret
 
-        let nodeBase = qualifiedType.GetBase().getOrThrow().GetBase()
+        let nodeBase = typeNodeBase(qualifiedType.GetBase())
         let (leadCmts, innerCmts, trailCmts) = getCommentGroups(nodeBase)
         addLeadingComments(nodeBase, ret, leadCmts)
         innerComments = innerCmts
@@ -1074,7 +1083,7 @@ private class FlatbufferNodeTranslator {
         addLeadCommentNodesToRet(ret)
         curChildren = ret
 
-        let nodeBase = vArrayType.GetBase().getOrThrow().GetBase()
+        let nodeBase = typeNodeBase(vArrayType.GetBase())
         let (leadCmts, innerCmts, trailCmts) = getCommentGroups(nodeBase)
         addLeadingComments(nodeBase, ret, leadCmts)
         innerComments = innerCmts
@@ -1477,7 +1486,7 @@ private class FlatbufferNodeTranslator {
     private func prepareVarDeclPrefix(base: Option<SyntaxFormat_DeclBase>) {
         let ret = ArrayList<SyntaxNodeImpl>()
 
-        let nodeBase = base.getOrThrow().GetBase()
+        let nodeBase = declNodeBase(base)
         let (leadCmts, innerCmts, trailCmts) = getCommentGroups(nodeBase)
         addLeadingComments(nodeBase, ret, leadCmts, isDecl: true)
         innerComments = innerCmts
@@ -1637,7 +1646,7 @@ private class FlatbufferNodeTranslator {
     private func transMainDecl(mainDecl: SyntaxFormat_MainDecl, preChildren: Array<SyntaxNodeImpl>): ?SyntaxNodeImpl {
         var ret = ArrayList<SyntaxNodeImpl>()
 
-        let nodeBase = mainDecl.GetBase().getOrThrow().GetBase()
+        let nodeBase = declNodeBase(mainDecl.GetBase())
         let (leadCmts, innerCmts, trailCmts) = getCommentGroups(nodeBase)
         addLeadingComments(nodeBase, ret, leadCmts)
         innerComments = innerCmts
@@ -1675,7 +1684,7 @@ private class FlatbufferNodeTranslator {
     private func transTypeAlias(typeAlias: SyntaxFormat_TypeAliasDecl, preChildren: Array<SyntaxNodeImpl>): ?SyntaxNodeImpl {
         var ret = ArrayList<SyntaxNodeImpl>()
 
-        let nodeBase = typeAlias.GetBase().getOrThrow().GetBase()
+        let nodeBase = declNodeBase(typeAlias.GetBase())
         let (leadCmts, innerCmts, trailCmts) = getCommentGroups(nodeBase)
         addLeadingComments(nodeBase, ret, leadCmts, isDecl: true)
         innerComments = innerCmts
@@ -1766,7 +1775,7 @@ private class FlatbufferNodeTranslator {
     private func transPrimaryCtorDecl(primaryCtorDecl: SyntaxFormat_PrimaryCtorDecl, preChildren: Array<SyntaxNodeImpl>): ?SyntaxNodeImpl {
         var ret = ArrayList<SyntaxNodeImpl>()
 
-        let nodeBase = primaryCtorDecl.GetBase().getOrThrow().GetBase()
+        let nodeBase = declNodeBase(primaryCtorDecl.GetBase())
         let (leadCmts, innerCmts, trailCmts) = getCommentGroups(nodeBase)
         addLeadingComments(nodeBase, ret, leadCmts, isDecl: true)
         innerComments = innerCmts
@@ -1791,7 +1800,7 @@ private class FlatbufferNodeTranslator {
     private func transClassDecl(classDecl: SyntaxFormat_ClassDecl, preChildren: Array<SyntaxNodeImpl>): ?SyntaxNodeImpl {
         var ret = ArrayList<SyntaxNodeImpl>()
 
-        let nodeBase = classDecl.GetBase().getOrThrow().GetBase()
+        let nodeBase = declNodeBase(classDecl.GetBase())
         let (leadCmts, innerCmts, trailCmts) = getCommentGroups(nodeBase)
         addLeadingComments(nodeBase, ret, leadCmts, isDecl: true)
         innerComments = innerCmts
@@ -1849,7 +1858,7 @@ private class FlatbufferNodeTranslator {
     private func transStructDecl(structDecl: SyntaxFormat_StructDecl, preChildren: Array<SyntaxNodeImpl>): ?SyntaxNodeImpl {
         var ret = ArrayList<SyntaxNodeImpl>()
 
-        let nodeBase = structDecl.GetBase().getOrThrow().GetBase()
+        let nodeBase = declNodeBase(structDecl.GetBase())
         let (leadCmts, innerCmts, trailCmts) = getCommentGroups(nodeBase)
         addLeadingComments(nodeBase, ret, leadCmts, isDecl: true)
         innerComments = innerCmts
@@ -1908,7 +1917,7 @@ private class FlatbufferNodeTranslator {
     private func transInterfaceDecl(interfaceDecl: SyntaxFormat_InterfaceDecl, preChildren: Array<SyntaxNodeImpl>): ?SyntaxNodeImpl {
         var ret = ArrayList<SyntaxNodeImpl>()
 
-        let nodeBase = interfaceDecl.GetBase().getOrThrow().GetBase()
+        let nodeBase = declNodeBase(interfaceDecl.GetBase())
         let (leadCmts, innerCmts, trailCmts) = getCommentGroups(nodeBase)
         addLeadingComments(nodeBase, ret, leadCmts, isDecl: true)
         innerComments = innerCmts
@@ -1959,7 +1968,7 @@ private class FlatbufferNodeTranslator {
     private func transExtendDecl(extendDecl: SyntaxFormat_ExtendDecl, preChildren: Array<SyntaxNodeImpl>): ?SyntaxNodeImpl {
         var ret = ArrayList<SyntaxNodeImpl>()
 
-        let nodeBase = extendDecl.GetBase().getOrThrow().GetBase()
+        let nodeBase = declNodeBase(extendDecl.GetBase())
         let (leadCmts, innerCmts, trailCmts) = getCommentGroups(nodeBase)
         addLeadingComments(nodeBase, ret, leadCmts, isDecl: true)
         innerComments = innerCmts
@@ -2077,7 +2086,7 @@ private class FlatbufferNodeTranslator {
     private func transEnumDecl(enumDecl: SyntaxFormat_EnumDecl, preChildren: Array<SyntaxNodeImpl>): ?SyntaxNodeImpl {
         var ret = ArrayList<SyntaxNodeImpl>()
 
-        let nodeBase = enumDecl.GetBase().getOrThrow().GetBase()
+        let nodeBase = declNodeBase(enumDecl.GetBase())
         let (leadCmts, innerCmts, trailCmts) = getCommentGroups(nodeBase)
         addLeadingComments(nodeBase, ret, leadCmts, isDecl: true)
         innerComments = innerCmts
@@ -2129,7 +2138,7 @@ private class FlatbufferNodeTranslator {
         let ret = ArrayList<SyntaxNodeImpl>()
         addLeadCommentNodesToRet(ret)
 
-        let nodeBase = enumConstructor.GetBase().getOrThrow().GetBase()
+        let nodeBase = declNodeBase(enumConstructor.GetBase())
         let (leadCmts, innerCmts, trailCmts) = getCommentGroups(nodeBase)
         addLeadingComments(nodeBase, ret, leadCmts, isDecl: true)
         innerComments = innerCmts
@@ -2197,7 +2206,8 @@ private class FlatbufferNodeTranslator {
     private func transPropDecl(propDecl: SyntaxFormat_PropDecl, preChildren: Array<SyntaxNodeImpl>): ?SyntaxNodeImpl {
         var ret = ArrayList<SyntaxNodeImpl>()
 
-        let nodeBase = propDecl.GetBase().getOrThrow().GetBase().getOrThrow().GetBase()
+        let variable = propDecl.GetBase() ?? throw NoneValueException()
+        let nodeBase = declNodeBase(variable.GetBase())
         let (leadCmts, innerCmts, trailCmts) = getCommentGroups(nodeBase)
         addLeadingComments(nodeBase, ret, leadCmts, isDecl: true)
         innerComments = innerCmts
@@ -2243,7 +2253,7 @@ private class FlatbufferNodeTranslator {
     private func transMacroDecl(macroDecl: SyntaxFormat_MacroDecl, preChildren: Array<SyntaxNodeImpl>): ?SyntaxNodeImpl {
         var ret = ArrayList<SyntaxNodeImpl>()
 
-        let nodeBase = macroDecl.GetBase().getOrThrow().GetBase()
+        let nodeBase = declNodeBase(macroDecl.GetBase())
         let (leadCmts, innerCmts, trailCmts) = getCommentGroups(nodeBase)
         addLeadingComments(nodeBase, ret, leadCmts, isDecl: true)
         innerComments = innerCmts
@@ -2385,15 +2395,8 @@ private class FlatbufferNodeTranslator {
         curChildren = retBefore
         // transDecl
         // merge formerAnnos and atExcel and into decl
-        let declNodeImpl: ?SyntaxNodeImpl = if (let Some(dl) <- invocation.GetDecl()) {
-            if (isEnumConstructor) {
-                transEnumConstructor(dl)
-            } else {
-                transDecl(dl)
-            }
-        } else {
-            None
-        }
+        let decl = invocation.GetDecl() ?? return None
+        let declNodeImpl = if (isEnumConstructor) { transEnumConstructor(decl) } else { transDecl(decl) }
         if (let Some(dl) <- declNodeImpl && let Some(nt) <- (dl as NonTerminal) && nt.children.size != 0) {
             var ret = ArrayList<SyntaxNodeImpl>(nt.children)
             if (let Some(annos) <- formerAnnos && let Some(formers) <- (annos as NonTerminal)) {
@@ -2419,7 +2422,7 @@ private class FlatbufferNodeTranslator {
                 // add new annoList
                 ret.add(transCommentGroupList(leadCmts).getOrThrow(), at: 0)
             }
-            moveCursorToEnd(invocation.GetDecl().getOrThrow().GetBase().getOrThrow().GetBase())
+            moveCursorToEnd(declNodeBase(decl.GetBase()))
             if (trailCmts.size > 0) {
                 addChild(ret, transCommentGroupList(trailCmts))
             }
@@ -2430,7 +2433,7 @@ private class FlatbufferNodeTranslator {
 
     private func transMacroExpandDecl(macroExpandDecl: SyntaxFormat_MacroExpandDecl, preChildren: Array<SyntaxNodeImpl>,
         isEnumConstructor!: Bool = false): ?SyntaxNodeImpl {
-        let nodeBase = macroExpandDecl.GetBase().getOrThrow().GetBase()
+        let nodeBase = declNodeBase(macroExpandDecl.GetBase())
         let (leadCmts, innerCmts, trailCmts) = getCommentGroups(nodeBase)
         innerComments = innerCmts
 
@@ -2608,12 +2611,12 @@ private class FlatbufferNodeTranslator {
     }
 
     private func transGenericParam(param: SyntaxFormat_GenericParamDecl): ?SyntaxNodeImpl {
-        addWhitespaceAndMoveCursorToBegin(param.GetBase().getOrThrow().GetBase())
+        let nodeBase = declNodeBase(param.GetBase())
+        addWhitespaceAndMoveCursorToBegin(nodeBase)
         let ret = ArrayList<SyntaxNodeImpl>()
         addLeadCommentNodesToRet(ret)
         curChildren = ret
 
-        let nodeBase = param.GetBase().getOrThrow().GetBase()
         let (leadCmts, innerCmts, trailCmts) = getCommentGroups(nodeBase)
         addLeadingComments(nodeBase, ret, leadCmts)
         innerComments = innerCmts
@@ -2869,7 +2872,7 @@ private class FlatbufferNodeTranslator {
         var identifier = ""
         var modifiers = Array<Option<SyntaxFormat_Modifier>>()
 
-        let nodeBase = funcDecl.GetBase().getOrThrow().GetBase()
+        let nodeBase = declNodeBase(funcDecl.GetBase())
         let (leadCmts, innerCmts, trailCmts) = getCommentGroups(nodeBase)
         addLeadingComments(nodeBase, ret, leadCmts, isDecl: true)
         innerComments = innerCmts

@@ -31,9 +31,7 @@ private func collectLabeledTypeAnnotations(lp: LocalParser, startPos: CodePositi
     parentNode: ?SyntaxTreeNode): Array<TypeAnnotation> {
     let typeAnnotations = ArrayList<TypeAnnotation>()
     if (let Some(node) <- lp.consume()) {
-        typeAnnotations.add(
-            cast<TypeAnnotation>(SyntaxNodeImplTranslator.translate(node, startPos + lp.offset, parentNode))
-                .getOrThrow())
+        typeAnnotations.add(translateRequired<TypeAnnotation>(node, startPos + lp.offset, parentNode))
         lp.moveOffset(node)
     }
     while (lp.look(SyntaxNodeKind.CommaToken)) {
@@ -43,9 +41,7 @@ private func collectLabeledTypeAnnotations(lp: LocalParser, startPos: CodePositi
             lp.moveOffset(lp.consume())
         }
         if (let Some(node) <- lp.consume()) {
-            typeAnnotations.add(
-                cast<TypeAnnotation>(SyntaxNodeImplTranslator.translate(node, startPos + lp.offset, parentNode))
-                    .getOrThrow())
+            typeAnnotations.add(translateRequired<TypeAnnotation>(node, startPos + lp.offset, parentNode))
             lp.moveOffset(node)
         }
     }
@@ -173,8 +169,7 @@ public class CompositeType <: TypeAnnotation {
         comments!: Array<Comment> = []) {
         super(SyntaxNodeImplCreator.createCompositeTypeImpl(name, prefixes, typeArguments, comments: comments))
         let startPos = DEFAULT_START_POS
-        let curNode = (this.nodeImpl as NonTerminal).getOrThrow()
-        let redNode = cast<CompositeType>(SyntaxNodeImplTranslator.translate(curNode, startPos, None)).getOrThrow()
+        let redNode = translateRoot<CompositeType>(nodeImpl, startPos)
         this.prefixes_ = prefixes
         this.name_ = name
         this.startPos = startPos
@@ -210,9 +205,9 @@ public class CompositeType <: TypeAnnotation {
             let typeArguments = ArrayList<TypeAnnotation>()
 
             if (let Some(propInfo) <- propInfos.typeArgumentsPropInfo) {
-                let curNode = (nodeImpl as NonTerminal).getOrThrow().children[propInfo.index]
+                let curNode = nodeImpl.requireNonTerminal().children[propInfo.index]
                 let offset = propInfo.offset
-                let lp = LocalParser((curNode as NonTerminal).getOrThrow().children, offset)
+                let lp = LocalParser(curNode.requireNonTerminal().children, offset)
 
                 lp.moveOffset(lp.lookAndConsume(SyntaxNodeKind.LtToken))
 
@@ -221,9 +216,7 @@ public class CompositeType <: TypeAnnotation {
                 }
                 while (lp.look(predictType)) {
                     if (let Some(node) <- lp.consume()) {
-                        typeArguments.add(
-                            cast<TypeAnnotation>(SyntaxNodeImplTranslator.translate(node, startPos + lp.offset, this))
-                                .getOrThrow())
+                        typeArguments.add(translateRequired<TypeAnnotation>(node, startPos + lp.offset, this))
                         lp.moveOffset(node)
                         lp.moveOffset(lp.lookAndConsume(SyntaxNodeKind.CommaToken))
                     }
@@ -339,8 +332,7 @@ public class FuncType <: TypeAnnotation {
         comments!: Array<Comment> = []) {
         super(SyntaxNodeImplCreator.createFuncTypeImpl(paramTypes, labels, retType, comments: comments))
         let startPos = DEFAULT_START_POS
-        let curNode = (this.nodeImpl as NonTerminal).getOrThrow()
-        let redNode = cast<FuncType>(SyntaxNodeImplTranslator.translate(curNode, startPos, None)).getOrThrow()
+        let redNode = translateRoot<FuncType>(nodeImpl, startPos)
         this.labels_ = labels
         this.startPos = startPos
         this.posInfos = redNode.posInfos
@@ -361,7 +353,7 @@ public class FuncType <: TypeAnnotation {
     public prop paramTypes: Array<TypeAnnotation> {
         get() {
             if (let Some(propInfo) <- propInfos.paramTypesPropInfo) {
-                let lp = LocalParser((nodeImpl as NonTerminal).getOrThrow().children, propInfo.offset,
+                let lp = LocalParser(nodeImpl.requireNonTerminal().children, propInfo.offset,
                     index: propInfo.index)
                 collectLabeledTypeAnnotations(lp, startPos, this)
             } else {
@@ -375,9 +367,7 @@ public class FuncType <: TypeAnnotation {
     public prop retType: TypeAnnotation {
         get() {
             let propInfo = propInfos.retTypePropInfo
-            let curNode = (nodeImpl as NonTerminal).getOrThrow().children[propInfo.index]
-            cast<TypeAnnotation>(SyntaxNodeImplTranslator.translate(curNode, startPos + propInfo.offset, this))
-                .getOrThrow()
+            translateChild<TypeAnnotation>(nodeImpl, startPos, this, propInfo)
         }
     }
 }
@@ -439,8 +429,7 @@ public class PrefixType <: TypeAnnotation {
     public init(base: TypeAnnotation, prefixOp: PrefixTypeOpKind, comments!: Array<Comment> = []) {
         super(SyntaxNodeImplCreator.createPrefixTypeImpl(base, prefixOp, comments: comments))
         let startPos = DEFAULT_START_POS
-        let curNode = (this.nodeImpl as NonTerminal).getOrThrow()
-        let redNode = cast<PrefixType>(SyntaxNodeImplTranslator.translate(curNode, startPos, None)).getOrThrow()
+        let redNode = translateRoot<PrefixType>(nodeImpl, startPos)
         this.prefixTypeOpKind_ = prefixOp
         this.startPos = startPos
         this.posInfos = redNode.posInfos
@@ -453,9 +442,7 @@ public class PrefixType <: TypeAnnotation {
     public prop base: TypeAnnotation {
         get() {
             let propInfo = propInfos.baseTypePropInfo
-            let curNode = (nodeImpl as NonTerminal).getOrThrow().children[propInfo.index]
-            cast<TypeAnnotation>(SyntaxNodeImplTranslator.translate(curNode, startPos + propInfo.offset, this))
-                .getOrThrow()
+            translateChild<TypeAnnotation>(nodeImpl, startPos, this, propInfo)
         }
     }
 
@@ -516,8 +503,7 @@ public class AtomicType <: TypeAnnotation {
     public init(kind: AtomicTypeKind, comments!: Array<Comment> = []) {
         super(SyntaxNodeImplCreator.createAtomicTypeImpl(kind, comments: comments))
         let startPos = DEFAULT_START_POS
-        let curNode = (this.nodeImpl as NonTerminal).getOrThrow()
-        let redNode = cast<AtomicType>(SyntaxNodeImplTranslator.translate(curNode, startPos, None)).getOrThrow()
+        let redNode = translateRoot<AtomicType>(nodeImpl, startPos)
         this.kind_ = kind
         this.startPos = startPos
     }
@@ -595,8 +581,7 @@ public class ParenType <: TypeAnnotation {
     public init(subType: TypeAnnotation, comments!: Array<Comment> = []) {
         super(SyntaxNodeImplCreator.createParenTypeImpl(subType, comments: comments))
         let startPos = DEFAULT_START_POS
-        let curNode = (this.nodeImpl as NonTerminal).getOrThrow()
-        let redNode = cast<ParenType>(SyntaxNodeImplTranslator.translate(curNode, startPos, None)).getOrThrow()
+        let redNode = translateRoot<ParenType>(nodeImpl, startPos)
         this.startPos = startPos
         this.posInfos = redNode.posInfos
         this.propInfos = redNode.propInfos
@@ -608,9 +593,7 @@ public class ParenType <: TypeAnnotation {
     public prop subType: TypeAnnotation {
         get() {
             let propInfo = propInfos.subTypePropInfo
-            let curNode = (nodeImpl as NonTerminal).getOrThrow().children[propInfo.index]
-            cast<TypeAnnotation>(SyntaxNodeImplTranslator.translate(curNode, startPos + propInfo.offset, this))
-                .getOrThrow()
+            translateChild<TypeAnnotation>(nodeImpl, startPos, this, propInfo)
         }
     }
 }
@@ -706,8 +689,7 @@ public class TupleType <: TypeAnnotation {
     public init(labels: Array<String>, elements: Array<TypeAnnotation>, comments!: Array<Comment> = []) {
         super(SyntaxNodeImplCreator.createTupleTypeImpl(elements, labels, comments: comments))
         let startPos = DEFAULT_START_POS
-        let curNode = (this.nodeImpl as NonTerminal).getOrThrow()
-        let redNode = cast<TupleType>(SyntaxNodeImplTranslator.translate(curNode, startPos, None)).getOrThrow()
+        let redNode = translateRoot<TupleType>(nodeImpl, startPos)
         this.labels_ = labels
         this.startPos = startPos
         this.posInfos = redNode.posInfos
@@ -719,7 +701,7 @@ public class TupleType <: TypeAnnotation {
      */
     public prop elements: Array<TypeAnnotation> {
         get() {
-            let lp = LocalParser((nodeImpl as NonTerminal).getOrThrow().children, propInfos.elementsPropInfo.offset,
+            let lp = LocalParser(nodeImpl.requireNonTerminal().children, propInfos.elementsPropInfo.offset,
                 index: propInfos.elementsPropInfo.index)
             collectLabeledTypeAnnotations(lp, startPos, this)
         }
@@ -831,8 +813,7 @@ public class VArrayType <: TypeAnnotation {
     public init(elementType: TypeAnnotation, size: Int64, comments!: Array<Comment> = []) {
         super(SyntaxNodeImplCreator.createVArrayTypeImpl(elementType, size, comments: comments))
         let startPos = DEFAULT_START_POS
-        let curNode = (this.nodeImpl as NonTerminal).getOrThrow()
-        let redNode = cast<VArrayType>(SyntaxNodeImplTranslator.translate(curNode, startPos, None)).getOrThrow()
+        let redNode = translateRoot<VArrayType>(nodeImpl, startPos)
         this.startPos = startPos
         this.posInfos = redNode.posInfos
         this.propInfos = redNode.propInfos
@@ -844,9 +825,7 @@ public class VArrayType <: TypeAnnotation {
     public prop elementType: TypeAnnotation {
         get() {
             let propInfo = propInfos.elementPropInfo
-            let curNode = (nodeImpl as NonTerminal).getOrThrow().children[propInfo.index]
-            cast<TypeAnnotation>(SyntaxNodeImplTranslator.translate(curNode, startPos + propInfo.offset, this))
-                .getOrThrow()
+            translateChild<TypeAnnotation>(nodeImpl, startPos, this, propInfo)
         }
     }
     /**
@@ -855,9 +834,7 @@ public class VArrayType <: TypeAnnotation {
     public prop size: Int64 {
         get() {
             let propInfo = propInfos.sizePropInfo
-            let curNode = (nodeImpl as NonTerminal).getOrThrow().children[propInfo.index]
-            let literal = cast<LitConstExpr>(SyntaxNodeImplTranslator.translate(curNode, startPos + propInfo.offset,
-                this)).getOrThrow()
+            let literal = translateChild<LitConstExpr>(nodeImpl, startPos, this, propInfo)
             Int64.parse(literal.rawValue)
         }
     }

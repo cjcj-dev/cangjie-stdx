@@ -15,6 +15,36 @@ import std.unittest.testmacro.*
 @Test
 class CHIRSubtypeTest {
     @TestCase
+    func requiredClassTypeRejectsStruct() {
+        let pkg = Package("wrong_type", AccessLevel.Public)
+        let def = ClassLikeDef("C", "C", pkg.name, true)
+        def._type = pkg.addStruct("S", "S").structType
+        try {
+            let _ = def.classType
+            @Fail("Expected a class type")
+        } catch (e: NoneValueException) {
+            @Expect(e.message, NoneValueException().message)
+        }
+    }
+
+    @TestCase
+    func compoundTypesKeepShapeAcrossModalChanges() {
+        let pkg = Package("modal_shapes", AccessLevel.Public)
+        let item = IntType.getInt64()
+        let types: Array<Type> = [CPointerType.get(item), TupleType.get([item, item]),
+            FuncType.get([item], item, varArg: true, cFunc: true), RawArrayType.get(item, 2),
+            VArrayType.get(item, 7), GenericType.get("modal_shapes.T", "T"),
+            pkg.addClass("C", "C", true).classType, pkg.addStruct("S", "S").structType,
+            pkg.addEnum("E", "E", true).enumType]
+        let modal = ModalInfo(local: Mode.Must)
+        for (ty in types) {
+            let qualified = ty.withModal(modal)
+            @Expect(qualified.modalInfo == modal)
+            @Expect(qualified.getDataType() == ty)
+        }
+    }
+
+    @TestCase
     func repeatedTupleElementsAreCheckedIndependently(): Unit {
         let bottom = NothingType.get()
         let int64 = IntType.getInt64()

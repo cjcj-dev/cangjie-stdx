@@ -18,7 +18,7 @@ public open class ASTRewriter {
             case false => getNewParent(startPoint.parentNode, newNode.nodeImpl, startPoint.nodePos.begin)
             case true => None
         }
-        return SyntaxNodeImplTranslator.translate(newNode.nodeImpl, startPoint.nodePos.begin, newParent).getOrThrow()
+        return translateRequired<SyntaxTreeNode>(newNode.nodeImpl, startPoint.nodePos.begin, newParent)
     }
 
     private func isRewritedChild(hasRewritedChild: Bool, new: SyntaxNodeImpl, old: SyntaxNodeImpl) {
@@ -33,7 +33,7 @@ public open class ASTRewriter {
         let fileList = ArrayList<SourceFile>()
         let fileImpls = ArrayList<(SyntaxNodeImpl, String)>()
         for (file in node.srcFile) {
-            let newNode = (walkAndRewrite<SourceFile>(file) as SourceFile).getOrThrow()
+            let newNode = requireNode<SourceFile>(walkAndRewrite(file))
             hasRewritedChild = isRewritedChild(hasRewritedChild, newNode.nodeImpl, file.nodeImpl)
             fileImpls.add((newNode.nodeImpl, newNode.path))
             fileList.add(newNode)
@@ -47,7 +47,7 @@ public open class ASTRewriter {
             rewrite(node)
         }
         checkNodeKind(rewritedNode, node)
-        (rewritedNode as Package).getOrThrow()
+        requireNode<Package>(rewritedNode)
     }
 
     private func walkAndRewrite<T>(node: T): SyntaxTreeNode where T <: SyntaxTreeNode {
@@ -56,7 +56,7 @@ public open class ASTRewriter {
         childCollector.walk(node)
         let collectChildNodeList = childCollector.getChildNodes()
         if (collectChildNodeList.size == 0) {
-            return cast<T>(rewrite(node)).getOrThrow()
+            return requireNode<T>(rewrite(node))
         }
         let comments = ArrayList<Comment>(node.comments)
         let newNodeImpl = ArrayList<SyntaxNodeImpl>()
@@ -87,8 +87,7 @@ public open class ASTRewriter {
         }
         let rewritedNode = if (hasRewritedChild) {
             let nodeImpl = NonTerminal(node.nodeImpl.kind, newNodeImpl.toArray())
-            let newNode = SyntaxNodeImplTranslator.translate(nodeImpl, node.nodePos.begin, node.parentNode)
-            rewrite(newNode.getOrThrow())
+            rewrite(translateRequired<SyntaxTreeNode>(nodeImpl, node.nodePos.begin, node.parentNode))
         } else {
             rewrite(node)
         }
@@ -119,7 +118,7 @@ public open class ASTRewriter {
 
     private func walkAndRewriteNonTerminalList(listImpl: SyntaxNodeImpl, childNodeList: ArrayList<SyntaxTreeNode>) {
         var hasRewritedChild = false
-        let list = (listImpl as NonTerminal).getOrThrow()
+        let list = listImpl.requireNonTerminal()
         let newNodeImpl = ArrayList<SyntaxNodeImpl>()
         for (child in list.children) {
             // foreign is NonTerminal in ModifierList, but is not SyntaxTreeNode(Modifier)
@@ -158,7 +157,7 @@ public open class ASTRewriter {
     private func walkAndRewriteComment(groupListImpl: SyntaxNodeImpl, comments: ArrayList<Comment>) {
         var hasRewritedChild = false
         var newCommentGroup = Array<SyntaxNodeImpl>()
-        let list = (groupListImpl as NonTerminal).getOrThrow()
+        let list = groupListImpl.requireNonTerminal()
         let newNodeImpl = ArrayList<SyntaxNodeImpl>()
         for (child in list.children) {
             // child is CommentGruop or NL
@@ -190,10 +189,7 @@ public open class ASTRewriter {
 
 func getNewPackage(oldPackage: Package, fileImpl: SyntaxNodeImpl, filePath: String) {
     // need to replace this fileImpl node in oldPackage
-    let newFile = (SyntaxNodeImplTranslator
-        .translateFile(fileImpl, filePath, parent: oldPackage)
-        .getOrThrow() as SourceFile)
-        .getOrThrow()
+    let newFile = requireNode<SourceFile>(SyntaxNodeImplTranslator.translateFile(fileImpl, filePath, parent: oldPackage))
     let fileList = ArrayList<SourceFile>()
     let fileImpls = ArrayList<(SyntaxNodeImpl, String)>()
     for (file in oldPackage.srcFile) {
@@ -216,7 +212,7 @@ func getNewParent(oldParent: ?SyntaxTreeNode, impl: SyntaxNodeImpl, targetPos: C
     }
     return if (let Some(node) <- oldParent) {
         // parentNode must be NonTerminal
-        let oldParentImpl = ((node.nodeImpl) as NonTerminal).getOrThrow()
+        let oldParentImpl = node.nodeImpl.requireNonTerminal()
         var curPos = CodePosition(node.nodePos.beginLine, node.nodePos.beginColumn,
             FileInfos(node.nodePos.fileName, node.nodePos.filePath))
         let children = ArrayList<SyntaxNodeImpl>()

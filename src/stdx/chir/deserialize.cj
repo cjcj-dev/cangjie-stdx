@@ -42,6 +42,23 @@ private func deserializePackageAccessLevel(accessLevel: CHIRFormat_PackageAccess
     }
 }
 
+// FlatBuffers fields are optional on the wire. A selected union arm and its base are required.
+private func requiredField<T>(field: ?T): T {
+    field ?? throw NoneValueException()
+}
+
+private func literalBase(literal: ?CHIRFormat_LiteralValue): CHIRFormat_Value {
+    requiredField(requiredField(literal).GetBase())
+}
+
+private func callBase(call: ?CHIRFormat_FuncCall): CHIRFormat_Expression {
+    requiredField(requiredField(call).GetBase())
+}
+
+private func requiredStrings(values: Array<?String>): ArrayList<String> {
+    ArrayList<String>(values.size, { i => requiredField(values[i]) })
+}
+
 class CHIRDeserializerImpl {
     let pkgFormat: CHIRFormat_CHIRPackage
     let pkg: Package
@@ -85,13 +102,13 @@ class CHIRDeserializerImpl {
             let typeFormat = pkgFormat.GetDefsType(index - 1)
             match (typeFormat) {
                 case CHIRFormat_CustomTypeDefElem.CustomTypeDefElem_ENUMDEF =>
-                    configEnumDef(pkgFormat.GetDefsAsEnumDef(index - 1).getOrThrow(), getCustomTypeDefAs<EnumDef>(index))
+                    configEnumDef(requiredField(pkgFormat.GetDefsAsEnumDef(index - 1)), getCustomTypeDefAs<EnumDef>(index))
                 case CHIRFormat_CustomTypeDefElem.CustomTypeDefElem_STRUCTDEF =>
-                    configStructDef(pkgFormat.GetDefsAsStructDef(index - 1).getOrThrow(), getCustomTypeDefAs<StructDef>(index))
+                    configStructDef(requiredField(pkgFormat.GetDefsAsStructDef(index - 1)), getCustomTypeDefAs<StructDef>(index))
                 case CHIRFormat_CustomTypeDefElem.CustomTypeDefElem_CLASSDEF =>
-                    configClassDef(pkgFormat.GetDefsAsClassDef(index - 1).getOrThrow(), getCustomTypeDefAs<ClassLikeDef>(index))
+                    configClassDef(requiredField(pkgFormat.GetDefsAsClassDef(index - 1)), getCustomTypeDefAs<ClassLikeDef>(index))
                 case CHIRFormat_CustomTypeDefElem.CustomTypeDefElem_EXTENDDEF =>
-                    configExtendDef(pkgFormat.GetDefsAsExtendDef(index - 1).getOrThrow(), getCustomTypeDefAs<ExtendDef>(index))
+                    configExtendDef(requiredField(pkgFormat.GetDefsAsExtendDef(index - 1)), getCustomTypeDefAs<ExtendDef>(index))
                 case CHIRFormat_CustomTypeDefElem.CustomTypeDefElem_NONE => ()
             }
         }
@@ -106,13 +123,13 @@ class CHIRDeserializerImpl {
             let valueElemKind = pkgFormat.GetValuesType(index - 1)
             match (valueElemKind) {
                 case CHIRFormat_ValueElem.ValueElem_FUNCTION   =>
-                    configFunction(pkgFormat.GetValuesAsFunction(index - 1).getOrThrow(), getValueAs<Function>(index))
+                    configFunction(requiredField(pkgFormat.GetValuesAsFunction(index - 1)), getValueAs<Function>(index))
                 case CHIRFormat_ValueElem.ValueElem_GLOBALVAR  =>
-                    configGlobalVar(pkgFormat.GetValuesAsGlobalVar(index - 1).getOrThrow(), getValueAs<GlobalVar>(index))
+                    configGlobalVar(requiredField(pkgFormat.GetValuesAsGlobalVar(index - 1)), getValueAs<GlobalVar>(index))
                 case CHIRFormat_ValueElem.ValueElem_BLOCK      =>
-                    configBlock(pkgFormat.GetValuesAsBlock(index - 1).getOrThrow(), getValueAs<Block>(index))
+                    configBlock(requiredField(pkgFormat.GetValuesAsBlock(index - 1)), getValueAs<Block>(index))
                 case CHIRFormat_ValueElem.ValueElem_BLOCKGROUP =>
-                    configBlockGroup(pkgFormat.GetValuesAsBlockGroup(index - 1).getOrThrow(), getValueAs<BlockGroup>(index))
+                    configBlockGroup(requiredField(pkgFormat.GetValuesAsBlockGroup(index - 1)), getValueAs<BlockGroup>(index))
                 case _ => ()
             }
         }
@@ -125,7 +142,8 @@ class CHIRDeserializerImpl {
             let valueElemKind = pkgFormat.GetValuesType(index - 1)
             match (valueElemKind) {
                 case CHIRFormat_ValueElem.ValueElem_LOCALVAR =>
-                    configValue(pkgFormat.GetValuesAsLocalVar(index - 1).getOrThrow().GetBase().getOrThrow(), getValueAs<LocalVar>(index))
+                    let local = requiredField(pkgFormat.GetValuesAsLocalVar(index - 1))
+                    configValue(requiredField(local.GetBase()), getValueAs<LocalVar>(index))
                 case _ => ()
             }
         }
@@ -254,7 +272,7 @@ class CHIRDeserializerImpl {
         }
         let ty: Type = match (pkgFormat.GetTypesType(id - 1)) {
             case CHIRFormat_TypeElem.TypeElem_TYPE =>
-                let t = pkgFormat.GetTypesAsType(id - 1).getOrThrow()
+                let t = requiredField(pkgFormat.GetTypesAsType(id - 1))
                 let kind = t.GetKind()
                 let modal = readModalInfo(t)
                 // some types, that don't have argTys, can be directly constructed from kind
@@ -277,32 +295,32 @@ class CHIRDeserializerImpl {
                     }
                 }
             case CHIRFormat_TypeElem.TypeElem_RAWARRAYTYPE =>
-                let rawArrayType = pkgFormat.GetTypesAsRawArrayType(id - 1).getOrThrow()
-                let base = rawArrayType.GetBase().getOrThrow()
+                let rawArrayType = requiredField(pkgFormat.GetTypesAsRawArrayType(id - 1))
+                let base = requiredField(rawArrayType.GetBase())
                 let modal = readModalInfo(base)
-                let elemTy = getType(base.GetArgTys().first.getOrThrow())
+                let elemTy = getType(requiredField(base.GetArgTys().first))
                 let dims = rawArrayType.GetDims()
                 RawArrayType.get(elemTy, dims, modal: modal)
             case CHIRFormat_TypeElem.TypeElem_VARRAYTYPE =>
-                let varrayType = pkgFormat.GetTypesAsVArrayType(id - 1).getOrThrow()
-                let base = varrayType.GetBase().getOrThrow()
+                let varrayType = requiredField(pkgFormat.GetTypesAsVArrayType(id - 1))
+                let base = requiredField(varrayType.GetBase())
                 let modal = readModalInfo(base)
-                let elemTy = getType(base.GetArgTys().first.getOrThrow())
+                let elemTy = getType(requiredField(base.GetArgTys().first))
                 let size = varrayType.GetSize()
                 VArrayType.get(elemTy, size, modal: modal)
             case CHIRFormat_TypeElem.TypeElem_FUNCTYPE =>
-                let funcType = pkgFormat.GetTypesAsFuncType(id - 1).getOrThrow()
-                let base = funcType.GetBase().getOrThrow()
+                let funcType = requiredField(pkgFormat.GetTypesAsFuncType(id - 1))
+                let base = requiredField(funcType.GetBase())
                 let modal = readModalInfo(base)
                 let argTyIndices = base.GetArgTys()
-                let retTy = getType(argTyIndices.last.getOrThrow())
+                let retTy = getType(requiredField(argTyIndices.last))
                 let argTys = collectArrayList<Type>(getTypeAs<Type>(argTyIndices.slice(0, argTyIndices.size - 1))).toArray()
                 let hasVarArg = funcType.GetHasVarArg()
                 let isCFuncType = funcType.GetIsCFuncType()
                 FuncType.get(argTys, retTy, varArg: hasVarArg, cFunc: isCFuncType, modal: modal)
             case CHIRFormat_TypeElem.TypeElem_CUSTOMTYPE =>
-                let customType = pkgFormat.GetTypesAsCustomType(id - 1).getOrThrow()
-                let base = customType.GetBase().getOrThrow()
+                let customType = requiredField(pkgFormat.GetTypesAsCustomType(id - 1))
+                let base = requiredField(customType.GetBase())
                 let modal = readModalInfo(base)
                 let typeKind = convertTypeKind(base.GetKind())
                 let def = customType.GetCustomTypeDef()
@@ -320,8 +338,8 @@ class CHIRDeserializerImpl {
                     case _ => throw IllegalArgumentException("Invalid custom type kind '${typeKind}'.")
                 }
             case CHIRFormat_TypeElem.TypeElem_GENERICTYPE =>
-                let genericType = pkgFormat.GetTypesAsGenericType(id - 1).getOrThrow()
-                let base = genericType.GetBase().getOrThrow()
+                let genericType = requiredField(pkgFormat.GetTypesAsGenericType(id - 1))
+                let base = requiredField(genericType.GetBase())
                 let modal = readModalInfo(base)
                 let identifier = genericType.GetIdentifier()
                 let srcCodeIdentifier = genericType.GetSrcCodeIdentifier()
@@ -340,7 +358,7 @@ class CHIRDeserializerImpl {
     }
 
     private func getTypeAs<T>(id: UInt32) : T {
-        return (getType(id) as T).getOrThrow()
+        return requireAs<T>(getType(id))
     }
 
     private func getTypeAs<T>(ids: Array<UInt32>) : Array<T> {
@@ -370,7 +388,7 @@ class CHIRDeserializerImpl {
         }
         match (pkgFormat.GetExprsType(id - 1)) {
             case CHIRFormat_ExpressionElem.ExpressionElem_LAMBDA =>
-                let exprFormat = pkgFormat.GetExprsAsLambda(id-1).getOrThrow()
+                let exprFormat = requiredField(pkgFormat.GetExprsAsLambda(id - 1))
                 let expr = deserializeLambda(exprFormat)
                 id2Expression[id] = expr
                 configLambda(exprFormat, expr)
@@ -379,71 +397,71 @@ class CHIRDeserializerImpl {
         }
         let (expr, exprFormat): (Expression, CHIRFormat_Expression) = match (pkgFormat.GetExprsType(id - 1)) {
             case CHIRFormat_ExpressionElem.ExpressionElem_ALLOCATEBASE =>
-                let exprFormat = pkgFormat.GetExprsAsAllocateBase(id-1).getOrThrow()
-                (deserializeAllocateBase(exprFormat), exprFormat.GetBase().getOrThrow())
+                let exprFormat = requiredField(pkgFormat.GetExprsAsAllocateBase(id - 1))
+                (deserializeAllocateBase(exprFormat), requiredField(exprFormat.GetBase()))
             case CHIRFormat_ExpressionElem.ExpressionElem_APPLYBASE =>
-                let exprFormat = pkgFormat.GetExprsAsApplyBase(id-1).getOrThrow()
-                (deserializeApplyBase(exprFormat), exprFormat.GetBase().getOrThrow().GetBase().getOrThrow())
+                let exprFormat = requiredField(pkgFormat.GetExprsAsApplyBase(id - 1))
+                (deserializeApplyBase(exprFormat), callBase(exprFormat.GetBase()))
             case CHIRFormat_ExpressionElem.ExpressionElem_BINARYEXPRESSIONBASE =>
-                let exprFormat = pkgFormat.GetExprsAsBinaryExpressionBase(id-1).getOrThrow()
-                (deserializeBinaryExpressionBase(exprFormat), exprFormat.GetBase().getOrThrow())
+                let exprFormat = requiredField(pkgFormat.GetExprsAsBinaryExpressionBase(id - 1))
+                (deserializeBinaryExpressionBase(exprFormat), requiredField(exprFormat.GetBase()))
             case CHIRFormat_ExpressionElem.ExpressionElem_BRANCH =>
-                let exprFormat = pkgFormat.GetExprsAsBranch(id-1).getOrThrow()
-                (deserializeBranch(exprFormat), exprFormat.GetBase().getOrThrow())
+                let exprFormat = requiredField(pkgFormat.GetExprsAsBranch(id - 1))
+                (deserializeBranch(exprFormat), requiredField(exprFormat.GetBase()))
             case CHIRFormat_ExpressionElem.ExpressionElem_DEBUG =>
-                let exprFormat = pkgFormat.GetExprsAsDebug(id-1).getOrThrow()
-                (deserializeDebug(exprFormat), exprFormat.GetBase().getOrThrow())
+                let exprFormat = requiredField(pkgFormat.GetExprsAsDebug(id - 1))
+                (deserializeDebug(exprFormat), requiredField(exprFormat.GetBase()))
             case CHIRFormat_ExpressionElem.ExpressionElem_EXPRESSION =>
-                let exprFormat = pkgFormat.GetExprsAsExpression(id-1).getOrThrow()
+                let exprFormat = requiredField(pkgFormat.GetExprsAsExpression(id - 1))
                 (deserializeExpression(exprFormat), exprFormat)
             case CHIRFormat_ExpressionElem.ExpressionElem_FIELD =>
-                let exprFormat = pkgFormat.GetExprsAsField(id-1).getOrThrow()
-                (deserializeField(exprFormat), exprFormat.GetBase().getOrThrow())
+                let exprFormat = requiredField(pkgFormat.GetExprsAsField(id - 1))
+                (deserializeField(exprFormat), requiredField(exprFormat.GetBase()))
             case CHIRFormat_ExpressionElem.ExpressionElem_FIELDBYNAME =>
-                let exprFormat = pkgFormat.GetExprsAsFieldByName(id-1).getOrThrow()
-                (deserializeFieldByName(exprFormat), exprFormat.GetBase().getOrThrow())
+                let exprFormat = requiredField(pkgFormat.GetExprsAsFieldByName(id - 1))
+                (deserializeFieldByName(exprFormat), requiredField(exprFormat.GetBase()))
             case CHIRFormat_ExpressionElem.ExpressionElem_GETELEMENTBYNAME =>
-                let exprFormat = pkgFormat.GetExprsAsGetElementByName(id-1).getOrThrow()
-                (deserializeGetElementByName(exprFormat), exprFormat.GetBase().getOrThrow())
+                let exprFormat = requiredField(pkgFormat.GetExprsAsGetElementByName(id - 1))
+                (deserializeGetElementByName(exprFormat), requiredField(exprFormat.GetBase()))
             case CHIRFormat_ExpressionElem.ExpressionElem_GETELEMENTREF =>
-                let exprFormat = pkgFormat.GetExprsAsGetElementRef(id-1).getOrThrow()
-                (deserializeGetElementRef(exprFormat), exprFormat.GetBase().getOrThrow())
+                let exprFormat = requiredField(pkgFormat.GetExprsAsGetElementRef(id - 1))
+                (deserializeGetElementRef(exprFormat), requiredField(exprFormat.GetBase()))
             case CHIRFormat_ExpressionElem.ExpressionElem_GETINSTANTIATEVALUE =>
-                let exprFormat = pkgFormat.GetExprsAsGetInstantiateValue(id-1).getOrThrow()
-                (deserializeGetInstantiateValue(exprFormat), exprFormat.GetBase().getOrThrow())
+                let exprFormat = requiredField(pkgFormat.GetExprsAsGetInstantiateValue(id - 1))
+                (deserializeGetInstantiateValue(exprFormat), requiredField(exprFormat.GetBase()))
             case CHIRFormat_ExpressionElem.ExpressionElem_GETRTTISTATIC =>
-                let exprFormat = pkgFormat.GetExprsAsGetRTTIStatic(id-1).getOrThrow()
-                (deserializeGetRTTIStatic(exprFormat), exprFormat.GetBase().getOrThrow())
+                let exprFormat = requiredField(pkgFormat.GetExprsAsGetRTTIStatic(id - 1))
+                (deserializeGetRTTIStatic(exprFormat), requiredField(exprFormat.GetBase()))
             case CHIRFormat_ExpressionElem.ExpressionElem_INSTANCEOF =>
-                let exprFormat = pkgFormat.GetExprsAsInstanceOf(id-1).getOrThrow()
-                (deserializeInstanceOf(exprFormat), exprFormat.GetBase().getOrThrow())
+                let exprFormat = requiredField(pkgFormat.GetExprsAsInstanceOf(id - 1))
+                (deserializeInstanceOf(exprFormat), requiredField(exprFormat.GetBase()))
             case CHIRFormat_ExpressionElem.ExpressionElem_INTRINSICBASE =>
-                let exprFormat = pkgFormat.GetExprsAsIntrinsicBase(id-1).getOrThrow()
-                (deserializeIntrinsicBase(exprFormat), exprFormat.GetBase().getOrThrow().GetBase().getOrThrow())
+                let exprFormat = requiredField(pkgFormat.GetExprsAsIntrinsicBase(id - 1))
+                (deserializeIntrinsicBase(exprFormat), callBase(exprFormat.GetBase()))
             case CHIRFormat_ExpressionElem.ExpressionElem_INVOKEBASE =>
-                let exprFormat = pkgFormat.GetExprsAsInvokeBase(id-1).getOrThrow()
-                (deserializeInvoke(exprFormat), exprFormat.GetBase().getOrThrow().GetBase().getOrThrow())
+                let exprFormat = requiredField(pkgFormat.GetExprsAsInvokeBase(id - 1))
+                (deserializeInvoke(exprFormat), callBase(exprFormat.GetBase()))
             case CHIRFormat_ExpressionElem.ExpressionElem_MULTIBRANCH =>
-                let exprFormat = pkgFormat.GetExprsAsMultiBranch(id-1).getOrThrow()
-                (deserializeMultiBranch(exprFormat), exprFormat.GetBase().getOrThrow())
+                let exprFormat = requiredField(pkgFormat.GetExprsAsMultiBranch(id - 1))
+                (deserializeMultiBranch(exprFormat), requiredField(exprFormat.GetBase()))
             case CHIRFormat_ExpressionElem.ExpressionElem_NUMERICCASTBASE =>
-                let exprFormat = pkgFormat.GetExprsAsNumericCastBase(id-1).getOrThrow()
-                (deserializeNumericCastBase(exprFormat), exprFormat.GetBase().getOrThrow())
+                let exprFormat = requiredField(pkgFormat.GetExprsAsNumericCastBase(id - 1))
+                (deserializeNumericCastBase(exprFormat), requiredField(exprFormat.GetBase()))
             case CHIRFormat_ExpressionElem.ExpressionElem_RAWARRAYALLOCATEBASE =>
-                let exprFormat = pkgFormat.GetExprsAsRawArrayAllocateBase(id-1).getOrThrow()
-                (deserializeRawArrayAllocateBase(exprFormat), exprFormat.GetBase().getOrThrow())
+                let exprFormat = requiredField(pkgFormat.GetExprsAsRawArrayAllocateBase(id - 1))
+                (deserializeRawArrayAllocateBase(exprFormat), requiredField(exprFormat.GetBase()))
             case CHIRFormat_ExpressionElem.ExpressionElem_SPAWNBASE =>
-                let exprFormat = pkgFormat.GetExprsAsSpawnBase(id-1).getOrThrow()
-                (deserializeSpawnBase(exprFormat), exprFormat.GetBase().getOrThrow())
+                let exprFormat = requiredField(pkgFormat.GetExprsAsSpawnBase(id - 1))
+                (deserializeSpawnBase(exprFormat), requiredField(exprFormat.GetBase()))
             case CHIRFormat_ExpressionElem.ExpressionElem_STOREELEMENTBYNAME =>
-                let exprFormat = pkgFormat.GetExprsAsStoreElementByName(id-1).getOrThrow()
-                (deserializeStoreElementByName(exprFormat), exprFormat.GetBase().getOrThrow())
+                let exprFormat = requiredField(pkgFormat.GetExprsAsStoreElementByName(id - 1))
+                (deserializeStoreElementByName(exprFormat), requiredField(exprFormat.GetBase()))
             case CHIRFormat_ExpressionElem.ExpressionElem_STOREELEMENTREF =>
-                let exprFormat = pkgFormat.GetExprsAsStoreElementRef(id-1).getOrThrow()
-                (deserializeStoreElementRef(exprFormat), exprFormat.GetBase().getOrThrow())
+                let exprFormat = requiredField(pkgFormat.GetExprsAsStoreElementRef(id - 1))
+                (deserializeStoreElementRef(exprFormat), requiredField(exprFormat.GetBase()))
             case CHIRFormat_ExpressionElem.ExpressionElem_UNARYEXPRESSIONBASE =>
-                let exprFormat = pkgFormat.GetExprsAsUnaryExpressionBase(id-1).getOrThrow()
-                (deserializeUnaryExpressionBase(exprFormat), exprFormat.GetBase().getOrThrow())
+                let exprFormat = requiredField(pkgFormat.GetExprsAsUnaryExpressionBase(id - 1))
+                (deserializeUnaryExpressionBase(exprFormat), requiredField(exprFormat.GetBase()))
             case _ =>
                 throw IllegalArgumentException("Unsupported expression type at identifier '${id}' during CHIR deserialization.")
         }
@@ -476,13 +494,13 @@ class CHIRDeserializerImpl {
         let typeFormat = pkgFormat.GetDefsType(id - 1)
         let value : CustomTypeDef = match (typeFormat) {
             case CHIRFormat_CustomTypeDefElem.CustomTypeDefElem_ENUMDEF =>
-                deserializeEnumDef(pkgFormat.GetDefsAsEnumDef(id-1).getOrThrow())
+                deserializeEnumDef(requiredField(pkgFormat.GetDefsAsEnumDef(id - 1)))
             case CHIRFormat_CustomTypeDefElem.CustomTypeDefElem_STRUCTDEF =>
-                deserializeStructDef(pkgFormat.GetDefsAsStructDef(id-1).getOrThrow())
+                deserializeStructDef(requiredField(pkgFormat.GetDefsAsStructDef(id - 1)))
             case CHIRFormat_CustomTypeDefElem.CustomTypeDefElem_CLASSDEF =>
-                deserializeClassDef(pkgFormat.GetDefsAsClassDef(id-1).getOrThrow())
+                deserializeClassDef(requiredField(pkgFormat.GetDefsAsClassDef(id - 1)))
             case CHIRFormat_CustomTypeDefElem.CustomTypeDefElem_EXTENDDEF =>
-                deserializeExtendDef(pkgFormat.GetDefsAsExtendDef(id-1).getOrThrow())
+                deserializeExtendDef(requiredField(pkgFormat.GetDefsAsExtendDef(id - 1)))
             case CHIRFormat_CustomTypeDefElem.CustomTypeDefElem_NONE =>
                 throw CHIRException("Invalid custom type definition at identifier '${id}': kind is NONE.")
         }
@@ -491,7 +509,7 @@ class CHIRDeserializerImpl {
     }
 
     private func getCustomTypeDefAs<T>(id: UInt32) : T {
-        return (getCustomTypeDef(id) as T).getOrThrow()
+        return requireAs<T>(getCustomTypeDef(id))
     }
 
     private func tryGetCustomTypeDef(id: UInt32): Option<CustomTypeDef> {
@@ -509,13 +527,13 @@ class CHIRDeserializerImpl {
     }
 
     private func configValue(valueFormat: CHIRFormat_Value, value: Value) {
-        let baseFormat = valueFormat.GetBase().getOrThrow()
+        let baseFormat = requiredField(valueFormat.GetBase())
         configBase(baseFormat, value)
         value._identifier = valueFormat.GetIdentifier()
     }
 
     private func deserializeEnumDef(enumDefFormat: CHIRFormat_EnumDef): EnumDef {
-        let base = enumDefFormat.GetBase().getOrThrow()
+        let base = requiredField(enumDefFormat.GetBase())
         let srcCodeName = base.GetSrcCodeIdentifier()
         let pkgName = base.GetPackageName()
         let nonExhaustive = enumDefFormat.GetNonExhaustive()
@@ -526,7 +544,7 @@ class CHIRDeserializerImpl {
     }
 
     private func deserializeStructDef(structDefFormat: CHIRFormat_StructDef): StructDef {
-        let base = structDefFormat.GetBase().getOrThrow()
+        let base = requiredField(structDefFormat.GetBase())
         let identifier = base.GetIdentifier()
         let srcCodeName = base.GetSrcCodeIdentifier()
         let pkgName = base.GetPackageName()
@@ -536,7 +554,7 @@ class CHIRDeserializerImpl {
     }
 
     private func deserializeClassDef(classDefFormat: CHIRFormat_ClassDef): ClassLikeDef {
-        let base = classDefFormat.GetBase().getOrThrow()
+        let base = requiredField(classDefFormat.GetBase())
         let identifier = base.GetIdentifier()
         let srcCodeName = base.GetSrcCodeIdentifier()
         let pkgName = base.GetPackageName()
@@ -546,7 +564,7 @@ class CHIRDeserializerImpl {
     }
 
     private func deserializeExtendDef(extendDefFormat: CHIRFormat_ExtendDef): ExtendDef {
-        let base = extendDefFormat.GetBase().getOrThrow()
+        let base = requiredField(extendDefFormat.GetBase())
         let identifier = base.GetIdentifier()
         let pkgName = base.GetPackageName()
         let extendedType = getType(extendDefFormat.GetExtendedType())
@@ -564,8 +582,7 @@ class CHIRDeserializerImpl {
             DebugLocation.invalid()
         }
         let anno = CustomAnnoInstance(className, loc)
-        let argValues = annoFormat.GetArgValues()
-        anno._argValues = ArrayList<String>(argValues.size, { i => argValues[i].getOrThrow() })
+        anno._argValues = requiredStrings(annoFormat.GetArgValues())
         return anno
     }
 
@@ -574,14 +591,14 @@ class CHIRDeserializerImpl {
         let annoInfo = AnnoInfo(mangledName)
         if (let annoInstanceFormat <- annoInfoFormat.GetAnnoInstances() && !annoInstanceFormat.isEmpty()) {
             for (anno in annoInstanceFormat) {
-                annoInfo._annoInstances.add(deserializeAnnoInstance(anno.getOrThrow()))
+                annoInfo._annoInstances.add(deserializeAnnoInstance(requiredField(anno)))
             }
         }
         return annoInfo
     }
 
     private func deserializeParameter(parameterFormat: CHIRFormat_Parameter): Parameter {
-        let valueFormat = parameterFormat.GetBase().getOrThrow()
+        let valueFormat = requiredField(parameterFormat.GetBase())
         let ty = getType(valueFormat.GetType())
         let param: Parameter
         if (let Some(v) <- tryGetValueAs<Function>(parameterFormat.GetOwnedFunc())) {
@@ -646,13 +663,12 @@ class CHIRDeserializerImpl {
     }
 
     private func deserializeFeatures(globalValueFormat: CHIRFormat_GlobalValue): ArrayList<String> {
-        let featuresRaw = globalValueFormat.GetFeatures()
-        return ArrayList<String>(featuresRaw.size, { i => featuresRaw[i].getOrThrow() })
+        return requiredStrings(globalValueFormat.GetFeatures())
     }
 
     private func deserializeGlobalVar(globalVarFormat: CHIRFormat_GlobalVar): GlobalVar {
-        let globalValueFormat = globalVarFormat.GetBase().getOrThrow()
-        let valueFormat = globalValueFormat.GetBase().getOrThrow()
+        let globalValueFormat = requiredField(globalVarFormat.GetBase())
+        let valueFormat = requiredField(globalValueFormat.GetBase())
         let ty = getType(valueFormat.GetType())
         let identifier = valueFormat.GetIdentifier()
         let srcCodeName = globalValueFormat.GetSrcCodeIdentifier()
@@ -663,8 +679,8 @@ class CHIRDeserializerImpl {
     }
 
     private func deserializeFunction(funcFormat: CHIRFormat_Function): Function {
-        let globalValueFormat = funcFormat.GetBase().getOrThrow()
-        let valueFormat = globalValueFormat.GetBase().getOrThrow()
+        let globalValueFormat = requiredField(funcFormat.GetBase())
+        let valueFormat = requiredField(globalValueFormat.GetBase())
         let funcTy = getTypeAs<FuncType>(valueFormat.GetType())
         let identifier = valueFormat.GetIdentifier()
         let srcCodeName = globalValueFormat.GetSrcCodeIdentifier()
@@ -702,76 +718,79 @@ class CHIRDeserializerImpl {
         }
         match (pkgFormat.GetValuesType(id - 1)) {
             case CHIRFormat_ValueElem.ValueElem_BLOCK =>
-                let blockFormat = pkgFormat.GetValuesAsBlock(id - 1).getOrThrow()
+                let blockFormat = requiredField(pkgFormat.GetValuesAsBlock(id - 1))
                 let block = deserializeBlock(blockFormat)
                 id2Value[id] = block
-                configValue(blockFormat.GetBase().getOrThrow(), block)
+                configValue(requiredField(blockFormat.GetBase()), block)
             case CHIRFormat_ValueElem.ValueElem_BLOCKGROUP =>
-                let blockGroupFormat = pkgFormat.GetValuesAsBlockGroup(id - 1).getOrThrow()
+                let blockGroupFormat = requiredField(pkgFormat.GetValuesAsBlockGroup(id - 1))
                 let blockGroup = deserializeBlockGroup(blockGroupFormat)
                 id2Value[id] = blockGroup
-                configValue(blockGroupFormat.GetBase().getOrThrow(), blockGroup)
+                configValue(requiredField(blockGroupFormat.GetBase()), blockGroup)
             case CHIRFormat_ValueElem.ValueElem_BOOLLITERAL =>
-                let boolLiteralFormat = pkgFormat.GetValuesAsBoolLiteral(id - 1).getOrThrow()
+                let boolLiteralFormat = requiredField(pkgFormat.GetValuesAsBoolLiteral(id - 1))
                 let boolLiteral = BoolLiteral.get(boolLiteralFormat.GetVal())
                 id2Value[id] = boolLiteral
-                configValue(boolLiteralFormat.GetBase().getOrThrow().GetBase().getOrThrow(), boolLiteral)
+                configValue(literalBase(boolLiteralFormat.GetBase()), boolLiteral)
             case CHIRFormat_ValueElem.ValueElem_FLOATLITERAL =>
-                let floatLiteralFormat = pkgFormat.GetValuesAsFloatLiteral(id - 1).getOrThrow()
-                let valueType = floatLiteralFormat.GetBase().getOrThrow().GetBase().getOrThrow().GetType()
+                let floatLiteralFormat = requiredField(pkgFormat.GetValuesAsFloatLiteral(id - 1))
+                let base = literalBase(floatLiteralFormat.GetBase())
+                let valueType = base.GetType()
                 let floatType = getTypeAs<FloatType>(valueType)
                 let floatLiteral = FloatLiteral.get(floatType, floatLiteralFormat.GetVal())
                 id2Value[id] = floatLiteral
-                configValue(floatLiteralFormat.GetBase().getOrThrow().GetBase().getOrThrow(), floatLiteral)
+                configValue(base, floatLiteral)
             case CHIRFormat_ValueElem.ValueElem_FUNCTION =>
-                let funcFormat = pkgFormat.GetValuesAsFunction(id - 1).getOrThrow()
+                let funcFormat = requiredField(pkgFormat.GetValuesAsFunction(id - 1))
                 let function = deserializeFunction(funcFormat)
                 id2Value[id] = function
             case CHIRFormat_ValueElem.ValueElem_GLOBALVAR =>
-                let globalVarFormat = pkgFormat.GetValuesAsGlobalVar(id - 1).getOrThrow()
+                let globalVarFormat = requiredField(pkgFormat.GetValuesAsGlobalVar(id - 1))
                 let globalVar = deserializeGlobalVar(globalVarFormat)
                 id2Value[id] = globalVar
             case CHIRFormat_ValueElem.ValueElem_INTLITERAL =>
-                let intLiteralFormat = pkgFormat.GetValuesAsIntLiteral(id - 1).getOrThrow()
-                let valueType = intLiteralFormat.GetBase().getOrThrow().GetBase().getOrThrow().GetType()
+                let intLiteralFormat = requiredField(pkgFormat.GetValuesAsIntLiteral(id - 1))
+                let base = literalBase(intLiteralFormat.GetBase())
+                let valueType = base.GetType()
                 let intType = getTypeAs<IntType>(valueType)
                 let intLiteral = IntLiteral.get(intType, intLiteralFormat.GetVal())
                 id2Value[id] = intLiteral
-                configValue(intLiteralFormat.GetBase().getOrThrow().GetBase().getOrThrow(), intLiteral)
+                configValue(base, intLiteral)
             case CHIRFormat_ValueElem.ValueElem_LOCALVAR =>
-                let localVarFormat = pkgFormat.GetValuesAsLocalVar(id - 1).getOrThrow()
+                let localVarFormat = requiredField(pkgFormat.GetValuesAsLocalVar(id - 1))
                 let localVar = deserializeLocalVar(localVarFormat)
                 id2Value[id] = localVar
-                configValue(localVarFormat.GetBase().getOrThrow(), localVar)
+                configValue(requiredField(localVarFormat.GetBase()), localVar)
             case CHIRFormat_ValueElem.ValueElem_NULLLITERAL =>
-                let nullLiteralFormat = pkgFormat.GetValuesAsNullLiteral(id - 1).getOrThrow()
-                let valueType = nullLiteralFormat.GetBase().getOrThrow().GetBase().getOrThrow().GetType()
+                let nullLiteralFormat = requiredField(pkgFormat.GetValuesAsNullLiteral(id - 1))
+                let base = literalBase(nullLiteralFormat.GetBase())
+                let valueType = base.GetType()
                 let convertedType = getType(valueType)
                 let nullLiteral = NullLiteral.get(convertedType)
                 id2Value[id] = nullLiteral
-                configValue(nullLiteralFormat.GetBase().getOrThrow().GetBase().getOrThrow(), nullLiteral)
+                configValue(base, nullLiteral)
             case CHIRFormat_ValueElem.ValueElem_PARAMETER =>
-                let parameterFormat = pkgFormat.GetValuesAsParameter(id - 1).getOrThrow()
+                let parameterFormat = requiredField(pkgFormat.GetValuesAsParameter(id - 1))
                 let parameter = deserializeParameter(parameterFormat)
                 id2Value[id] = parameter
-                configValue(parameterFormat.GetBase().getOrThrow(), parameter)
+                configValue(requiredField(parameterFormat.GetBase()), parameter)
             case CHIRFormat_ValueElem.ValueElem_RUNELITERAL =>
-                let runeLiteralFormat = pkgFormat.GetValuesAsRuneLiteral(id - 1).getOrThrow()
+                let runeLiteralFormat = requiredField(pkgFormat.GetValuesAsRuneLiteral(id - 1))
                 let runeLiteral = RuneLiteral.get(Rune(runeLiteralFormat.GetVal()))
                 id2Value[id] = runeLiteral
-                configValue(runeLiteralFormat.GetBase().getOrThrow().GetBase().getOrThrow(), runeLiteral)
+                configValue(literalBase(runeLiteralFormat.GetBase()), runeLiteral)
             case CHIRFormat_ValueElem.ValueElem_STRINGLITERAL =>
-                let stringLiteralFormat = pkgFormat.GetValuesAsStringLiteral(id - 1).getOrThrow()
-                let base = stringLiteralFormat.GetBase().getOrThrow().GetBase().getOrThrow()
+                let stringLiteralFormat = requiredField(pkgFormat.GetValuesAsStringLiteral(id - 1))
+                let base = literalBase(stringLiteralFormat.GetBase())
                 let stringType = getTypeAs<StructType>(base.GetType())
                 let stringLiteral = StringLiteral.get(stringType, stringLiteralFormat.GetVal())
                 id2Value[id] = stringLiteral
                 configValue(base, stringLiteral)
             case CHIRFormat_ValueElem.ValueElem_UNITLITERAL =>
-                let unitLiteralFormat = pkgFormat.GetValuesAsUnitLiteral(id - 1).getOrThrow()
+                let unitLiteralFormat = requiredField(pkgFormat.GetValuesAsUnitLiteral(id - 1))
                 let unitLiteral = UnitLiteral.get()
                 id2Value[id] = unitLiteral
-                configValue(unitLiteralFormat.GetBase().getOrThrow().GetBase().getOrThrow(), unitLiteral)
+                configValue(literalBase(unitLiteralFormat.GetBase()), unitLiteral)
             case _ =>
                 throw CHIRException("Unsupported value type at identifier '${id}'.")
         }
@@ -783,7 +802,7 @@ class CHIRDeserializerImpl {
     }
 
     private func getValueAs<T>(id: UInt32): T {
-        return (getValue(id) as T).getOrThrow()
+        return requireAs<T>(getValue(id))
     }
 
     private func getValueAs<T>(ids: Array<UInt32>) : Array<T> {
@@ -809,8 +828,8 @@ class CHIRDeserializerImpl {
     }
 
     private func deserializeDebugLocation(debugLocationFormat : CHIRFormat_DebugLocation) {
-        let start = createPosition(debugLocationFormat.GetBeginPos().getOrThrow())
-        let end = createPosition(debugLocationFormat.GetEndPos().getOrThrow())
+        let start = createPosition(requiredField(debugLocationFormat.GetBeginPos()))
+        let end = createPosition(requiredField(debugLocationFormat.GetEndPos()))
         let debugLocation = DebugLocation(start, end, Path(debugLocationFormat.GetFilePath()))
         debugLocation._fileId = UInt64(debugLocationFormat.GetFileId())
         debugLocation._scopeInfo = ArrayList<Int64>.of(debugLocationFormat.GetScope().mapTo<Int64>({ v => Int64(v) }))
@@ -824,20 +843,16 @@ class CHIRDeserializerImpl {
             match (baseFormat.GetAnnosType(index)) {
                 case CHIRFormat_Annotation.Annotation_NEEDCHECKARRAYBOUND =>
                     base.setAnno<NeedCheckArrayBound, Bool>(
-                        baseFormat.GetAnnosAsNeedCheckArrayBound(index)
-                        .getOrThrow().GetNeed())
+                        requiredField(baseFormat.GetAnnosAsNeedCheckArrayBound(index)).GetNeed())
                 case CHIRFormat_Annotation.Annotation_NEEDCHECKCAST =>
                     base.setAnno<NeedCheckCast, Bool>(
-                        baseFormat.GetAnnosAsNeedCheckCast(index)
-                        .getOrThrow().GetNeed())
+                        requiredField(baseFormat.GetAnnosAsNeedCheckCast(index)).GetNeed())
                 case CHIRFormat_Annotation.Annotation_DEBUGLOCATIONINFOFORWARNING =>
                     base.setAnno<DebugLocationInfoForWarning, DebugLocation>(
-                        deserializeDebugLocation(baseFormat.GetAnnosAsDebugLocationInfoForWarning(index)
-                        .getOrThrow()))
+                        deserializeDebugLocation(requiredField(baseFormat.GetAnnosAsDebugLocationInfoForWarning(index))))
                 case CHIRFormat_Annotation.Annotation_LINKTYPEINFO =>
                     base.setAnno<LinkTypeInfo, LinkType>(
-                        match(baseFormat.GetAnnosAsLinkTypeInfo(index)
-                        .getOrThrow().GetLinkage()) {
+                        match(requiredField(baseFormat.GetAnnosAsLinkTypeInfo(index)).GetLinkage()) {
                             case CHIRFormat_Linkage.Linkage_WEAK_ODR =>
                                 LinkType.WeakOdr
                             case CHIRFormat_Linkage.Linkage_EXTERNAL =>
@@ -852,8 +867,7 @@ class CHIRDeserializerImpl {
                     )
                 case CHIRFormat_Annotation.Annotation_SKIPCHECK =>
                     base.setAnno<SkipCheck, SkipKind>(
-                        match(baseFormat.GetAnnosAsSkipCheck(index)
-                        .getOrThrow().GetSkipKind()){
+                        match(requiredField(baseFormat.GetAnnosAsSkipCheck(index)).GetSkipKind()){
                             case CHIRFormat_SkipKind.SkipKind_NO_SKIP =>
                                 SkipKind.NoSkip
                             case CHIRFormat_SkipKind.SkipKind_SKIP_DCE_WARNING =>
@@ -865,40 +879,35 @@ class CHIRDeserializerImpl {
                         })
                 case CHIRFormat_Annotation.Annotation_NEVEROVERFLOWINFO =>
                     base.setAnno<NeverOverflowInfo, Bool>(
-                        baseFormat.GetAnnosAsNeverOverflowInfo(index)
-                        .getOrThrow().GetNeverOverflow())
+                        requiredField(baseFormat.GetAnnosAsNeverOverflowInfo(index)).GetNeverOverflow())
                 case CHIRFormat_Annotation.Annotation_GENERATEDFROMFORIN =>
                     base.setAnno<GeneratedFromForIn, Bool>(
-                        baseFormat.GetAnnosAsGeneratedFromForIn(index)
-                        .getOrThrow().GetValue())
+                        requiredField(baseFormat.GetAnnosAsGeneratedFromForIn(index)).GetValue())
                 case CHIRFormat_Annotation.Annotation_ISAUTOENVCLASS =>
                     base.setAnno<IsAutoEnvClass, Bool>(
-                        baseFormat.GetAnnosAsIsAutoEnvClass(index)
-                        .getOrThrow().GetValue())
+                        requiredField(baseFormat.GetAnnosAsIsAutoEnvClass(index)).GetValue())
                 case CHIRFormat_Annotation.Annotation_ISCAPTUREDCLASSINCC =>
                     base.setAnno<IsCapturedClassInCC, Bool>(
-                        baseFormat.GetAnnosAsIsCapturedClassInCC(index)
-                        .getOrThrow().GetValue())
+                        requiredField(baseFormat.GetAnnosAsIsCapturedClassInCC(index)).GetValue())
                 case CHIRFormat_Annotation.Annotation_ENUMCASEINDEX =>
-                    let caseIndex = baseFormat.GetAnnosAsEnumCaseIndex(index)
-                        .getOrThrow().GetIndex()
+                    let caseIndex = requiredField(baseFormat.GetAnnosAsEnumCaseIndex(index)).GetIndex()
                     if (caseIndex != -1) {
                         base.setAnno<EnumCaseIndex, Option<UInt64>>(Some(UInt64(caseIndex)))
                     }
                 case CHIRFormat_Annotation.Annotation_VIRMETHODOFFSET =>
-                    let offset = baseFormat.GetAnnosAsVirMethodOffset(index).getOrThrow().GetOffset()
+                    let offset = requiredField(baseFormat.GetAnnosAsVirMethodOffset(index)).GetOffset()
                     if (offset != -1) {
                         base.setAnno<VirMethodOffset, Option<UInt64>>(Some(UInt64(offset)))
                     }
                 case CHIRFormat_Annotation.Annotation_WRAPPEDRAWMETHOD =>
                     base.setAnno<WrappedRawMethod, Option<Function>>(Some(getValueAs<Function>(
-                        baseFormat.GetAnnosAsWrappedRawMethod(index).getOrThrow().GetRawMethod())))
+                        requiredField(baseFormat.GetAnnosAsWrappedRawMethod(index)).GetRawMethod())))
                 case CHIRFormat_Annotation.Annotation_OVERRIDESRCFUNCTYPE =>
                     base.setAnno<OverrideSrcFuncType, Option<FuncType>>(Some(getTypeAs<FuncType>(
-                        baseFormat.GetAnnosAsOverrideSrcFuncType(index).getOrThrow().GetType())))
+                        requiredField(baseFormat.GetAnnosAsOverrideSrcFuncType(index)).GetType())))
                 case CHIRFormat_Annotation.Annotation_MATCHCASEID =>
                     base.setAnno<MatchCaseId, Option<UInt64>>(Some(
-                        baseFormat.GetAnnosAsMatchCaseId(index).getOrThrow().GetId()))
+                        requiredField(baseFormat.GetAnnosAsMatchCaseId(index)).GetId()))
                 case _ => ()
             }
         }
@@ -910,7 +919,7 @@ class CHIRDeserializerImpl {
     }
 
     private func configExpression(exprFormat: CHIRFormat_Expression, expr: Expression) {
-        configBase(exprFormat.GetBase().getOrThrow(), expr)
+        configBase(requiredField(exprFormat.GetBase()), expr)
 
         expr._owner = getValueAs<Block>(exprFormat.GetOwner())
         // some terminators don't have result
@@ -924,7 +933,7 @@ class CHIRDeserializerImpl {
     }
 
     private func configLambda(buffer: CHIRFormat_Lambda, lambda: Lambda) {
-        configExpression(buffer.GetBase().getOrThrow(), lambda)
+        configExpression(requiredField(buffer.GetBase()), lambda)
         for (id in buffer.GetParams()) {
             lambda._parameters.add(getValueAs<Parameter>(id))
         }
@@ -1430,7 +1439,7 @@ class CHIRDeserializerImpl {
     }
 
     private func deserializeUnaryExpressionBase(exprFormat: CHIRFormat_UnaryExpressionBase): UnaryExpressionBase {
-        let base = exprFormat.GetBase().getOrThrow()
+        let base = requiredField(exprFormat.GetBase())
         let kind = convertExprKind(base.GetKind())
         let operands = base.GetOperands()
         let op = getValue(operands[0])
@@ -1446,7 +1455,7 @@ class CHIRDeserializerImpl {
     }
 
     private func deserializeBinaryExpressionBase(exprFormat: CHIRFormat_BinaryExpressionBase): BinaryExpressionBase {
-        let base = exprFormat.GetBase().getOrThrow()
+        let base = requiredField(exprFormat.GetBase())
         let kind = convertExprKind(base.GetKind())
         let operands = base.GetOperands()
         let lhs = getValue(operands[0])
@@ -1525,7 +1534,7 @@ class CHIRDeserializerImpl {
     }
 
     private func deserializeAllocateBase(exprFormat: CHIRFormat_AllocateBase): Expression {
-        let base = exprFormat.GetBase().getOrThrow()
+        let base = requiredField(exprFormat.GetBase())
         let kind = convertExprKind(base.GetKind())
         let targetType = getTypeAs<Type>(exprFormat.GetAllocatedType())
         if (kind.isTerminator()) {
@@ -1539,8 +1548,8 @@ class CHIRDeserializerImpl {
     }
 
     private func deserializeIntrinsicBase(exprFormat: CHIRFormat_IntrinsicBase): Expression {
-        let funcCall = exprFormat.GetBase().getOrThrow()
-        let base = funcCall.GetBase().getOrThrow()
+        let funcCall = requiredField(exprFormat.GetBase())
+        let base = requiredField(funcCall.GetBase())
         let kind = convertExprKind(base.GetKind())
         let intrinsicKind = convertIntrinsicKind(exprFormat.GetIntrinsicKind())
         let operands = base.GetOperands()
@@ -1559,7 +1568,7 @@ class CHIRDeserializerImpl {
     }
 
     private func deserializeRawArrayAllocateBase(exprFormat: CHIRFormat_RawArrayAllocateBase): Expression {
-        let base = exprFormat.GetBase().getOrThrow()
+        let base = requiredField(exprFormat.GetBase())
         let kind = convertExprKind(base.GetKind())
         let elementType = getType(exprFormat.GetElementType())
         let operands = base.GetOperands()
@@ -1574,7 +1583,7 @@ class CHIRDeserializerImpl {
     }
 
     private func deserializeSpawnBase(exprFormat: CHIRFormat_SpawnBase): Expression {
-        let base = exprFormat.GetBase().getOrThrow()
+        let base = requiredField(exprFormat.GetBase())
         let kind = convertExprKind(base.GetKind())
         let operands = base.GetOperands()
         let val = getValue(operands[0])
@@ -1603,24 +1612,21 @@ class CHIRDeserializerImpl {
     }
 
     private func deserializeGetElementRef(exprFormat: CHIRFormat_GetElementRef): GetElementRef {
-        let base = exprFormat.GetBase().getOrThrow()
+        let base = requiredField(exprFormat.GetBase())
         let location = getValue(base.GetOperands()[0])
         let path = collectArrayList<UInt64>(exprFormat.GetPath())
         return GetElementRef(location, path)
     }
 
     private func deserializeGetElementByName(exprFormat: CHIRFormat_GetElementByName): GetElementByName {
-        let base = exprFormat.GetBase().getOrThrow()
+        let base = requiredField(exprFormat.GetBase())
         let location = getValue(base.GetOperands()[0])
-        var names = ArrayList<String>()
-        for (nameOpt in exprFormat.GetFieldNames()) {
-            names.add(nameOpt.getOrThrow())
-        }
+        let names = requiredStrings(exprFormat.GetFieldNames())
         return GetElementByName(location, names)
     }
 
     private func deserializeStoreElementRef(exprFormat: CHIRFormat_StoreElementRef): StoreElementRef {
-        let base = exprFormat.GetBase().getOrThrow()
+        let base = requiredField(exprFormat.GetBase())
         let operands = base.GetOperands()
         let value = getValue(operands[0])
         let location = getValue(operands[1])
@@ -1629,20 +1635,17 @@ class CHIRDeserializerImpl {
     }
 
     private func deserializeStoreElementByName(exprFormat: CHIRFormat_StoreElementByName): StoreElementByName {
-        let base = exprFormat.GetBase().getOrThrow()
+        let base = requiredField(exprFormat.GetBase())
         let operands = base.GetOperands()
         let value = getValue(operands[0])
         let location = getValue(operands[1])
-        var names = ArrayList<String>()
-        for (nameOpt in exprFormat.GetFieldNames()) {
-            names.add(nameOpt.getOrThrow())
-        }
+        let names = requiredStrings(exprFormat.GetFieldNames())
         return StoreElementByName(value, location, names)
     }
 
     private func deserializeApplyBase(exprFormat: CHIRFormat_ApplyBase): ApplyBase {
-        let funcCall = exprFormat.GetBase().getOrThrow()
-        let base = funcCall.GetBase().getOrThrow()
+        let funcCall = requiredField(exprFormat.GetBase())
+        let base = requiredField(funcCall.GetBase())
         let kind = convertExprKind(base.GetKind())
         let operands = base.GetOperands()
         let callee = getValue(operands[0])
@@ -1675,8 +1678,8 @@ class CHIRDeserializerImpl {
     }
 
     private func deserializeInvoke(exprFormat: CHIRFormat_InvokeBase): Expression {
-        let funcCall = exprFormat.GetBase().getOrThrow()
-        let base = funcCall.GetBase().getOrThrow()
+        let funcCall = requiredField(exprFormat.GetBase())
+        let base = requiredField(funcCall.GetBase())
         let kind = convertExprKind(base.GetKind())
         let operands = base.GetOperands()
         assert(operands.size >= 2, "Invoke operands must include a method and caller.")
@@ -1701,7 +1704,7 @@ class CHIRDeserializerImpl {
     }
 
     private func deserializeNumericCastBase(exprFormat: CHIRFormat_NumericCastBase): NumericCastBase {
-        let base = exprFormat.GetBase().getOrThrow()
+        let base = requiredField(exprFormat.GetBase())
         let kind = convertExprKind(base.GetKind())
         let operands = base.GetOperands()
         let operand = getValue(operands[0])
@@ -1716,31 +1719,28 @@ class CHIRDeserializerImpl {
     }
 
     private func deserializeInstanceOf(exprFormat: CHIRFormat_InstanceOf): InstanceOf {
-        let base = exprFormat.GetBase().getOrThrow()
+        let base = requiredField(exprFormat.GetBase())
         let operand = getValue(base.GetOperands()[0])
         let targetTy = getType(exprFormat.GetTargetType())
         return InstanceOf(operand, targetTy)
     }
 
     private func deserializeField(exprFormat: CHIRFormat_Field): Field {
-        let base = exprFormat.GetBase().getOrThrow()
+        let base = requiredField(exprFormat.GetBase())
         let val = getValue(base.GetOperands()[0])
         let path = collectArrayList<UInt64>(exprFormat.GetPath())
         return Field(val, path)
     }
 
     private func deserializeFieldByName(exprFormat: CHIRFormat_FieldByName): FieldByName {
-        let base = exprFormat.GetBase().getOrThrow()
+        let base = requiredField(exprFormat.GetBase())
         let val = getValue(base.GetOperands()[0])
-        var names = ArrayList<String>()
-        for (nameOpt in exprFormat.GetFieldNames()) {
-            names.add(nameOpt.getOrThrow())
-        }
+        let names = requiredStrings(exprFormat.GetFieldNames())
         return FieldByName(val, names)
     }
 
     private func deserializeBranch(exprFormat: CHIRFormat_Branch): Branch {
-        let base = exprFormat.GetBase().getOrThrow()
+        let base = requiredField(exprFormat.GetBase())
         let operands = base.GetOperands()
         let condition = getValue(operands[0])
         let trueTarget = getValueAs<Block>(operands[1])
@@ -1751,7 +1751,7 @@ class CHIRDeserializerImpl {
     }
 
     private func deserializeMultiBranch(exprFormat: CHIRFormat_MultiBranch): MultiBranch {
-        let base = exprFormat.GetBase().getOrThrow()
+        let base = requiredField(exprFormat.GetBase())
         let operands = base.GetOperands()
         let condition = getValue(operands[0])
         let defaultTarget = getValueAs<Block>(operands[1])
@@ -1767,7 +1767,7 @@ class CHIRDeserializerImpl {
     }
 
     private func deserializeDebug(exprFormat: CHIRFormat_Debug): Debug {
-        let base = exprFormat.GetBase().getOrThrow()
+        let base = requiredField(exprFormat.GetBase())
         let operands = base.GetOperands()
         let location = getValue(operands[0])
         let srcCodeName = exprFormat.GetSrcCodeName()
@@ -1789,7 +1789,7 @@ class CHIRDeserializerImpl {
     }
 
     private func deserializeGetInstantiateValue(exprFormat: CHIRFormat_GetInstantiateValue): GetInstantiateValue {
-        let base = exprFormat.GetBase().getOrThrow()
+        let base = requiredField(exprFormat.GetBase())
         let funcDecl = getValueAs<Function>(base.GetOperands()[0])
         let instantiateTypes = ArrayList<Type>()
         for (id in exprFormat.GetInstantiateTypes()) {
@@ -1799,13 +1799,13 @@ class CHIRDeserializerImpl {
     }
 
     private func deserializeGetRTTIStatic(exprFormat: CHIRFormat_GetRTTIStatic): GetRTTIStatic {
-        let base = exprFormat.GetBase().getOrThrow()
+        let base = requiredField(exprFormat.GetBase())
         let rttiType = getType(exprFormat.GetRttiType())
         return GetRTTIStatic(rttiType)
     }
 
     private func configBlock(blockFormat: CHIRFormat_Block, block: Block) {
-        configValue(blockFormat.GetBase().getOrThrow(), block)
+        configValue(requiredField(blockFormat.GetBase()), block)
 
         // Set expressions
         for (exprId in blockFormat.GetExprs()) {
@@ -1830,7 +1830,7 @@ class CHIRDeserializerImpl {
     }
 
     private func configBlockGroup(blockGroupFormat: CHIRFormat_BlockGroup, blockGroup: BlockGroup) {
-        configValue(blockGroupFormat.GetBase().getOrThrow(), blockGroup)
+        configValue(requiredField(blockGroupFormat.GetBase()), blockGroup)
 
         // Set entry block
         blockGroup._entryBlock = getValueAs<Block>(blockGroupFormat.GetEntryBlock())
@@ -1842,7 +1842,7 @@ class CHIRDeserializerImpl {
     }
 
     private func configGlobalVar(globalVarFormat: CHIRFormat_GlobalVar, globalVar: GlobalVar) {
-        configGlobalValue(globalVarFormat.GetBase().getOrThrow(), globalVar)
+        configGlobalValue(requiredField(globalVarFormat.GetBase()), globalVar)
 
         // Set initializer
         if (let Some(v) <- tryGetValue(globalVarFormat.GetInitializer())) {
@@ -1872,7 +1872,7 @@ class CHIRDeserializerImpl {
     }
 
     private func configGlobalValue(globalValueFormat: CHIRFormat_GlobalValue, globalValue: GlobalValue) {
-        configValue(globalValueFormat.GetBase().getOrThrow(), globalValue)
+        configValue(requiredField(globalValueFormat.GetBase()), globalValue)
 
         // Set Features
         globalValue._features = deserializeFeatures(globalValueFormat)
@@ -1893,7 +1893,7 @@ class CHIRDeserializerImpl {
         // packageName and srcCodeName are deserialized before
     }
     private func configFunction(funcFormat: CHIRFormat_Function, function: Function) {
-        configGlobalValue(funcFormat.GetBase().getOrThrow(), function)
+        configGlobalValue(requiredField(funcFormat.GetBase()), function)
 
         // Set body
         if (let Some(v) <- tryGetValueAs<BlockGroup>(funcFormat.GetBody())) {
@@ -1964,7 +1964,7 @@ class CHIRDeserializerImpl {
     }
 
     private func configCustomTypeDef(customTypeDefFormat: CHIRFormat_CustomTypeDef, customTypeDef: CustomTypeDef) {
-        configBase(customTypeDefFormat.GetBase().getOrThrow(), customTypeDef)
+        configBase(requiredField(customTypeDefFormat.GetBase()), customTypeDef)
 
         // Set AnnoInfo
         if (let Some(annoInfoFormat) <- customTypeDefFormat.GetAnnoInfo()) {
@@ -1989,7 +1989,7 @@ class CHIRDeserializerImpl {
         // Set instanceVars
         for (memberVarInfoOpt in customTypeDefFormat.GetInstanceMemberVars()) {
             customTypeDef._instanceVars.add(
-                deserializeMemberVarInfo(memberVarInfoOpt.getOrThrow()))
+                deserializeMemberVarInfo(requiredField(memberVarInfoOpt)))
         }
 
         // Set CustomType
@@ -2009,22 +2009,22 @@ class CHIRDeserializerImpl {
         }
 
         for (tableOpt in customTypeDefFormat.GetVtable()) {
-            let table = tableOpt.getOrThrow()
+            let table = requiredField(tableOpt)
             let methods = ArrayList<VirtualMethodInfo>()
             for (infoOpt in table.GetVirtualMethods()) {
-                methods.add(deserializeVirtualMethodInfo(infoOpt.getOrThrow()))
+                methods.add(deserializeVirtualMethodInfo(requiredField(infoOpt)))
             }
             customTypeDef._vtable.add(VTableInType(getTypeAs<ClassLikeType>(table.GetSrcParentType()), methods))
         }
     }
 
     private func configEnumDef(enumDefFormat: CHIRFormat_EnumDef, enumDef: EnumDef) {
-        let base = enumDefFormat.GetBase().getOrThrow()
+        let base = requiredField(enumDefFormat.GetBase())
         configCustomTypeDef(base, enumDef)
 
         // Configure constructors
         for (ctorOpt in enumDefFormat.GetCtors()) {
-            let ctorFormat = ctorOpt.getOrThrow()
+            let ctorFormat = requiredField(ctorOpt)
             let srcCodeName = ctorFormat.GetSrcCodeName()
             let mangledName = ctorFormat.GetMangledName()
             let funcType = getTypeAs<FuncType>(ctorFormat.GetFuncType())
@@ -2037,7 +2037,7 @@ class CHIRDeserializerImpl {
     }
 
     private func configStructDef(structDefFormat: CHIRFormat_StructDef, structDef: StructDef) {
-        let base = structDefFormat.GetBase().getOrThrow()
+        let base = requiredField(structDefFormat.GetBase())
         configCustomTypeDef(base, structDef)
 
         // Configure isCStruct
@@ -2047,7 +2047,7 @@ class CHIRDeserializerImpl {
     }
 
     private func configClassDef(classDefFormat: CHIRFormat_ClassDef, classDef: ClassLikeDef) {
-        let base = classDefFormat.GetBase().getOrThrow()
+        let base = requiredField(classDefFormat.GetBase())
         configCustomTypeDef(base, classDef)
 
         // Set annotationTargets
@@ -2069,7 +2069,7 @@ class CHIRDeserializerImpl {
     }
 
     private func configExtendDef(extendDefFormat: CHIRFormat_ExtendDef, extendDef: ExtendDef) {
-        let base = extendDefFormat.GetBase().getOrThrow()
+        let base = requiredField(extendDefFormat.GetBase())
         configCustomTypeDef(base, extendDef)
     }
 

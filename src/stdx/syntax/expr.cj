@@ -10,12 +10,6 @@ package stdx.syntax
 
 import std.collection.ArrayList
 
-private func translateExprChild<T>(nodeImpl: SyntaxNodeImpl, startPos: CodePosition, parentNode: ?SyntaxTreeNode,
-    propInfo: PropInfo): T where T <: SyntaxTreeNode {
-    let curNode = (nodeImpl as NonTerminal).getOrThrow().children[propInfo.index]
-    return cast<T>(SyntaxNodeImplTranslator.translate(curNode, startPos + propInfo.offset, parentNode)).getOrThrow()
-}
-
 private func createExprTokenRange(pos: CodePosition, size: Int64): CodePositionRange {
     return CodePositionRange(pos, pos + size)
 }
@@ -112,8 +106,7 @@ public class ArrayLiteral <: Expr {
     public init(elements: Array<Expr>, comments!: Array<Comment> = []) {
         super(SyntaxNodeImplCreator.createArrayLiteralImpl(elements, comments: comments))
         let startPos = DEFAULT_START_POS
-        let curNode = (this.nodeImpl as NonTerminal).getOrThrow()
-        let redNode = cast<ArrayLiteral>(SyntaxNodeImplTranslator.translate(curNode, startPos, None)).getOrThrow()
+        let redNode = translateRoot<ArrayLiteral>(nodeImpl, startPos)
 
         this.startPos = startPos
         this.propInfos = redNode.propInfos
@@ -127,7 +120,7 @@ public class ArrayLiteral <: Expr {
      */
     public prop elements: Array<Expr> {
         get() {
-            let lp = LocalParser((nodeImpl as NonTerminal).getOrThrow().children, propInfos.elementsPropInfo.offset,
+            let lp = LocalParser(nodeImpl.requireNonTerminal().children, propInfos.elementsPropInfo.offset,
                 index: propInfos.elementsPropInfo.index)
             let exprs = ArrayList<Expr>()
             let predictExpr = {
@@ -135,8 +128,7 @@ public class ArrayLiteral <: Expr {
             }
             while (lp.look(predictExpr)) {
                 if (let Some(node) <- lp.consume()) {
-                    exprs.add(
-                        cast<Expr>(SyntaxNodeImplTranslator.translate(node, startPos + lp.offset, this)).getOrThrow())
+                    exprs.add(translateRequired<Expr>(node, startPos + lp.offset, this))
                     lp.moveOffset(node)
                 }
                 lp.moveOffset(lp.lookAndConsume(SyntaxNodeKind.CommaToken))
@@ -201,8 +193,7 @@ public class AsExpr <: Expr {
     public init(srcVal: Expr, targetTypeAnnotation: TypeAnnotation, comments!: Array<Comment> = []) {
         super(SyntaxNodeImplCreator.createAsExprImpl(srcVal, targetTypeAnnotation, comments: comments))
         let startPos = DEFAULT_START_POS
-        let curNode = (this.nodeImpl as NonTerminal).getOrThrow()
-        let redNode = cast<AsExpr>(SyntaxNodeImplTranslator.translate(curNode, startPos, None)).getOrThrow()
+        let redNode = translateRoot<AsExpr>(nodeImpl, startPos)
         this.posInfos = redNode.posInfos
         this.propInfos = redNode.propInfos
         this.startPos = startPos
@@ -215,7 +206,7 @@ public class AsExpr <: Expr {
      */
     public prop srcVal: Expr {
         get() {
-            return translateExprChild<Expr>(nodeImpl, startPos, this, propInfos.srcValPropInfo)
+            return translateChild<Expr>(nodeImpl, startPos, this, propInfos.srcValPropInfo)
         }
     }
 
@@ -226,7 +217,7 @@ public class AsExpr <: Expr {
      */
     public prop targetTypeAnnotation: TypeAnnotation {
         get() {
-            return translateExprChild<TypeAnnotation>(nodeImpl, startPos, this,
+            return translateChild<TypeAnnotation>(nodeImpl, startPos, this,
                 propInfos.targetTypeAnnotationPropInfo)
         }
     }
@@ -332,8 +323,7 @@ public class AssignExpr <: Expr {
     public init(assignOpKind: AssignOpKind, lhs: SyntaxTreeNode, rhs: Expr, comments!: Array<Comment> = []) {
         super(SyntaxNodeImplCreator.createAssignExprImpl(assignOpKind, lhs, rhs, comments: comments))
         let startPos = DEFAULT_START_POS
-        let curNode = (this.nodeImpl as NonTerminal).getOrThrow()
-        let redNode = cast<AssignExpr>(SyntaxNodeImplTranslator.translate(curNode, startPos, None)).getOrThrow()
+        let redNode = translateRoot<AssignExpr>(nodeImpl, startPos)
 
         this.startPos = startPos
         this.assignOpKind_ = assignOpKind
@@ -361,9 +351,7 @@ public class AssignExpr <: Expr {
      */
     public prop lhs: SyntaxTreeNode {
         get() {
-            let curNode = (nodeImpl as NonTerminal).getOrThrow().children[propInfos.lhsPropInfo.index]
-            let offset = propInfos.lhsPropInfo.offset
-            cast<SyntaxTreeNode>(SyntaxNodeImplTranslator.translate(curNode, startPos + offset, this)).getOrThrow()
+            translateChild<SyntaxTreeNode>(nodeImpl, startPos, this, propInfos.lhsPropInfo)
         }
     }
 
@@ -375,7 +363,7 @@ public class AssignExpr <: Expr {
      */
     public prop rhs: Expr {
         get() {
-            return translateExprChild<Expr>(nodeImpl, startPos, this, propInfos.rhsPropInfo)
+            return translateChild<Expr>(nodeImpl, startPos, this, propInfos.rhsPropInfo)
         }
     }
 }
@@ -512,8 +500,7 @@ public class BinaryExpr <: Expr {
     public init(lhs: Expr, opKind: BinaryOpKind, rhs: Expr, comments!: Array<Comment> = []) {
         super(SyntaxNodeImplCreator.createBinaryExprImpl(lhs, opKind, rhs, comments: comments))
         let startPos = DEFAULT_START_POS
-        let curNode = (this.nodeImpl as NonTerminal).getOrThrow()
-        let redNode = cast<BinaryExpr>(SyntaxNodeImplTranslator.translate(curNode, startPos, None)).getOrThrow()
+        let redNode = translateRoot<BinaryExpr>(nodeImpl, startPos)
         this.posInfos = redNode.posInfos
         this.propInfos = redNode.propInfos
         this.startPos = startPos
@@ -522,9 +509,7 @@ public class BinaryExpr <: Expr {
 
     public prop lhs: Expr {
         get() {
-            let curNode = (nodeImpl as NonTerminal).getOrThrow().children[propInfos.lhsPropInfo.index]
-            let offset = propInfos.lhsPropInfo.offset
-            cast<Expr>(SyntaxNodeImplTranslator.translate(curNode, startPos + offset, this)).getOrThrow()
+            translateChild<Expr>(nodeImpl, startPos, this, propInfos.lhsPropInfo)
         }
     }
 
@@ -536,7 +521,7 @@ public class BinaryExpr <: Expr {
 
     public prop rhs: Expr {
         get() {
-            return translateExprChild<Expr>(nodeImpl, startPos, this, propInfos.rhsPropInfo)
+            return translateChild<Expr>(nodeImpl, startPos, this, propInfos.rhsPropInfo)
         }
     }
 }
@@ -635,8 +620,7 @@ public class CallExpr <: Expr {
     public init(callee: Expr, arguments: Array<Argument>, comments!: Array<Comment> = []) {
         super(SyntaxNodeImplCreator.createCallExprImpl(callee, arguments, comments: comments))
         let startPos = DEFAULT_START_POS
-        let curNode = (this.nodeImpl as NonTerminal).getOrThrow()
-        let redNode = cast<CallExpr>(SyntaxNodeImplTranslator.translate(curNode, startPos, None)).getOrThrow()
+        let redNode = translateRoot<CallExpr>(nodeImpl, startPos)
         this.posInfos = redNode.posInfos
         this.propInfos = redNode.propInfos
         this.startPos = startPos
@@ -646,10 +630,7 @@ public class CallExpr <: Expr {
         get() {
             let arguments = ArrayList<Argument>()
             for (propInfo in propInfos.argumentPropInfo) {
-                let curNode = (nodeImpl as NonTerminal).getOrThrow().children[propInfo.index]
-                let offset = propInfo.offset
-                arguments.add(
-                    cast<Argument>(SyntaxNodeImplTranslator.translate(curNode, startPos + offset, this)).getOrThrow())
+                arguments.add(translateChild<Argument>(nodeImpl, startPos, this, propInfo))
             }
             arguments.toArray()
         }
@@ -657,9 +638,7 @@ public class CallExpr <: Expr {
 
     public prop callee: Expr {
         get() {
-            let curNode = (nodeImpl as NonTerminal).getOrThrow().children[propInfos.calleePropInfo.index]
-            let offset = propInfos.calleePropInfo.offset
-            cast<Expr>(SyntaxNodeImplTranslator.translate(curNode, startPos + offset, this)).getOrThrow()
+            translateChild<Expr>(nodeImpl, startPos, this, propInfos.calleePropInfo)
         }
     }
 }
@@ -732,8 +711,7 @@ public class CatchPattern <: SyntaxTreeNode {
     public init(pattern: Pattern, exceptionType: Array<TypeAnnotation>, comments!: Array<Comment> = []) {
         super(SyntaxNodeImplCreator.createCatchPatternImpl(pattern, exceptionType, comments: comments))
         let startPos = DEFAULT_START_POS
-        let curNode = (this.nodeImpl as NonTerminal).getOrThrow()
-        let redNode = cast<CatchPattern>(SyntaxNodeImplTranslator.translate(curNode, startPos, None)).getOrThrow()
+        let redNode = translateRoot<CatchPattern>(nodeImpl, startPos)
         this.posInfos = redNode.posInfos
         this.propInfos = redNode.propInfos
         this.startPos = startPos
@@ -746,11 +724,7 @@ public class CatchPattern <: SyntaxTreeNode {
         get() {
             let types = ArrayList<TypeAnnotation>()
             for (propInfo in propInfos.exceptionTypePropInfo) {
-                let curNode = (nodeImpl as NonTerminal).getOrThrow().children[propInfo.index]
-                let offset = propInfo.offset
-                types.add(
-                    cast<TypeAnnotation>(SyntaxNodeImplTranslator.translate(curNode, startPos + offset, this))
-                        .getOrThrow())
+                types.add(translateChild<TypeAnnotation>(nodeImpl, startPos, this, propInfo))
             }
             types.toArray()
         }
@@ -761,9 +735,7 @@ public class CatchPattern <: SyntaxTreeNode {
      */
     public prop pattern: Pattern {
         get() {
-            let curNode = (nodeImpl as NonTerminal).getOrThrow().children[propInfos.patternPropInfo.index]
-            let offset = propInfos.patternPropInfo.offset
-            cast<Pattern>(SyntaxNodeImplTranslator.translate(curNode, startPos + offset, this)).getOrThrow()
+            translateChild<Pattern>(nodeImpl, startPos, this, propInfos.patternPropInfo)
         }
     }
 }
@@ -826,9 +798,7 @@ public class ConjunctionCondition <: SyntaxTreeNode {
     public init(cond: Array<AtomicCondition>, comments!: Array<Comment> = []) {
         super(SyntaxNodeImplCreator.createConjunctionConditionImpl(cond, comments: comments))
         let startPos = DEFAULT_START_POS
-        let curNode = (this.nodeImpl as NonTerminal).getOrThrow()
-        let redNode = cast<ConjunctionCondition>(SyntaxNodeImplTranslator.translate(curNode, startPos, None))
-            .getOrThrow()
+        let redNode = translateRoot<ConjunctionCondition>(nodeImpl, startPos)
         this.posInfos = redNode.posInfos
         this.propInfos = redNode.propInfos
         this.startPos = startPos
@@ -849,7 +819,7 @@ public class ConjunctionCondition <: SyntaxTreeNode {
         get() {
             let conds = ArrayList<AtomicCondition>()
             for (propInfo in propInfos.condPropInfo) {
-                let curNode = (nodeImpl as NonTerminal).getOrThrow().children[propInfo.index]
+                let curNode = nodeImpl.requireNonTerminal().children[propInfo.index]
                 let offset = propInfo.offset
                 let translateNode = SyntaxNodeImplTranslator.translate(curNode, startPos + offset, this)
                 if (let Some(target) <- cast<LetPattern>(translateNode)) {
@@ -940,9 +910,7 @@ public class DisjunctionCondition <: SyntaxTreeNode {
     public init(cond: Array<ConjunctionCondition>, comments!: Array<Comment> = []) {
         super(SyntaxNodeImplCreator.createDisjunctionConditionImpl(cond, comments: comments))
         let startPos = DEFAULT_START_POS
-        let curNode = (this.nodeImpl as NonTerminal).getOrThrow()
-        let redNode = cast<DisjunctionCondition>(SyntaxNodeImplTranslator.translate(curNode, startPos, None))
-            .getOrThrow()
+        let redNode = translateRoot<DisjunctionCondition>(nodeImpl, startPos)
         this.posInfos = redNode.posInfos
         this.propInfos = redNode.propInfos
         this.startPos = startPos
@@ -962,11 +930,7 @@ public class DisjunctionCondition <: SyntaxTreeNode {
         get() {
             let conds = ArrayList<ConjunctionCondition>()
             for (propInfo in propInfos.condPropInfo) {
-                let curNode = (nodeImpl as NonTerminal).getOrThrow().children[propInfo.index]
-                let offset = propInfo.offset
-                conds.add(
-                    cast<ConjunctionCondition>(SyntaxNodeImplTranslator.translate(curNode, startPos + offset, this))
-                        .getOrThrow())
+                conds.add(translateChild<ConjunctionCondition>(nodeImpl, startPos, this, propInfo))
             }
             conds.toArray()
         }
@@ -1052,8 +1016,7 @@ public class DoWhileExpr <: Expr {
     public init(body: Block, condition: Expr, comments!: Array<Comment> = []) {
         super(SyntaxNodeImplCreator.createDoWhileExprImpl(body, condition, comments: comments))
         let startPos = DEFAULT_START_POS
-        let curNode = (this.nodeImpl as NonTerminal).getOrThrow()
-        let redNode = cast<DoWhileExpr>(SyntaxNodeImplTranslator.translate(curNode, startPos, None)).getOrThrow()
+        let redNode = translateRoot<DoWhileExpr>(nodeImpl, startPos)
 
         this.startPos = startPos
         this.propInfos = redNode.propInfos
@@ -1065,7 +1028,7 @@ public class DoWhileExpr <: Expr {
      */
     public prop body: Block {
         get() {
-            return translateExprChild<Block>(nodeImpl, startPos, this, propInfos.bodyPropInfo)
+            return translateChild<Block>(nodeImpl, startPos, this, propInfos.bodyPropInfo)
         }
     }
 
@@ -1074,9 +1037,7 @@ public class DoWhileExpr <: Expr {
      */
     public prop condition: Expr {
         get() {
-            let curNode = (nodeImpl as NonTerminal).getOrThrow().children[propInfos.conditionPropInfo.index]
-            let offset = propInfos.conditionPropInfo.offset
-            cast<Expr>(SyntaxNodeImplTranslator.translate(curNode, startPos + offset, this)).getOrThrow()
+            translateChild<Expr>(nodeImpl, startPos, this, propInfos.conditionPropInfo)
         }
     }
 }
@@ -1181,8 +1142,7 @@ public class ForInExpr <: Expr {
     public init(body: Block, expr: Expr, pattern: Pattern, patternGuard: Option<Expr>, comments!: Array<Comment> = []) {
         super(SyntaxNodeImplCreator.createForInExprImpl(body, expr, pattern, patternGuard, comments: comments))
         let startPos = DEFAULT_START_POS
-        let curNode = (this.nodeImpl as NonTerminal).getOrThrow()
-        let redNode = cast<ForInExpr>(SyntaxNodeImplTranslator.translate(curNode, startPos, None)).getOrThrow()
+        let redNode = translateRoot<ForInExpr>(nodeImpl, startPos)
         this.posInfos = redNode.posInfos
         this.propInfos = redNode.propInfos
         this.startPos = startPos
@@ -1193,9 +1153,7 @@ public class ForInExpr <: Expr {
      */
     public prop body: Block {
         get() {
-            let curNode = (nodeImpl as NonTerminal).getOrThrow().children[propInfos.bodyPropInfo.index]
-            let offset = propInfos.bodyPropInfo.offset
-            cast<Block>(SyntaxNodeImplTranslator.translate(curNode, startPos + offset, this)).getOrThrow()
+            translateChild<Block>(nodeImpl, startPos, this, propInfos.bodyPropInfo)
         }
     }
 
@@ -1204,9 +1162,7 @@ public class ForInExpr <: Expr {
      */
     public prop expr: Expr {
         get() {
-            let curNode = (nodeImpl as NonTerminal).getOrThrow().children[propInfos.exprPropInfo.index]
-            let offset = propInfos.exprPropInfo.offset
-            cast<Expr>(SyntaxNodeImplTranslator.translate(curNode, startPos + offset, this)).getOrThrow()
+            translateChild<Expr>(nodeImpl, startPos, this, propInfos.exprPropInfo)
         }
     }
 
@@ -1215,9 +1171,7 @@ public class ForInExpr <: Expr {
      */
     public prop pattern: Pattern {
         get() {
-            let curNode = (nodeImpl as NonTerminal).getOrThrow().children[propInfos.patternPropInfo.index]
-            let offset = propInfos.patternPropInfo.offset
-            cast<Pattern>(SyntaxNodeImplTranslator.translate(curNode, startPos + offset, this)).getOrThrow()
+            translateChild<Pattern>(nodeImpl, startPos, this, propInfos.patternPropInfo)
         }
     }
 
@@ -1227,9 +1181,7 @@ public class ForInExpr <: Expr {
     public prop patternGuard: Option<Expr> {
         get() {
             if (let Some(propInfo) <- propInfos.patternGuardPropInfo) {
-                let curNode = (nodeImpl as NonTerminal).getOrThrow().children[propInfo.index]
-                let offset = propInfo.offset
-                cast<Expr>(SyntaxNodeImplTranslator.translate(curNode, startPos + offset, this)).getOrThrow()
+                translateChild<Expr>(nodeImpl, startPos, this, propInfo)
             } else {
                 None
             }
@@ -1332,8 +1284,7 @@ public class IfExpr <: Expr {
         comments!: Array<Comment> = []) {
         super(SyntaxNodeImplCreator.createIfExprImpl(condition, elseBlock, elseIf, ifBlock, comments: comments))
         let startPos = DEFAULT_START_POS
-        let curNode = (this.nodeImpl as NonTerminal).getOrThrow()
-        let redNode = cast<IfExpr>(SyntaxNodeImplTranslator.translate(curNode, startPos, None)).getOrThrow()
+        let redNode = translateRoot<IfExpr>(nodeImpl, startPos)
 
         this.startPos = startPos
         this.propInfos = redNode.propInfos
@@ -1345,10 +1296,7 @@ public class IfExpr <: Expr {
      */
     public prop condition: DisjunctionCondition {
         get() {
-            let curNode = (nodeImpl as NonTerminal).getOrThrow().children[propInfos.conditionPropInfo.index]
-            let offset = propInfos.conditionPropInfo.offset
-            cast<DisjunctionCondition>(SyntaxNodeImplTranslator.translate(curNode, startPos + offset, this))
-                .getOrThrow()
+            translateChild<DisjunctionCondition>(nodeImpl, startPos, this, propInfos.conditionPropInfo)
         }
     }
 
@@ -1358,9 +1306,7 @@ public class IfExpr <: Expr {
     public prop elseBlock: Option<Block> {
         get() {
             if (let Some(propInfo) <- propInfos.elseBlockPropInfo) {
-                let curNode = (nodeImpl as NonTerminal).getOrThrow().children[propInfo.index]
-                let offset = propInfo.offset
-                cast<Block>(SyntaxNodeImplTranslator.translate(curNode, startPos + offset, this)).getOrThrow()
+                translateChild<Block>(nodeImpl, startPos, this, propInfo)
             } else {
                 None
             }
@@ -1373,9 +1319,7 @@ public class IfExpr <: Expr {
     public prop elseIf: Option<IfExpr> {
         get() {
             if (let Some(propInfo) <- propInfos.elseIfPropInfo) {
-                let curNode = (nodeImpl as NonTerminal).getOrThrow().children[propInfo.index]
-                let offset = propInfo.offset
-                cast<IfExpr>(SyntaxNodeImplTranslator.translate(curNode, startPos + offset, this)).getOrThrow()
+                translateChild<IfExpr>(nodeImpl, startPos, this, propInfo)
             } else {
                 None
             }
@@ -1387,9 +1331,7 @@ public class IfExpr <: Expr {
      */
     public prop ifBlock: Block {
         get() {
-            let curNode = (nodeImpl as NonTerminal).getOrThrow().children[propInfos.ifBlockPropInfo.index]
-            let offset = propInfos.ifBlockPropInfo.offset
-            cast<Block>(SyntaxNodeImplTranslator.translate(curNode, startPos + offset, this)).getOrThrow()
+            translateChild<Block>(nodeImpl, startPos, this, propInfos.ifBlockPropInfo)
         }
     }
 }
@@ -1463,8 +1405,7 @@ public class IncOrDecExpr <: Expr {
     public init(kind: IncOrDecOpKind, operand: Expr, comments!: Array<Comment> = []) {
         super(SyntaxNodeImplCreator.createIncOrDecExprImpl(kind, operand, comments: comments))
         let startPos = DEFAULT_START_POS
-        let curNode = (this.nodeImpl as NonTerminal).getOrThrow()
-        let redNode = cast<IncOrDecExpr>(SyntaxNodeImplTranslator.translate(curNode, startPos, None)).getOrThrow()
+        let redNode = translateRoot<IncOrDecExpr>(nodeImpl, startPos)
         this.posInfos = redNode.posInfos
         this.propInfos = redNode.propInfos
         this.startPos = startPos
@@ -1491,7 +1432,7 @@ public class IncOrDecExpr <: Expr {
      */
     public prop operand: Expr {
         get() {
-            return translateExprChild<Expr>(nodeImpl, startPos, this, propInfos.operandPropInfo)
+            return translateChild<Expr>(nodeImpl, startPos, this, propInfos.operandPropInfo)
         }
     }
 }
@@ -1552,8 +1493,7 @@ public class IsExpr <: Expr {
     public init(srcVal: Expr, targetTypeAnnotation: TypeAnnotation, comments!: Array<Comment> = []) {
         super(SyntaxNodeImplCreator.createIsExprImpl(srcVal, targetTypeAnnotation, comments: comments))
         let startPos = DEFAULT_START_POS
-        let curNode = (this.nodeImpl as NonTerminal).getOrThrow()
-        let redNode = cast<IsExpr>(SyntaxNodeImplTranslator.translate(curNode, startPos, None)).getOrThrow()
+        let redNode = translateRoot<IsExpr>(nodeImpl, startPos)
         this.posInfos = redNode.posInfos
         this.propInfos = redNode.propInfos
         this.startPos = startPos
@@ -1567,7 +1507,7 @@ public class IsExpr <: Expr {
      */
     public prop srcVal: Expr {
         get() {
-            return translateExprChild<Expr>(nodeImpl, startPos, this, propInfos.srcValPropInfo)
+            return translateChild<Expr>(nodeImpl, startPos, this, propInfos.srcValPropInfo)
         }
     }
 
@@ -1579,7 +1519,7 @@ public class IsExpr <: Expr {
      */
     public prop targetTypeAnnotation: TypeAnnotation {
         get() {
-            return translateExprChild<TypeAnnotation>(nodeImpl, startPos, this,
+            return translateChild<TypeAnnotation>(nodeImpl, startPos, this,
                 propInfos.targetTypeAnnotationPropInfo)
         }
     }
@@ -1666,8 +1606,7 @@ public class Lambda <: Expr {
     public init(body: Array<SyntaxTreeNode>, params: ParameterList, comments!: Array<Comment> = []) {
         super(SyntaxNodeImplCreator.createLambdaImpl(body, params, comments: comments))
         let startPos = DEFAULT_START_POS
-        let curNode = (this.nodeImpl as NonTerminal).getOrThrow()
-        let redNode = cast<Lambda>(SyntaxNodeImplTranslator.translate(curNode, startPos, None)).getOrThrow()
+        let redNode = translateRoot<Lambda>(nodeImpl, startPos)
 
         this.startPos = startPos
         this.propInfos = redNode.propInfos
@@ -1681,7 +1620,7 @@ public class Lambda <: Expr {
         get() {
             let body = ArrayList<SyntaxTreeNode>()
             if (let Some(propInfo) <- propInfos.bodyPropInfo) {
-                let lp = LocalParser((nodeImpl as NonTerminal).getOrThrow().children, propInfo.offset,
+                let lp = LocalParser(nodeImpl.requireNonTerminal().children, propInfo.offset,
                     index: propInfo.index)
                 let predictExprOrDecl = {
                     kind: SyntaxNodeKind => kind.isExpr() || kind.isDecl()
@@ -1689,9 +1628,7 @@ public class Lambda <: Expr {
 
                 while (lp.look(predictExprOrDecl)) {
                     if (let Some(node) <- lp.consume()) {
-                        body.add(
-                            cast<SyntaxTreeNode>(SyntaxNodeImplTranslator.translate(node, startPos + lp.offset, this))
-                                .getOrThrow())
+                        body.add(translateRequired<SyntaxTreeNode>(node, startPos + lp.offset, this))
                         lp.moveOffset(node)
                     }
                 }
@@ -1706,9 +1643,7 @@ public class Lambda <: Expr {
      */
     public prop params: ParameterList {
         get() {
-            let curNode = (nodeImpl as NonTerminal).getOrThrow().children[propInfos.paramsPropInfo.index]
-            let offset = propInfos.paramsPropInfo.offset
-            cast<ParameterList>(SyntaxNodeImplTranslator.translate(curNode, startPos + offset, this)).getOrThrow()
+            translateChild<ParameterList>(nodeImpl, startPos, this, propInfos.paramsPropInfo)
         }
     }
 }
@@ -1791,8 +1726,7 @@ public class LetPattern <: SyntaxTreeNode {
     public init(expr: Expr, patterns: Array<Pattern>, comments!: Array<Comment> = []) {
         super(SyntaxNodeImplCreator.createLetPatternImpl(expr, patterns, comments: comments))
         let startPos = DEFAULT_START_POS
-        let curNode = (this.nodeImpl as NonTerminal).getOrThrow()
-        let redNode = cast<LetPattern>(SyntaxNodeImplTranslator.translate(curNode, startPos, None)).getOrThrow()
+        let redNode = translateRoot<LetPattern>(nodeImpl, startPos)
         this.posInfos = redNode.posInfos
         this.propInfos = redNode.propInfos
         this.startPos = startPos
@@ -1803,10 +1737,10 @@ public class LetPattern <: SyntaxTreeNode {
      */
     public prop expr: Expr {
         get() {
-            let curNode = (nodeImpl as NonTerminal).getOrThrow().children[propInfos.exprPropInfo.index]
+            let curNode = nodeImpl.requireNonTerminal().children[propInfos.exprPropInfo.index]
             let offset = propInfos.exprPropInfo.offset
             // might be SymbolRef or MemberAccess
-            cast<Expr>(SyntaxNodeImplTranslator.translate(curNode, startPos + offset, this)).getOrThrow()
+            translateRequired<Expr>(curNode, startPos + offset, this)
         }
     }
 
@@ -1817,10 +1751,7 @@ public class LetPattern <: SyntaxTreeNode {
         get() {
             let pats = ArrayList<Pattern>()
             for (propInfo in propInfos.patternsPropInfo) {
-                let curNode = (nodeImpl as NonTerminal).getOrThrow().children[propInfo.index]
-                let offset = propInfo.offset
-                pats.add(cast<Pattern>(SyntaxNodeImplTranslator.translate(curNode, startPos + offset, this))
-                    .getOrThrow())
+                pats.add(translateChild<Pattern>(nodeImpl, startPos, this, propInfo))
             }
             pats.toArray()
         }
@@ -1932,8 +1863,7 @@ public class LitConstRuneExpr <: LitConstExpr {
         super(SyntaxNodeImplCreator.createLitConstRuneExprImpl(kind, rawValue, isSingleQuote, comments: comments), kind,
             rawValue)
         let startPos = DEFAULT_START_POS
-        let curNode = (this.nodeImpl as NonTerminal).getOrThrow()
-        let redNode = cast<LitConstRuneExpr>(SyntaxNodeImplTranslator.translate(curNode, startPos, None)).getOrThrow()
+        let redNode = translateRoot<LitConstRuneExpr>(nodeImpl, startPos)
 
         this.startPos = startPos
         this.isSingleQuote_ = isSingleQuote
@@ -2025,8 +1955,7 @@ public class LitConstStrExpr <: LitConstExpr {
             SyntaxNodeImplCreator.createLitConstStrExprImpl(kind, rawValue, delimiterNum, isSingleQuote, strKind,
                 strPartExprs, comments: comments), kind, rawValue, hasComment: !comments.isEmpty())
         let startPos = DEFAULT_START_POS
-        let curNode = (this.nodeImpl as NonTerminal).getOrThrow()
-        let redNode = cast<LitConstStrExpr>(SyntaxNodeImplTranslator.translate(curNode, startPos, None)).getOrThrow()
+        let redNode = translateRoot<LitConstStrExpr>(nodeImpl, startPos)
 
         this.startPos = startPos
         this.delimiterNum_ = delimiterNum
@@ -2092,10 +2021,10 @@ public class LitConstStrExpr <: LitConstExpr {
     public prop strPartExprs: Array<StrLiteralPart> {
         get() {
             let strPartExprs_ = ArrayList<StrLiteralPart>()
-            let lp = LocalParser((nodeImpl as NonTerminal).getOrThrow().children, propInfos.strPartExprsPropInfo.offset,
+            let lp = LocalParser(nodeImpl.requireNonTerminal().children, propInfos.strPartExprsPropInfo.offset,
                 index: propInfos.strPartExprsPropInfo.index)
             while (!lp.isEnd()) {
-                var impl = lp.consume().getOrThrow()
+                var impl = lp.consumeRequired()
                 var currentPos = startPos + lp.offset
 
                 match (impl.kind) {
@@ -2222,8 +2151,7 @@ public class MatchCase <: SyntaxTreeNode {
         body: Array<SyntaxTreeNode>, comments!: Array<Comment> = []) {
         super(SyntaxNodeImplCreator.createMatchCaseImpl(patterns, patternGuardCond, caseCond, body, comments: comments))
         let startPos = DEFAULT_START_POS
-        let curNode = (this.nodeImpl as NonTerminal).getOrThrow()
-        let redNode = cast<MatchCase>(SyntaxNodeImplTranslator.translate(curNode, startPos, None)).getOrThrow()
+        let redNode = translateRoot<MatchCase>(nodeImpl, startPos)
         this.posInfos = redNode.posInfos
         this.propInfos = redNode.propInfos
         this.startPos = startPos
@@ -2236,15 +2164,13 @@ public class MatchCase <: SyntaxTreeNode {
         get() {
             let bodys = ArrayList<SyntaxTreeNode>()
 
-            let curNode = (nodeImpl as NonTerminal).getOrThrow().children[propInfos.bodyPropInfo.index]
+            let curNode = nodeImpl.requireNonTerminal().children[propInfos.bodyPropInfo.index]
             let offset = propInfos.bodyPropInfo.offset
-            let lp = LocalParser((curNode as NonTerminal).getOrThrow().children, offset)
+            let lp = LocalParser(curNode.requireNonTerminal().children, offset)
 
             while (!lp.isEnd()) {
                 if (let Some(node) <- lp.tryConsume()) {
-                    bodys.add(
-                        cast<SyntaxTreeNode>(SyntaxNodeImplTranslator.translate(node, startPos + lp.offset, this))
-                            .getOrThrow())
+                    bodys.add(translateRequired<SyntaxTreeNode>(node, startPos + lp.offset, this))
                     lp.moveOffset(node)
                 }
             }
@@ -2258,9 +2184,7 @@ public class MatchCase <: SyntaxTreeNode {
     public prop caseCond: Option<Expr> {
         get() {
             if (let Some(propInfo) <- propInfos.caseCondPropInfo) {
-                let curNode = (nodeImpl as NonTerminal).getOrThrow().children[propInfo.index]
-                let offset = propInfo.offset
-                cast<Expr>(SyntaxNodeImplTranslator.translate(curNode, startPos + offset, this)).getOrThrow()
+                translateChild<Expr>(nodeImpl, startPos, this, propInfo)
             } else {
                 None
             }
@@ -2273,9 +2197,7 @@ public class MatchCase <: SyntaxTreeNode {
     public prop patternGuardCond: Option<Expr> {
         get() {
             if (let Some(propInfo) <- propInfos.patternGuardCondPropInfo) {
-                let curNode = (nodeImpl as NonTerminal).getOrThrow().children[propInfo.index]
-                let offset = propInfo.offset
-                cast<Expr>(SyntaxNodeImplTranslator.translate(curNode, startPos + offset, this)).getOrThrow()
+                translateChild<Expr>(nodeImpl, startPos, this, propInfo)
             } else {
                 None
             }
@@ -2289,10 +2211,7 @@ public class MatchCase <: SyntaxTreeNode {
         get() {
             let arguments = ArrayList<Pattern>()
             for (propInfo in propInfos.patternsPropInfo) {
-                let curNode = (nodeImpl as NonTerminal).getOrThrow().children[propInfo.index]
-                let offset = propInfo.offset
-                arguments.add(
-                    cast<Pattern>(SyntaxNodeImplTranslator.translate(curNode, startPos + offset, this)).getOrThrow())
+                arguments.add(translateChild<Pattern>(nodeImpl, startPos, this, propInfo))
             }
             arguments.toArray()
         }
@@ -2407,8 +2326,7 @@ public class MatchExpr <: Expr {
     public init(matchCases: Array<MatchCase>, selector: Option<Expr>, comments!: Array<Comment> = []) {
         super(SyntaxNodeImplCreator.createMatchExprImpl(matchCases, selector, comments: comments))
         let startPos = DEFAULT_START_POS
-        let curNode = (this.nodeImpl as NonTerminal).getOrThrow()
-        let redNode = cast<MatchExpr>(SyntaxNodeImplTranslator.translate(curNode, startPos, None)).getOrThrow()
+        let redNode = translateRoot<MatchExpr>(nodeImpl, startPos)
 
         this.startPos = startPos
         this.propInfos = redNode.propInfos
@@ -2422,10 +2340,7 @@ public class MatchExpr <: Expr {
         get() {
             let matchCases = ArrayList<MatchCase>()
             for (propInfo in propInfos.matchCasesPropInfo) {
-                let curNode = (nodeImpl as NonTerminal).getOrThrow().children[propInfo.index]
-                let offset = propInfo.offset
-                matchCases.add(
-                    cast<MatchCase>(SyntaxNodeImplTranslator.translate(curNode, startPos + offset, this)).getOrThrow())
+                matchCases.add(translateChild<MatchCase>(nodeImpl, startPos, this, propInfo))
             }
             matchCases.toArray()
         }
@@ -2437,9 +2352,7 @@ public class MatchExpr <: Expr {
     public prop selector: Option<Expr> {
         get() {
             if (let Some(propInfo) <- propInfos.selectorPropInfo) {
-                let curNode = (nodeImpl as NonTerminal).getOrThrow().children[propInfo.index]
-                let offset = propInfo.offset
-                cast<Expr>(SyntaxNodeImplTranslator.translate(curNode, startPos + offset, this)).getOrThrow()
+                translateChild<Expr>(nodeImpl, startPos, this, propInfo)
             } else {
                 None
             }
@@ -2500,8 +2413,7 @@ public class MemberAccess <: Expr {
     public init(base: SyntaxTreeNode, field: SymbolRef, comments!: Array<Comment> = []) {
         super(SyntaxNodeImplCreator.createMemberAccessImpl(base, field, comments: comments))
         let startPos = DEFAULT_START_POS
-        let curNode = (this.nodeImpl as NonTerminal).getOrThrow()
-        let redNode = cast<MemberAccess>(SyntaxNodeImplTranslator.translate(curNode, startPos, None)).getOrThrow()
+        let redNode = translateRoot<MemberAccess>(nodeImpl, startPos)
 
         this.startPos = startPos
         this.propInfos = redNode.propInfos
@@ -2513,9 +2425,7 @@ public class MemberAccess <: Expr {
      */
     public prop base: SyntaxTreeNode {
         get() {
-            let curNode = (nodeImpl as NonTerminal).getOrThrow().children[propInfos.basePropInfo.index]
-            let offset = propInfos.basePropInfo.offset
-            cast<SyntaxTreeNode>(SyntaxNodeImplTranslator.translate(curNode, startPos + offset, this)).getOrThrow()
+            translateChild<SyntaxTreeNode>(nodeImpl, startPos, this, propInfos.basePropInfo)
         }
     }
 
@@ -2524,9 +2434,7 @@ public class MemberAccess <: Expr {
      */
     public prop field: SymbolRef {
         get() {
-            let curNode = (nodeImpl as NonTerminal).getOrThrow().children[propInfos.fieldPropInfo.index]
-            let offset = propInfos.fieldPropInfo.offset
-            cast<SymbolRef>(SyntaxNodeImplTranslator.translate(curNode, startPos + offset, this)).getOrThrow()
+            translateChild<SymbolRef>(nodeImpl, startPos, this, propInfos.fieldPropInfo)
         }
     }
 }
@@ -2582,8 +2490,7 @@ public class OptionalExpr <: Expr {
     public init(base: Expr, comments!: Array<Comment> = []) {
         super(SyntaxNodeImplCreator.createOptionalExprImpl(base, comments: comments))
         let startPos = DEFAULT_START_POS
-        let curNode = (this.nodeImpl as NonTerminal).getOrThrow()
-        let redNode = cast<OptionalExpr>(SyntaxNodeImplTranslator.translate(curNode, startPos, None)).getOrThrow()
+        let redNode = translateRoot<OptionalExpr>(nodeImpl, startPos)
 
         this.startPos = startPos
         this.propInfos = redNode.propInfos
@@ -2597,7 +2504,7 @@ public class OptionalExpr <: Expr {
      */
     public prop base: Expr {
         get() {
-            return translateExprChild<Expr>(nodeImpl, startPos, this, propInfos.basePropInfo)
+            return translateChild<Expr>(nodeImpl, startPos, this, propInfos.basePropInfo)
         }
     }
 }
@@ -2666,8 +2573,7 @@ public class ParenCondition <: SyntaxTreeNode {
     public init(cond: DisjunctionCondition, comments!: Array<Comment> = []) {
         super(SyntaxNodeImplCreator.createParenConditionImpl(cond, comments: comments))
         let startPos = DEFAULT_START_POS
-        let curNode = (this.nodeImpl as NonTerminal).getOrThrow()
-        let redNode = cast<ParenCondition>(SyntaxNodeImplTranslator.translate(curNode, startPos, None)).getOrThrow()
+        let redNode = translateRoot<ParenCondition>(nodeImpl, startPos)
         this.posInfos = redNode.posInfos
         this.propInfos = redNode.propInfos
         this.startPos = startPos
@@ -2683,10 +2589,7 @@ public class ParenCondition <: SyntaxTreeNode {
      */
     public prop cond: DisjunctionCondition {
         get() {
-            let curNode = (nodeImpl as NonTerminal).getOrThrow().children[propInfos.condPropInfo.index]
-            let offset = propInfos.condPropInfo.offset
-            cast<DisjunctionCondition>(SyntaxNodeImplTranslator.translate(curNode, startPos + offset, this))
-                .getOrThrow()
+            translateChild<DisjunctionCondition>(nodeImpl, startPos, this, propInfos.condPropInfo)
         }
     }
 }
@@ -2757,8 +2660,7 @@ public class ParenExpr <: Expr {
     public init(subExpr: Expr, comments!: Array<Comment> = []) {
         super(SyntaxNodeImplCreator.createParenExprImpl(subExpr, comments: comments))
         let startPos = DEFAULT_START_POS
-        let curNode = (this.nodeImpl as NonTerminal).getOrThrow()
-        let redNode = cast<ParenExpr>(SyntaxNodeImplTranslator.translate(curNode, startPos, None)).getOrThrow()
+        let redNode = translateRoot<ParenExpr>(nodeImpl, startPos)
         this.posInfos = redNode.posInfos
         this.propInfos = redNode.propInfos
         this.startPos = startPos
@@ -2772,9 +2674,7 @@ public class ParenExpr <: Expr {
      */
     public prop subExpr: Expr {
         get() {
-            let curNode = (nodeImpl as NonTerminal).getOrThrow().children[propInfos.subExprPropInfo.index]
-            let offset = propInfos.subExprPropInfo.offset
-            cast<Expr>(SyntaxNodeImplTranslator.translate(curNode, startPos + offset, this)).getOrThrow()
+            translateChild<Expr>(nodeImpl, startPos, this, propInfos.subExprPropInfo)
         }
     }
 }
@@ -2875,8 +2775,7 @@ public class RangeExpr <: Expr {
         comments!: Array<Comment> = []) {
         super(SyntaxNodeImplCreator.createRangeExprImpl(start, kind, end, step, comments: comments))
         let startPos = DEFAULT_START_POS
-        let curNode = (this.nodeImpl as NonTerminal).getOrThrow()
-        let redNode = cast<RangeExpr>(SyntaxNodeImplTranslator.translate(curNode, startPos, None)).getOrThrow()
+        let redNode = translateRoot<RangeExpr>(nodeImpl, startPos)
         this.posInfos = redNode.posInfos
         this.propInfos = redNode.propInfos
         this.startPos = startPos
@@ -2892,9 +2791,7 @@ public class RangeExpr <: Expr {
     public prop end: Option<Expr> {
         get() {
             if (let Some(propInfo) <- propInfos.endPropInfo) {
-                let curNode = (nodeImpl as NonTerminal).getOrThrow().children[propInfo.index]
-                let offset = propInfo.offset
-                cast<Expr>(SyntaxNodeImplTranslator.translate(curNode, startPos + offset, this)).getOrThrow()
+                translateChild<Expr>(nodeImpl, startPos, this, propInfo)
             } else {
                 None
             }
@@ -2922,9 +2819,7 @@ public class RangeExpr <: Expr {
     public prop start: Option<Expr> {
         get() {
             if (let Some(propInfo) <- propInfos.startPropInfo) {
-                let curNode = (nodeImpl as NonTerminal).getOrThrow().children[propInfo.index]
-                let offset = propInfo.offset
-                cast<Expr>(SyntaxNodeImplTranslator.translate(curNode, startPos + offset, this)).getOrThrow()
+                translateChild<Expr>(nodeImpl, startPos, this, propInfo)
             } else {
                 None
             }
@@ -2940,9 +2835,7 @@ public class RangeExpr <: Expr {
     public prop step: Option<Expr> {
         get() {
             if (let Some(propInfo) <- propInfos.stepPropInfo) {
-                let curNode = (nodeImpl as NonTerminal).getOrThrow().children[propInfo.index]
-                let offset = propInfo.offset
-                cast<Expr>(SyntaxNodeImplTranslator.translate(curNode, startPos + offset, this)).getOrThrow()
+                translateChild<Expr>(nodeImpl, startPos, this, propInfo)
             } else {
                 None
             }
@@ -3001,8 +2894,7 @@ public class ReturnExpr <: Expr {
     public init(retVal: Option<Expr>, comments!: Array<Comment> = []) {
         super(SyntaxNodeImplCreator.createReturnExprImpl(retVal, comments: comments))
         let startPos = DEFAULT_START_POS
-        let curNode = (this.nodeImpl as NonTerminal).getOrThrow()
-        let redNode = cast<ReturnExpr>(SyntaxNodeImplTranslator.translate(curNode, startPos, None)).getOrThrow()
+        let redNode = translateRoot<ReturnExpr>(nodeImpl, startPos)
         this.posInfos = redNode.posInfos
         this.propInfos = redNode.propInfos
         this.startPos = startPos
@@ -3014,9 +2906,7 @@ public class ReturnExpr <: Expr {
     public prop retVal: Option<Expr> {
         get() {
             if (let Some(propInfo) <- propInfos.retValPropInfo) {
-                let curNode = (nodeImpl as NonTerminal).getOrThrow().children[propInfo.index]
-                let offset = propInfo.offset
-                cast<Expr>(SyntaxNodeImplTranslator.translate(curNode, startPos + offset, this)).getOrThrow()
+                translateChild<Expr>(nodeImpl, startPos, this, propInfo)
             } else {
                 None
             }
@@ -3102,8 +2992,7 @@ public class SpawnExpr <: Expr {
     public init(threadContext: Option<Expr>, trailingLambdaExpr: Lambda, comments!: Array<Comment> = []) {
         super(SyntaxNodeImplCreator.createSpawnExprImpl(threadContext, trailingLambdaExpr, comments: comments))
         let startPos = DEFAULT_START_POS
-        let curNode = (this.nodeImpl as NonTerminal).getOrThrow()
-        let redNode = cast<SpawnExpr>(SyntaxNodeImplTranslator.translate(curNode, startPos, None)).getOrThrow()
+        let redNode = translateRoot<SpawnExpr>(nodeImpl, startPos)
 
         this.startPos = startPos
         this.propInfos = redNode.propInfos
@@ -3116,9 +3005,7 @@ public class SpawnExpr <: Expr {
     public prop threadContext: Option<Expr> {
         get() {
             if (let Some(propInfo) <- propInfos.threadContextPropInfo) {
-                let curNode = (nodeImpl as NonTerminal).getOrThrow().children[propInfo.index]
-                let offset = propInfo.offset
-                cast<Expr>(SyntaxNodeImplTranslator.translate(curNode, startPos + offset, this)).getOrThrow()
+                translateChild<Expr>(nodeImpl, startPos, this, propInfo)
             } else {
                 None
             }
@@ -3130,7 +3017,7 @@ public class SpawnExpr <: Expr {
      */
     public prop trailingLambdaExpr: Lambda {
         get() {
-            return translateExprChild<Lambda>(nodeImpl, startPos, this, propInfos.trailingLambdaExprPropInfo)
+            return translateChild<Lambda>(nodeImpl, startPos, this, propInfos.trailingLambdaExprPropInfo)
         }
     }
 }
@@ -3185,9 +3072,7 @@ public class StrInterpolationContent <: SyntaxTreeNode {
     public init(interpolationBlock: Block, comments!: Array<Comment> = []) {
         super(SyntaxNodeImplCreator.createStrInterpolationContentImpl(interpolationBlock, comments: comments))
         let startPos = DEFAULT_START_POS
-        let curNode = (this.nodeImpl as NonTerminal).getOrThrow()
-        let redNode = cast<StrInterpolationContent>(SyntaxNodeImplTranslator.translate(curNode, startPos, None))
-            .getOrThrow()
+        let redNode = translateRoot<StrInterpolationContent>(nodeImpl, startPos)
         this.posInfos = redNode.posInfos
         this.propInfos = redNode.propInfos
         this.startPos = startPos
@@ -3201,8 +3086,7 @@ public class StrInterpolationContent <: SyntaxTreeNode {
     public prop interpolationBlock: Block {
         get() {
             let propInfo = propInfos.interpolationBlockPropInfo
-            let curNode = (nodeImpl as NonTerminal).getOrThrow().children[propInfo.index]
-            cast<Block>(SyntaxNodeImplTranslator.translate(curNode, startPos + propInfo.offset, this)).getOrThrow()
+            translateChild<Block>(nodeImpl, startPos, this, propInfo)
         }
     }
 }
@@ -3281,8 +3165,7 @@ public class SubscriptExpr <: Expr {
     public init(base: Expr, indexs: Array<Expr>, comments!: Array<Comment> = []) {
         super(SyntaxNodeImplCreator.createSubscriptExprImpl(base, indexs, comments: comments))
         let startPos = DEFAULT_START_POS
-        let curNode = (this.nodeImpl as NonTerminal).getOrThrow()
-        let redNode = cast<SubscriptExpr>(SyntaxNodeImplTranslator.translate(curNode, startPos, None)).getOrThrow()
+        let redNode = translateRoot<SubscriptExpr>(nodeImpl, startPos)
 
         this.startPos = startPos
         this.propInfos = redNode.propInfos
@@ -3294,7 +3177,7 @@ public class SubscriptExpr <: Expr {
      */
     public prop base: Expr {
         get() {
-            return translateExprChild<Expr>(nodeImpl, startPos, this, propInfos.basePropInfo)
+            return translateChild<Expr>(nodeImpl, startPos, this, propInfos.basePropInfo)
         }
     }
 
@@ -3304,7 +3187,7 @@ public class SubscriptExpr <: Expr {
     public prop indexs: Array<Expr> {
         get() {
             let indexs = ArrayList<Expr>()
-            let lp = LocalParser((nodeImpl as NonTerminal).getOrThrow().children, propInfos.indexsPropInfo.offset,
+            let lp = LocalParser(nodeImpl.requireNonTerminal().children, propInfos.indexsPropInfo.offset,
                 index: propInfos.indexsPropInfo.index)
             let predictExpr = {
                 kind: SyntaxNodeKind => kind.isExpr()
@@ -3312,8 +3195,7 @@ public class SubscriptExpr <: Expr {
 
             while (lp.look(predictExpr)) {
                 if (let Some(node) <- lp.consume()) {
-                    indexs.add(
-                        cast<Expr>(SyntaxNodeImplTranslator.translate(node, startPos + lp.offset, this)).getOrThrow())
+                    indexs.add(translateRequired<Expr>(node, startPos + lp.offset, this))
                     lp.moveOffset(node)
                 }
                 if (lp.look(SyntaxNodeKind.CommaToken)) {
@@ -3430,8 +3312,7 @@ public class SymbolRef <: Expr {
     public init(name: String, typeArguments: Array<TypeAnnotation>, comments!: Array<Comment> = []) {
         super(SyntaxNodeImplCreator.createSymbolRefImpl(name, typeArguments, comments: comments))
         let startPos = DEFAULT_START_POS
-        let curNode = (this.nodeImpl as NonTerminal).getOrThrow()
-        let redNode = cast<SymbolRef>(SyntaxNodeImplTranslator.translate(curNode, startPos, None)).getOrThrow()
+        let redNode = translateRoot<SymbolRef>(nodeImpl, startPos)
 
         this.startPos = startPos
         this.name_ = name
@@ -3461,9 +3342,9 @@ public class SymbolRef <: Expr {
             let typeArguments = ArrayList<TypeAnnotation>()
 
             if (let Some(propInfo) <- propInfos.typeArgumentsPropInfo) {
-                let curNode = (nodeImpl as NonTerminal).getOrThrow().children[propInfo.index]
+                let curNode = nodeImpl.requireNonTerminal().children[propInfo.index]
                 let offset = propInfo.offset
-                let lp = LocalParser((curNode as NonTerminal).getOrThrow().children, offset)
+                let lp = LocalParser(curNode.requireNonTerminal().children, offset)
 
                 if (lp.look(SyntaxNodeKind.LtToken)) {
                     lp.offset.move(lp.consume()?.offset)
@@ -3473,10 +3354,8 @@ public class SymbolRef <: Expr {
                     kind: SyntaxNodeKind => kind.isTypeAnnotation()
                 }
                 while (lp.look(predictType)) {
-                    var node = lp.consume().getOrThrow()
-                    typeArguments.add(
-                        cast<TypeAnnotation>(SyntaxNodeImplTranslator.translate(node, startPos + lp.offset, this))
-                            .getOrThrow())
+                    var node = lp.consumeRequired()
+                    typeArguments.add(translateRequired<TypeAnnotation>(node, startPos + lp.offset, this))
                     lp.offset.move(node.offset)
                     if (lp.look(SyntaxNodeKind.CommaToken)) {
                         lp.offset.move(lp.consume()?.offset)
@@ -3562,8 +3441,7 @@ public class SynchronizedExpr <: Expr {
     public init(block: Block, structuredMutex: Expr, comments!: Array<Comment> = []) {
         super(SyntaxNodeImplCreator.createSynchronizedExprImpl(block, structuredMutex, comments: comments))
         let startPos = DEFAULT_START_POS
-        let curNode = (this.nodeImpl as NonTerminal).getOrThrow()
-        let redNode = cast<SynchronizedExpr>(SyntaxNodeImplTranslator.translate(curNode, startPos, None)).getOrThrow()
+        let redNode = translateRoot<SynchronizedExpr>(nodeImpl, startPos)
 
         this.startPos = startPos
         this.propInfos = redNode.propInfos
@@ -3575,7 +3453,7 @@ public class SynchronizedExpr <: Expr {
      */
     public prop block: Block {
         get() {
-            return translateExprChild<Block>(nodeImpl, startPos, this, propInfos.blockPropInfo)
+            return translateChild<Block>(nodeImpl, startPos, this, propInfos.blockPropInfo)
         }
     }
 
@@ -3584,9 +3462,7 @@ public class SynchronizedExpr <: Expr {
      */
     public prop structuredMutex: Expr {
         get() {
-            let curNode = (nodeImpl as NonTerminal).getOrThrow().children[propInfos.structuredMutexPropInfo.index]
-            let offset = propInfos.structuredMutexPropInfo.offset
-            cast<Expr>(SyntaxNodeImplTranslator.translate(curNode, startPos + offset, this)).getOrThrow()
+            translateChild<Expr>(nodeImpl, startPos, this, propInfos.structuredMutexPropInfo)
         }
     }
 }
@@ -3642,8 +3518,7 @@ public class ThrowExpr <: Expr {
     public init(throwVal: Expr, comments!: Array<Comment> = []) {
         super(SyntaxNodeImplCreator.createThrowExprImpl(throwVal, comments: comments))
         let startPos = DEFAULT_START_POS
-        let curNode = (this.nodeImpl as NonTerminal).getOrThrow()
-        let redNode = cast<ThrowExpr>(SyntaxNodeImplTranslator.translate(curNode, startPos, None)).getOrThrow()
+        let redNode = translateRoot<ThrowExpr>(nodeImpl, startPos)
 
         this.startPos = startPos
         this.propInfos = redNode.propInfos
@@ -3655,9 +3530,7 @@ public class ThrowExpr <: Expr {
      */
     public prop throwVal: Expr {
         get() {
-            let curNode = (nodeImpl as NonTerminal).getOrThrow().children[propInfos.throwValPropInfo.index]
-            let offset = propInfos.throwValPropInfo.offset
-            cast<Expr>(SyntaxNodeImplTranslator.translate(curNode, startPos + offset, this)).getOrThrow()
+            translateChild<Expr>(nodeImpl, startPos, this, propInfos.throwValPropInfo)
         }
     }
 }
@@ -3755,9 +3628,7 @@ public class TrailingClosureExpr <: Expr {
             SyntaxNodeImplCreator.createTrailingClosureExprImpl(callee, arguments, trailingLambdaExpr,
                 comments: comments))
         let startPos = DEFAULT_START_POS
-        let curNode = (this.nodeImpl as NonTerminal).getOrThrow()
-        let redNode = cast<TrailingClosureExpr>(SyntaxNodeImplTranslator.translate(curNode, startPos, None))
-            .getOrThrow()
+        let redNode = translateRoot<TrailingClosureExpr>(nodeImpl, startPos)
         this.startPos = startPos
         this.posInfos = redNode.posInfos
         this.propInfos = redNode.propInfos
@@ -3769,14 +3640,12 @@ public class TrailingClosureExpr <: Expr {
     public prop arguments: Array<Argument> {
         get() {
             let args = ArrayList<Argument>()
-            let lp = LocalParser((nodeImpl as NonTerminal).getOrThrow().children, propInfos.argumentsPropInfo.offset,
+            let lp = LocalParser(nodeImpl.requireNonTerminal().children, propInfos.argumentsPropInfo.offset,
                 index: propInfos.argumentsPropInfo.index)
 
             while (lp.look(SyntaxNodeKind.Argument)) {
                 if (let Some(node) <- lp.consume()) {
-                    args.add(
-                        cast<Argument>(SyntaxNodeImplTranslator.translate(node, startPos + lp.offset, this))
-                            .getOrThrow())
+                    args.add(translateRequired<Argument>(node, startPos + lp.offset, this))
                     lp.moveOffset(node)
                 }
                 if (lp.look(SyntaxNodeKind.CommaToken)) {
@@ -3793,9 +3662,7 @@ public class TrailingClosureExpr <: Expr {
      */
     public prop callee: Expr {
         get() {
-            let curNode = (nodeImpl as NonTerminal).getOrThrow().children[propInfos.calleePropInfo.index]
-            let offset = propInfos.calleePropInfo.offset
-            cast<Expr>(SyntaxNodeImplTranslator.translate(curNode, startPos + offset, this)).getOrThrow()
+            translateChild<Expr>(nodeImpl, startPos, this, propInfos.calleePropInfo)
         }
     }
 
@@ -3804,7 +3671,7 @@ public class TrailingClosureExpr <: Expr {
      */
     public prop trailingLambdaExpr: Lambda {
         get() {
-            return translateExprChild<Lambda>(nodeImpl, startPos, this, propInfos.trailingLambdaExprPropInfo)
+            return translateChild<Lambda>(nodeImpl, startPos, this, propInfos.trailingLambdaExprPropInfo)
         }
     }
 }
@@ -3988,8 +3855,7 @@ public class TryCatch <: Expr {
             SyntaxNodeImplCreator.createTryCatchImpl(catchBlocks, catchPatterns, finallyBlock, resourceSpec, tryBlock,
                 comments: comments))
         let startPos = DEFAULT_START_POS
-        let curNode = (this.nodeImpl as NonTerminal).getOrThrow()
-        let redNode = cast<TryCatch>(SyntaxNodeImplTranslator.translate(curNode, startPos, None)).getOrThrow()
+        let redNode = translateRoot<TryCatch>(nodeImpl, startPos)
 
         this.startPos = startPos
         this.propInfos = redNode.propInfos
@@ -4003,10 +3869,7 @@ public class TryCatch <: Expr {
         get() {
             let catchBlocks = ArrayList<Block>()
             for (propInfo in propInfos.catchBlocksPropInfo) {
-                let curNode = (nodeImpl as NonTerminal).getOrThrow().children[propInfo.index]
-                let offset = propInfo.offset
-                catchBlocks.add(
-                    cast<Block>(SyntaxNodeImplTranslator.translate(curNode, startPos + offset, this)).getOrThrow())
+                catchBlocks.add(translateChild<Block>(nodeImpl, startPos, this, propInfo))
             }
             catchBlocks.toArray()
         }
@@ -4019,11 +3882,7 @@ public class TryCatch <: Expr {
         get() {
             let catchPatterns = ArrayList<CatchPattern>()
             for (propInfo in propInfos.catchPatternsPropInfo) {
-                let curNode = (nodeImpl as NonTerminal).getOrThrow().children[propInfo.index]
-                let offset = propInfo.offset
-                catchPatterns.add(
-                    cast<CatchPattern>(SyntaxNodeImplTranslator.translate(curNode, startPos + offset, this))
-                        .getOrThrow())
+                catchPatterns.add(translateChild<CatchPattern>(nodeImpl, startPos, this, propInfo))
             }
             catchPatterns.toArray()
         }
@@ -4035,9 +3894,7 @@ public class TryCatch <: Expr {
     public prop finallyBlock: Option<Block> {
         get() {
             if (let Some(propInfo) <- propInfos.finallyBlockPropInfo) {
-                let curNode = (nodeImpl as NonTerminal).getOrThrow().children[propInfo.index]
-                let offset = propInfo.offset
-                cast<Block>(SyntaxNodeImplTranslator.translate(curNode, startPos + offset, this)).getOrThrow()
+                translateChild<Block>(nodeImpl, startPos, this, propInfo)
             } else {
                 None
             }
@@ -4051,14 +3908,12 @@ public class TryCatch <: Expr {
         get() {
             let resourceSpec = ArrayList<VarDecl>()
             if (let Some(propInfo) <- propInfos.resourceSpecPropInfo) {
-                let lp = LocalParser((nodeImpl as NonTerminal).getOrThrow().children, propInfo.offset,
+                let lp = LocalParser(nodeImpl.requireNonTerminal().children, propInfo.offset,
                     index: propInfo.index)
 
                 while (lp.look(SyntaxNodeKind.VarDecl)) {
                     if (let Some(node) <- lp.consume()) {
-                        resourceSpec.add(
-                            cast<VarDecl>(SyntaxNodeImplTranslator.translate(node, startPos + lp.offset, this))
-                                .getOrThrow())
+                        resourceSpec.add(translateRequired<VarDecl>(node, startPos + lp.offset, this))
                         lp.moveOffset(node)
                     }
                     if (lp.look(SyntaxNodeKind.CommaToken)) {
@@ -4076,9 +3931,7 @@ public class TryCatch <: Expr {
      */
     public prop tryBlock: Block {
         get() {
-            let curNode = (nodeImpl as NonTerminal).getOrThrow().children[propInfos.tryBlockPropInfo.index]
-            let offset = propInfos.tryBlockPropInfo.offset
-            cast<Block>(SyntaxNodeImplTranslator.translate(curNode, startPos + offset, this)).getOrThrow()
+            translateChild<Block>(nodeImpl, startPos, this, propInfos.tryBlockPropInfo)
         }
     }
 }
@@ -4155,8 +4008,7 @@ public class TupleLiteral <: Expr {
     public init(elements: Array<SyntaxTreeNode>, comments!: Array<Comment> = []) {
         super(SyntaxNodeImplCreator.createTupleLiteralImpl(elements, comments: comments))
         let startPos = DEFAULT_START_POS
-        let curNode = (this.nodeImpl as NonTerminal).getOrThrow()
-        let redNode = cast<TupleLiteral>(SyntaxNodeImplTranslator.translate(curNode, startPos, None)).getOrThrow()
+        let redNode = translateRoot<TupleLiteral>(nodeImpl, startPos)
 
         this.startPos = startPos
         this.propInfos = redNode.propInfos
@@ -4170,7 +4022,7 @@ public class TupleLiteral <: Expr {
      */
     public prop elements: Array<SyntaxTreeNode> {
         get() {
-            let lp = LocalParser((nodeImpl as NonTerminal).getOrThrow().children, propInfos.elementsPropInfo.offset,
+            let lp = LocalParser(nodeImpl.requireNonTerminal().children, propInfos.elementsPropInfo.offset,
                 index: propInfos.elementsPropInfo.index)
             let nodes = ArrayList<SyntaxTreeNode>()
             let predictExpr = {
@@ -4178,7 +4030,7 @@ public class TupleLiteral <: Expr {
             }
             while (lp.look(predictExpr) || lp.look(SyntaxNodeKind.WildcardPattern)) {
                 if (let Some(node) <- lp.consume()) {
-                    nodes.add(SyntaxNodeImplTranslator.translate(node, startPos + lp.offset, this).getOrThrow())
+                    nodes.add(translateRequired<SyntaxTreeNode>(node, startPos + lp.offset, this))
                     lp.moveOffset(node)
                 }
                 lp.moveOffset(lp.lookAndConsume(SyntaxNodeKind.CommaToken))
@@ -4257,8 +4109,7 @@ public class TypeConvExpr <: Expr {
     public init(srcVal: Expr, targetTypeAnnotation: AtomicType, comments!: Array<Comment> = []) {
         super(SyntaxNodeImplCreator.createTypeConvExprImpl(targetTypeAnnotation, srcVal, comments: comments))
         let startPos = DEFAULT_START_POS
-        let curNode = (this.nodeImpl as NonTerminal).getOrThrow()
-        let redNode = cast<TypeConvExpr>(SyntaxNodeImplTranslator.translate(curNode, startPos, None)).getOrThrow()
+        let redNode = translateRoot<TypeConvExpr>(nodeImpl, startPos)
         this.posInfos = redNode.posInfos
         this.propInfos = redNode.propInfos
         this.startPos = startPos
@@ -4272,7 +4123,7 @@ public class TypeConvExpr <: Expr {
      */
     public prop srcVal: Expr {
         get() {
-            return translateExprChild<Expr>(nodeImpl, startPos, this, propInfos.srcValPropInfo)
+            return translateChild<Expr>(nodeImpl, startPos, this, propInfos.srcValPropInfo)
         }
     }
 
@@ -4284,9 +4135,7 @@ public class TypeConvExpr <: Expr {
      */
     public prop targetTypeAnnotation: AtomicType {
         get() {
-            let curNode = (nodeImpl as NonTerminal).getOrThrow().children[propInfos.targetTypeAnnotationPropInfo.index]
-            let offset = propInfos.targetTypeAnnotationPropInfo.offset
-            cast<AtomicType>(SyntaxNodeImplTranslator.translate(curNode, startPos + offset, this)).getOrThrow()
+            translateChild<AtomicType>(nodeImpl, startPos, this, propInfos.targetTypeAnnotationPropInfo)
         }
     }
 }
@@ -4362,8 +4211,7 @@ public class UnaryExpr <: Expr {
     public init(opKind: UnaryOpKind, operand: Expr, comments!: Array<Comment> = []) {
         super(SyntaxNodeImplCreator.createUnaryExprImpl(opKind, operand, comments: comments))
         let startPos = DEFAULT_START_POS
-        let curNode = (this.nodeImpl as NonTerminal).getOrThrow()
-        let redNode = cast<UnaryExpr>(SyntaxNodeImplTranslator.translate(curNode, startPos, None)).getOrThrow()
+        let redNode = translateRoot<UnaryExpr>(nodeImpl, startPos)
         this.posInfos = redNode.posInfos
         this.propInfos = redNode.propInfos
         this.startPos = startPos
@@ -4390,7 +4238,7 @@ public class UnaryExpr <: Expr {
      */
     public prop operand: Expr {
         get() {
-            return translateExprChild<Expr>(nodeImpl, startPos, this, propInfos.operandPropInfo)
+            return translateChild<Expr>(nodeImpl, startPos, this, propInfos.operandPropInfo)
         }
     }
 }
@@ -4449,8 +4297,7 @@ public class UnsafeExpr <: Expr {
     public init(block: Block, comments!: Array<Comment> = []) {
         super(SyntaxNodeImplCreator.createUnsafeExprImpl(block, comments: comments))
         let startPos = DEFAULT_START_POS
-        let curNode = (this.nodeImpl as NonTerminal).getOrThrow()
-        let redNode = cast<UnsafeExpr>(SyntaxNodeImplTranslator.translate(curNode, startPos, None)).getOrThrow()
+        let redNode = translateRoot<UnsafeExpr>(nodeImpl, startPos)
 
         this.startPos = startPos
         this.propInfos = redNode.propInfos
@@ -4467,8 +4314,7 @@ public class UnsafeExpr <: Expr {
     public prop block: Block {
         get() {
             let propInfo = propInfos.blockPropInfo
-            let curNode = (nodeImpl as NonTerminal).getOrThrow().children[propInfo.index]
-            cast<Block>(SyntaxNodeImplTranslator.translate(curNode, startPos + propInfo.offset, this)).getOrThrow()
+            translateChild<Block>(nodeImpl, startPos, this, propInfo)
         }
     }
 }
@@ -4537,8 +4383,7 @@ public class VArrayExpr <: Expr {
     public init(argument: Argument, vArrayType: VArrayType, comments!: Array<Comment> = []) {
         super(SyntaxNodeImplCreator.createVArrayExprImpl(argument, vArrayType, comments: comments))
         let startPos = DEFAULT_START_POS
-        let curNode = (this.nodeImpl as NonTerminal).getOrThrow()
-        let redNode = cast<VArrayExpr>(SyntaxNodeImplTranslator.translate(curNode, startPos, None)).getOrThrow()
+        let redNode = translateRoot<VArrayExpr>(nodeImpl, startPos)
         this.posInfos = redNode.posInfos
         this.propInfos = redNode.propInfos
         this.startPos = startPos
@@ -4549,9 +4394,7 @@ public class VArrayExpr <: Expr {
      */
     public prop argument: Argument {
         get() {
-            let curNode = (nodeImpl as NonTerminal).getOrThrow().children[propInfos.argumentPropInfo.index]
-            let offset = propInfos.argumentPropInfo.offset
-            cast<Argument>(SyntaxNodeImplTranslator.translate(curNode, startPos + offset, this)).getOrThrow()
+            translateChild<Argument>(nodeImpl, startPos, this, propInfos.argumentPropInfo)
         }
     }
 
@@ -4560,9 +4403,7 @@ public class VArrayExpr <: Expr {
      */
     public prop vArrayType: VArrayType {
         get() {
-            let curNode = (nodeImpl as NonTerminal).getOrThrow().children[propInfos.vArrayTypePropInfo.index]
-            let offset = propInfos.vArrayTypePropInfo.offset
-            cast<VArrayType>(SyntaxNodeImplTranslator.translate(curNode, startPos + offset, this)).getOrThrow()
+            translateChild<VArrayType>(nodeImpl, startPos, this, propInfos.vArrayTypePropInfo)
         }
     }
 }
@@ -4635,8 +4476,7 @@ public class WhileExpr <: Expr {
     public init(body: Block, condition: DisjunctionCondition, comments!: Array<Comment> = []) {
         super(SyntaxNodeImplCreator.createWhileExprImpl(body, condition, comments: comments))
         let startPos = DEFAULT_START_POS
-        let curNode = (this.nodeImpl as NonTerminal).getOrThrow()
-        let redNode = cast<WhileExpr>(SyntaxNodeImplTranslator.translate(curNode, startPos, None)).getOrThrow()
+        let redNode = translateRoot<WhileExpr>(nodeImpl, startPos)
 
         this.startPos = startPos
         this.propInfos = redNode.propInfos
@@ -4648,7 +4488,7 @@ public class WhileExpr <: Expr {
      */
     public prop body: Block {
         get() {
-            return translateExprChild<Block>(nodeImpl, startPos, this, propInfos.bodyPropInfo)
+            return translateChild<Block>(nodeImpl, startPos, this, propInfos.bodyPropInfo)
         }
     }
 
@@ -4657,10 +4497,7 @@ public class WhileExpr <: Expr {
      */
     public prop condition: DisjunctionCondition {
         get() {
-            let curNode = (nodeImpl as NonTerminal).getOrThrow().children[propInfos.conditionPropInfo.index]
-            let offset = propInfos.conditionPropInfo.offset
-            cast<DisjunctionCondition>(SyntaxNodeImplTranslator.translate(curNode, startPos + offset, this))
-                .getOrThrow()
+            translateChild<DisjunctionCondition>(nodeImpl, startPos, this, propInfos.conditionPropInfo)
         }
     }
 }

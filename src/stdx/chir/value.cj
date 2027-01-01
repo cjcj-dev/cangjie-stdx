@@ -919,8 +919,8 @@ sealed abstract class GlobalValue <: Value & Equatable<GlobalValue> {
         if (!_packageName.isEmpty()) {
             comment.add("packageName: " + _packageName)
         }
-        if (_declaredParent.isSome()) {
-            comment.add("declaredParent: " + _declaredParent.getOrThrow().identifier)
+        if (let Some(parent) <- _declaredParent) {
+            comment.add("declaredParent: " + parent.identifier)
         }
         if (comment.isEmpty()) {
             return ""
@@ -989,7 +989,7 @@ public class Function <: GlobalValue & Equatable<Function> {
      */
     public prop funcType: FuncType {
         get() {
-            (_type as FuncType).getOrThrow()
+            requireAs<FuncType>(_type)
         }
     }
 
@@ -1695,7 +1695,7 @@ public class IntLiteral <: LiteralValue & Equatable<IntLiteral> {
      * @return The `Bool` result.
      */
     public func isSigned(): Bool {
-        return (ty as IntType).getOrThrow().isSigned()
+        return requireAs<IntType>(ty).isSigned()
     }
 
     /**

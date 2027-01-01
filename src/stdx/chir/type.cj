@@ -342,10 +342,8 @@ sealed abstract class Type <: ToString & Hashable & Equatable<Type> {
      * @return The `Bool` result.
      */
     public func isAnyTypeInStd(): Bool {
-        if (_kind != TypeKind.ClassLike) {
-            return false
-        }
-        return (this as ClassLikeType).getOrThrow().classLikeDef.defIsExpected(CORE_PACKAGE_NAME, ANY_NAME_IN_STD)
+        let ty = (this as ClassLikeType) ?? return false
+        return ty.classLikeDef.defIsExpected(CORE_PACKAGE_NAME, ANY_NAME_IN_STD)
     }
 
     /**
@@ -362,15 +360,9 @@ sealed abstract class Type <: ToString & Hashable & Equatable<Type> {
      * @return The `Bool` result.
      */
     public func isBoxRefTypeOf(other: Type): Bool {
-        if (!this.isRefType()) {
-            return false
-        }
-        let boxType = (this as RefType).getOrThrow().baseType
-        if (!boxType.isBoxType()) {
-            return false
-        }
-        let baseType = (boxType as BoxType).getOrThrow().baseType
-        return baseType == other
+        let refType = (this as RefType) ?? return false
+        let boxType = (refType.baseType as BoxType) ?? return false
+        return boxType.baseType == other
     }
 
     /**
@@ -399,10 +391,7 @@ sealed abstract class Type <: ToString & Hashable & Equatable<Type> {
      * @return true if the type is a C function type, false otherwise.
      */
     public func isCFuncType(): Bool {
-        if (!isFuncType()) {
-            return false
-        }
-        return (this as FuncType).getOrThrow().isCFunc
+        return (this as FuncType)?.isCFunc ?? false
     }
 
     /**
@@ -426,10 +415,8 @@ sealed abstract class Type <: ToString & Hashable & Equatable<Type> {
      * @return The `Bool` result.
      */
     public func isCTypeInStd(): Bool {
-        if (_kind != TypeKind.ClassLike) {
-            return false
-        }
-        return (this as ClassLikeType).getOrThrow().classLikeDef.defIsExpected(CORE_PACKAGE_NAME, CTYPE_NAME_IN_STD)
+        let ty = (this as ClassLikeType) ?? return false
+        return ty.classLikeDef.defIsExpected(CORE_PACKAGE_NAME, CTYPE_NAME_IN_STD)
     }
 
     /**
@@ -445,10 +432,8 @@ sealed abstract class Type <: ToString & Hashable & Equatable<Type> {
      * @return The `Bool` result.
      */
     public func isClosureBaseType(): Bool {
-        if (!isClosureType()) {
-            return false
-        }
-        return (this as ClassLikeType).getOrThrow().classLikeDef.isAbstract()
+        let ty = (this as ClassLikeType) ?? return false
+        return ty.isClosureType() && ty.classLikeDef.isAbstract()
     }
 
     /**
@@ -472,10 +457,8 @@ sealed abstract class Type <: ToString & Hashable & Equatable<Type> {
      * @return The `Bool` result.
      */
     public func isClosureType(): Bool {
-        if (_kind != TypeKind.ClassLike) {
-            return false
-        }
-        return (this as ClassLikeType).getOrThrow().classLikeDef.getAnno<IsAutoEnvClass, Bool>()
+        let ty = (this as ClassLikeType) ?? return false
+        return ty.classLikeDef.getAnno<IsAutoEnvClass, Bool>()
     }
 
     /**
@@ -549,10 +532,8 @@ sealed abstract class Type <: ToString & Hashable & Equatable<Type> {
         if (!this.modalInfo.isEqualOrSubModal(parent.modalInfo)) {
             return false
         }
-        if (this.isRefType() && parent.isRefType()) {
-            let subBaseType = (this as RefType).getOrThrow().baseType
-            let parentBaseType = (parent as RefType).getOrThrow().baseType
-            return subBaseType.isEqualOrSubTypeOf(parentBaseType, visited: visited)
+        if (let Some(subRef) <- (this as RefType) && let Some(parentRef) <- (parent as RefType)) {
+            return subRef.baseType.isEqualOrSubTypeOf(parentRef.baseType, visited: visited)
         }
         let subDeref = this.stripAllRefs().getDataType()
         let parentDeref = parent.stripAllRefs().getDataType()
@@ -572,8 +553,7 @@ sealed abstract class Type <: ToString & Hashable & Equatable<Type> {
         if (parentDeref.isCTypeInStd()) {
             return this.satisfyCType()
         }
-        if (subDeref.isGenericType()) {
-            let genericType = (subDeref as GenericType).getOrThrow()
+        if (let Some(genericType) <- (subDeref as GenericType)) {
             if (genericType.upperBounds.isEmpty()) {
                 return false
             }
@@ -584,23 +564,20 @@ sealed abstract class Type <: ToString & Hashable & Equatable<Type> {
             }
             return true
         }
-        if (subDeref.isTupleType()) {
-            if (!parentDeref.isTupleType()) {
-                return false
-            }
-            return tupleTypeIsEqualOrSubTypeOf((subDeref as TupleType).getOrThrow(), (parentDeref as TupleType).getOrThrow(), visited)
+        if (let Some(subTuple) <- (subDeref as TupleType)) {
+            let parentTuple = (parentDeref as TupleType) ?? return false
+            return tupleTypeIsEqualOrSubTypeOf(subTuple, parentTuple, visited)
         }
-        if (subDeref.isFuncType()) {
-            if (!parentDeref.isFuncType()) {
-                return false
-            }
-            return funcTypeIsEqualOrSubTypeOf((subDeref as FuncType).getOrThrow(), (parentDeref as FuncType).getOrThrow(), visited)
+        if (let Some(subFunc) <- (subDeref as FuncType)) {
+            let parentFunc = (parentDeref as FuncType) ?? return false
+            return funcTypeIsEqualOrSubTypeOf(subFunc, parentFunc, visited)
         }
         if (subDeref.isClosureType()) {
             if (!parentDeref.isClosureType()) {
                 return false
             }
-            return closureTypeIsEqualOrSubTypeOf((subDeref as ClassLikeType).getOrThrow(), (parentDeref as ClassLikeType).getOrThrow(), visited)
+            return closureTypeIsEqualOrSubTypeOf(requireAs<ClassLikeType>(subDeref),
+                requireAs<ClassLikeType>(parentDeref), visited)
         }
         var allParentTypes = Array<ClassLikeType>()
         if (let Some(bt) <- (subDeref as BuiltinType)) {
@@ -865,11 +842,11 @@ sealed abstract class Type <: ToString & Hashable & Equatable<Type> {
      * @return A cached type instance with the requested modal metadata.
      */
     public func withModal(modal: ModalInfo): Type {
-        if (isRefType()) {
-            return RefType.get((this as RefType).getOrThrow().baseType.withModal(modal))
+        if (let Some(refType) <- (this as RefType)) {
+            return RefType.get(refType.baseType.withModal(modal))
         }
-        if (isBoxType()) {
-            return BoxType.get((this as BoxType).getOrThrow().baseType.withModal(modal))
+        if (let Some(boxType) <- (this as BoxType)) {
+            return BoxType.get(boxType.baseType.withModal(modal))
         }
         if (_modal == modal) {
             return this
@@ -893,33 +870,24 @@ sealed abstract class Type <: ToString & Hashable & Equatable<Type> {
             case TypeKind.`Unit` => UnitType.get(modal: modal)
             case TypeKind.`Nothing` => NothingType.get(modal: modal)
             case TypeKind.CString => CStringType.get(modal: modal)
-            case TypeKind.CPointer =>
-                CPointerType.get((this as CPointerType).getOrThrow().elementType, modal: modal)
-            case TypeKind.Tuple =>
-                TupleType.get((this as TupleType).getOrThrow().elementTypes, modal: modal)
-            case TypeKind.Func =>
-                let ft = (this as FuncType).getOrThrow()
-                FuncType.get(ft.paramTypes, ft.returnType, varArg: ft.hasVarArg, cFunc: ft.isCFunc, modal: modal)
-            case TypeKind.ClassLike =>
-                let ct = (this as ClassLikeType).getOrThrow()
-                ClassLikeType.get(ct.classLikeDef, ct.genericTypeArgs, modal: modal)
-            case TypeKind.Struct =>
-                let st = (this as StructType).getOrThrow()
-                StructType.get(st.structDef, st.genericTypeArgs, modal: modal)
-            case TypeKind.Enum =>
-                let et = (this as EnumType).getOrThrow()
-                EnumType.get(et.enumDef, et.genericTypeArgs, modal: modal)
-            case TypeKind.RawArray =>
-                let rt = (this as RawArrayType).getOrThrow()
-                RawArrayType.get(rt.elementType, rt.dims, modal: modal)
-            case TypeKind.`VArray` =>
-                let vt = (this as VArrayType).getOrThrow()
-                VArrayType.get(vt.elementType, vt.size, modal: modal)
-            case TypeKind.Generic =>
-                let gt = (this as GenericType).getOrThrow()
-                GenericType.get(gt._identifier, gt.srcCodeName, modal: modal)
             case TypeKind.`This` => ThisType.get(modal: modal)
             case TypeKind.Invalid => InvalidType.get()
+            case _ => withCompoundModal(modal)
+        }
+    }
+
+    private func withCompoundModal(modal: ModalInfo): Type {
+        return match (this) {
+            case pt: CPointerType => CPointerType.get(pt.elementType, modal: modal)
+            case tt: TupleType => TupleType.get(tt.elementTypes, modal: modal)
+            case ft: FuncType =>
+                FuncType.get(ft.paramTypes, ft.returnType, varArg: ft.hasVarArg, cFunc: ft.isCFunc, modal: modal)
+            case ct: ClassLikeType => ClassLikeType.get(ct.classLikeDef, ct.genericTypeArgs, modal: modal)
+            case st: StructType => StructType.get(st.structDef, st.genericTypeArgs, modal: modal)
+            case et: EnumType => EnumType.get(et.enumDef, et.genericTypeArgs, modal: modal)
+            case rt: RawArrayType => RawArrayType.get(rt.elementType, rt.dims, modal: modal)
+            case vt: VArrayType => VArrayType.get(vt.elementType, vt.size, modal: modal)
+            case gt: GenericType => GenericType.get(gt._identifier, gt.srcCodeName, modal: modal)
             case _ => throw CHIRException("withModal not supported for type kind: ${_kind}")
         }
     }
@@ -943,8 +911,7 @@ sealed abstract class Type <: ToString & Hashable & Equatable<Type> {
         if (this == instType) {
             return true
         }
-        if (this.isGenericType()) {
-            let genericType = (this as GenericType).getOrThrow()
+        if (let Some(genericType) <- (this as GenericType)) {
             if (let Some(r) <- result.get(genericType)) {
                 return r == instType
             } else {
@@ -955,9 +922,8 @@ sealed abstract class Type <: ToString & Hashable & Equatable<Type> {
         if (!this.hasSameTypeKindWith(instType)) {
             return false
         }
-        if (this.isCustomType()) {
-            let thisCustomType = (this as CustomType).getOrThrow()
-            let instCustomType = (instType as CustomType).getOrThrow()
+        if (let Some(thisCustomType) <- (this as CustomType)) {
+            let instCustomType = requireAs<CustomType>(instType)
             if (thisCustomType.def != instCustomType.def) {
                 return false
             }
@@ -1863,7 +1829,7 @@ sealed abstract class CustomType <: Type & Equatable<CustomType> {
         get() {
             var result: ArrayList<String> = ArrayList<String>()
             if (isClassLikeType()) {
-                let classLikeDef = (def as ClassLikeDef).getOrThrow()
+                let classLikeDef = requireAs<ClassLikeDef>(def)
                 if (let Some(superClass) <- classLikeDef.superClass) {
                     result = ArrayList<String>.of(superClass.allMemberVarNames)
                 }
@@ -1940,7 +1906,7 @@ sealed abstract class CustomType <: Type & Equatable<CustomType> {
             let (success, instMap) = exDef.extendedType.calculateGeneric2InstTypeMap(this)
             assert(success, "Failed to calculate the generic-to-instantiated type mapping.")
             for (p in exDef.implementedInterfaceTypes) {
-                let instType = (getInstType(p, instMap) as ClassLikeType).getOrThrow()
+                let instType = requireAs<ClassLikeType>(getInstType(p, instMap))
                 result.add(instType)
             }
         }
@@ -1955,7 +1921,7 @@ sealed abstract class CustomType <: Type & Equatable<CustomType> {
     public func getImplementedInterfaceTypes(visited !: ArrayList<(Type, Type)> = ArrayList<(Type, Type)>()): Array<ClassLikeType> {
         var result = ArrayList<ClassLikeType>.of(this.getExtendImplementedInterfaceTypes(visited: visited))
         for (p in _def.implementedInterfaceTypes) {
-            let instType = (getInstType(p, generic2InstTypeMap) as ClassLikeType).getOrThrow()
+            let instType = requireAs<ClassLikeType>(getInstType(p, generic2InstTypeMap))
             result.add(instType)
         }
         return result.toArray()
@@ -1967,11 +1933,8 @@ sealed abstract class CustomType <: Type & Equatable<CustomType> {
      */
     public func getInstantiatedMemberVarTypes(): Array<Type> {
         var result: ArrayList<Type> = ArrayList<Type>()
-        if (isClassLikeType()) {
-            let cType = (this as ClassLikeType).getOrThrow()
-            if (cType.hasSuperClassType()) {
-                result = ArrayList<Type>.of(cType.getSuperClassType().getInstantiatedMemberVarTypes())
-            }
+        if (let Some(cType) <- (this as ClassLikeType) && cType.hasSuperClassType()) {
+            result = ArrayList<Type>.of(cType.getSuperClassType().getInstantiatedMemberVarTypes())
         }
         for (memberVar in def.instanceVars) {
             result.add(getInstType(memberVar.ty, generic2InstTypeMap))
@@ -2054,7 +2017,7 @@ public class ClassLikeType <: CustomType & Equatable<ClassLikeType> {
      */
     public prop classLikeDef: ClassLikeDef {
         get() {
-            return (def as ClassLikeDef).getOrThrow()
+            return requireAs<ClassLikeDef>(def)
         }
     }
 
@@ -2101,7 +2064,7 @@ public class ClassLikeType <: CustomType & Equatable<ClassLikeType> {
      */
     internal func getSuperClassType(): ClassLikeType {
         let res = getInstType(classLikeDef.superClass.getOrThrow(), generic2InstTypeMap)
-        return (res as ClassLikeType).getOrThrow()
+        return requireAs<ClassLikeType>(res)
     }
 
     /**
@@ -2138,7 +2101,7 @@ public class EnumType <: CustomType & Equatable<EnumType> {
      */
     public prop enumDef: EnumDef {
         get() {
-            return (def as EnumDef).getOrThrow()
+            return requireAs<EnumDef>(def)
         }
     }
 
@@ -2205,7 +2168,7 @@ public class StructType <: CustomType & Equatable<StructType> {
      */
     public prop structDef: StructDef {
         get() {
-            return (def as StructDef).getOrThrow()
+            return requireAs<StructDef>(def)
         }
     }
 

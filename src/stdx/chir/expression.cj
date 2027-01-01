@@ -1987,7 +1987,7 @@ sealed abstract class InvokeBase <: FuncCall & Equatable<InvokeBase> {
     public prop callee: Function {
         get() {
             assert(!_operands.isEmpty(), "InvokeBase method is not set.")
-            return (_operands[0] as Function).getOrThrow()
+            return requireAs<Function>(_operands[0])
         }
     }
 
@@ -3385,7 +3385,7 @@ public class TrySpawn <: SpawnBase & Equatable<TrySpawn> {
      */
     public prop errorBranch: Block {
         get() {
-            return (operands[operands.size - 1] as Block).getOrThrow()
+            return requireAs<Block>(operands[operands.size - 1])
         }
     }
 
@@ -3395,7 +3395,7 @@ public class TrySpawn <: SpawnBase & Equatable<TrySpawn> {
      */
     public prop normalBranch: Block {
         get() {
-            return (operands[operands.size - 2] as Block).getOrThrow()
+            return requireAs<Block>(operands[operands.size - 2])
         }
     }
 

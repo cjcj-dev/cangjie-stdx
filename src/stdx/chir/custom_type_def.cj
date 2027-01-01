@@ -337,12 +337,12 @@ sealed abstract class CustomTypeDef <: Base & Equatable<CustomTypeDef> & Hashabl
             if (!isGeneric()) {
                 return Array<GenericType>()
             }
-            if (_kind == CustomDefKind.Extend) {
-                return (this as ExtendDef).getOrThrow()._genericTypeParams.toArray()
+            if (let Some(ext) <- (this as ExtendDef)) {
+                return ext._genericTypeParams.toArray()
             } else {
                 let typeArgs = _type.getOrThrow().typeArgs
                 return Array<GenericType>(typeArgs.size, { i =>
-                    (typeArgs[i] as GenericType).getOrThrow()
+                    requireAs<GenericType>(typeArgs[i])
                 })
             }
         }
@@ -429,8 +429,8 @@ sealed abstract class CustomTypeDef <: Base & Equatable<CustomTypeDef> & Hashabl
      */
     public prop ty: Type {
         get() {
-            if (this.isExtend()) {
-                return (this as ExtendDef).getOrThrow().extendedType
+            if (let Some(ext) <- (this as ExtendDef)) {
+                return ext.extendedType
             }
             return _type.getOrThrow()
         }
@@ -548,10 +548,7 @@ sealed abstract class CustomTypeDef <: Base & Equatable<CustomTypeDef> & Hashabl
      * @return true if this is a class, false otherwise. Overridden in ClassLikeDef.
      */
     public func isClass(): Bool {
-        if (_kind == CustomDefKind.ClassLike) {
-            return (this as ClassLikeDef).getOrThrow()._isClass
-        }
-        return false
+        return (this as ClassLikeDef)?._isClass ?? false
     }
 
     /**
@@ -599,10 +596,8 @@ sealed abstract class CustomTypeDef <: Base & Equatable<CustomTypeDef> & Hashabl
      * @return true if this is an interface, false otherwise. Overridden in ClassLikeDef.
      */
     public func isInterface(): Bool {
-        if (_kind == CustomDefKind.ClassLike) {
-            return !(this as ClassLikeDef).getOrThrow()._isClass
-        }
-        return false
+        let def = (this as ClassLikeDef) ?? return false
+        return !def._isClass
     }
 
     /**
@@ -748,18 +743,13 @@ sealed abstract class CustomTypeDef <: Base & Equatable<CustomTypeDef> & Hashabl
 
     protected open func printMemberVars(indent: UInt64): String {
         let result = StringBuilder()
-        var index = 0
-        while (index < _instanceVars.size) {
+        for (instanceVar in _instanceVars) {
             result.append("\n" + indentToString(indent))
-            result.append(_instanceVars[index].toString())
-            index += 1
+            result.append(instanceVar.toString())
         }
-        index = 0
-        while (index < _staticVars.size) {
+        for (staticVar in _staticVars) {
             result.append("\n" + indentToString(indent))
-            let staticVar = _staticVars[index]
             result.append("[static] " + staticVar._identifier + ": " + staticVar._type.toString())
-            index += 1
         }
         return result.toString()
     }

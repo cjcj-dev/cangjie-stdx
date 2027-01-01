@@ -29,12 +29,6 @@ private func createTokenRanges(positions: Array<CodePosition>, size: Int64): Arr
     return ret.toArray()
 }
 
-private func translateChild<T>(nodeImpl: SyntaxNodeImpl, startPos: CodePosition, parentNode: ?SyntaxTreeNode,
-    propInfo: PropInfo): T where T <: SyntaxTreeNode {
-    let curNode = (nodeImpl as NonTerminal).getOrThrow().children[propInfo.index]
-    return cast<T>(SyntaxNodeImplTranslator.translate(curNode, startPos + propInfo.offset, parentNode)).getOrThrow()
-}
-
 private func translateOptionalChild<T>(nodeImpl: SyntaxNodeImpl, startPos: CodePosition, parentNode: ?SyntaxTreeNode,
     propInfo: Option<PropInfo>): Option<T> where T <: SyntaxTreeNode {
     if (let Some(v) <- propInfo) {
@@ -55,15 +49,13 @@ private func translateChildList<T>(nodeImpl: SyntaxNodeImpl, startPos: CodePosit
 private func translateGenericParams(node: SyntaxNodeImpl, startPos: CodePosition,
     parentNode: ?SyntaxTreeNode): ArrayList<GenericParam> {
     // BNF :LT GenericParam (Comma GenericParam)* GT
-    let lp = LocalParser(((node as NonTerminal).getOrThrow()).children)
+    let lp = LocalParser(node.requireNonTerminal().children)
     let typeArguments = ArrayList<GenericParam>()
-    lp.offset.move(lp.consume().getOrThrow().offset)
+    lp.offset.move(lp.consumeRequired().offset)
     while (!lp.look(SyntaxNodeKind.GtToken)) {
-        var impl = lp.consume()
-        typeArguments.add(
-            cast<GenericParam>(SyntaxNodeImplTranslator.translate(impl.getOrThrow(), startPos + lp.offset, parentNode))
-                .getOrThrow())
-        lp.offset.move(impl.getOrThrow().offset)
+        let impl = lp.consumeRequired()
+        typeArguments.add(translateRequired<GenericParam>(impl, startPos + lp.offset, parentNode))
+        lp.offset.move(impl.offset)
         if (let Some(v) <- lp.lookAndConsume(SyntaxNodeKind.CommaToken)) {
             lp.offset.move(v.offset)
         }
@@ -75,7 +67,7 @@ private func translateOptionalGenericParams(nodeImpl: SyntaxNodeImpl, startPos: 
     parentNode: ?SyntaxTreeNode, propInfo: Option<PropInfo>): Array<GenericParam> {
     let typeArguments = ArrayList<GenericParam>()
     if (let Some(v) <- propInfo) {
-        let curNode = (nodeImpl as NonTerminal).getOrThrow().children[v.index]
+        let curNode = nodeImpl.requireNonTerminal().children[v.index]
         return translateGenericParams(curNode, startPos + v.offset, parentNode).toArray()
     }
     return typeArguments.toArray()
@@ -108,7 +100,7 @@ sealed abstract class Decl <: SyntaxTreeNode {
         get() {
             var annos = Array<Annotation>()
             var offset = Offset()
-            let lp = LocalParser((nodeImpl as NonTerminal).getOrThrow().children, offset)
+            let lp = LocalParser(nodeImpl.requireNonTerminal().children, offset)
 
             if (let Some(v) <- lp.lookAndConsume(SyntaxNodeKind.AnnotationList)) {
                 annos = SyntaxNodeImplTranslator.translateList<Annotation>(v,
@@ -130,7 +122,7 @@ sealed abstract class Decl <: SyntaxTreeNode {
         get() {
             var modis = Array<Modifier>()
             var offset = Offset()
-            let lp = LocalParser((nodeImpl as NonTerminal).getOrThrow().children, offset)
+            let lp = LocalParser(nodeImpl.requireNonTerminal().children, offset)
 
             if (let Some(v) <- lp.lookAndConsume(SyntaxNodeKind.AnnotationList)) {
                 lp.offset.move(v.offset)
@@ -248,8 +240,7 @@ public class ClassDecl <: Decl {
             SyntaxNodeImplCreator.createClassDeclImpl(body, genericConstraints, genericParams, name, superTyAnnotations,
                 annotations: annotations, modifiers: modifiers, comments: comments))
         let startPos = DEFAULT_START_POS
-        let curNode = (this.nodeImpl as NonTerminal).getOrThrow()
-        let redNode = cast<ClassDecl>(SyntaxNodeImplTranslator.translate(curNode, startPos, None)).getOrThrow()
+        let redNode = translateRoot<ClassDecl>(nodeImpl, startPos)
 
         this.startPos = startPos
         this.name_ = name
@@ -419,8 +410,7 @@ public class EnumConstructor <: Decl {
             SyntaxNodeImplCreator.createEnumConstructorImpl(name, paramTyAnnotations, annotations: annotations,
                 comments: comments))
         let startPos = DEFAULT_START_POS
-        let curNode = (this.nodeImpl as NonTerminal).getOrThrow()
-        let redNode = cast<EnumConstructor>(SyntaxNodeImplTranslator.translate(curNode, startPos, None)).getOrThrow()
+        let redNode = translateRoot<EnumConstructor>(nodeImpl, startPos)
 
         this.startPos = startPos
         this.name_ = name
@@ -616,8 +606,7 @@ public class EnumDecl <: Decl {
                 isNonExhaustive, name, superTyAnnotations, annotations: annotations, modifiers: modifiers,
                 comments: comments))
         let startPos = DEFAULT_START_POS
-        let curNode = (this.nodeImpl as NonTerminal).getOrThrow()
-        let redNode = cast<EnumDecl>(SyntaxNodeImplTranslator.translate(curNode, startPos, None)).getOrThrow()
+        let redNode = translateRoot<EnumDecl>(nodeImpl, startPos)
 
         this.startPos = startPos
         this.isNonExhaustive_ = isNonExhaustive
@@ -819,8 +808,7 @@ public class ExtendDecl <: Decl {
             SyntaxNodeImplCreator.createExtendDeclImpl(body, extendedTyAnnotation, genericConstraints, genericParams,
                 superTyAnnotations, annotations: annotations, comments: comments))
         let startPos = DEFAULT_START_POS
-        let curNode = (this.nodeImpl as NonTerminal).getOrThrow()
-        let redNode = cast<ExtendDecl>(SyntaxNodeImplTranslator.translate(curNode, startPos, None)).getOrThrow()
+        let redNode = translateRoot<ExtendDecl>(nodeImpl, startPos)
 
         this.startPos = startPos
         this.propInfos = redNode.propInfos
@@ -847,9 +835,7 @@ public class ExtendDecl <: Decl {
      */
     public prop extendedTyAnnotation: TypeAnnotation {
         get() {
-            let curNode = (nodeImpl as NonTerminal).getOrThrow().children[propInfos.extendedTyAnnotationPropInfo.index]
-            let offset = propInfos.extendedTyAnnotationPropInfo.offset
-            cast<TypeAnnotation>(SyntaxNodeImplTranslator.translate(curNode, startPos + offset, this)).getOrThrow()
+            translateChild<TypeAnnotation>(nodeImpl, startPos, this, propInfos.extendedTyAnnotationPropInfo)
         }
     }
 
@@ -1085,8 +1071,7 @@ public class FuncDecl <: Decl {
             SyntaxNodeImplCreator.createFuncDeclImpl(body, genericConstraints, genericParams, kind, name, params,
                 retTyAnnotation, annotations: annotations, modifiers: modifiers, comments: comments))
         let startPos = DEFAULT_START_POS
-        let curNode = (this.nodeImpl as NonTerminal).getOrThrow()
-        let redNode = cast<FuncDecl>(SyntaxNodeImplTranslator.translate(curNode, startPos, None)).getOrThrow()
+        let redNode = translateRoot<FuncDecl>(nodeImpl, startPos)
 
         this.startPos = startPos
         this.name_ = name
@@ -1105,9 +1090,7 @@ public class FuncDecl <: Decl {
     public prop body: Option<Block> {
         get() {
             if (let Some(propInfo) <- propInfos.bodyPropInfo) {
-                let curNode = (nodeImpl as NonTerminal).getOrThrow().children[propInfo.index]
-                let offset = propInfo.offset
-                cast<Block>(SyntaxNodeImplTranslator.translate(curNode, startPos + offset, this)).getOrThrow()
+                translateChild<Block>(nodeImpl, startPos, this, propInfo)
             } else {
                 None
             }
@@ -1265,8 +1248,7 @@ public open class LambdaParam <: Parameter {
         super(
             SyntaxNodeImplCreator.createLambdaParamImpl(name, typeAnnotation, comments: comments))
         let startPos = DEFAULT_START_POS
-        let curNode = (this.nodeImpl as NonTerminal).getOrThrow()
-        let redNode = cast<LambdaParam>(SyntaxNodeImplTranslator.translate(curNode, startPos, None)).getOrThrow()
+        let redNode = translateRoot<LambdaParam>(nodeImpl, startPos)
 
         this.startPos = startPos
         this.name_ = name
@@ -1288,9 +1270,7 @@ public open class LambdaParam <: Parameter {
     public prop typeAnnotation: Option<TypeAnnotation> {
         get() {
             if (let Some(propInfo) <- propInfos.typeAnnotationPropInfo) {
-                let curNode = (nodeImpl as NonTerminal).getOrThrow().children[propInfo.index]
-                let offset = propInfo.offset
-                cast<TypeAnnotation>(SyntaxNodeImplTranslator.translate(curNode, startPos + offset, this)).getOrThrow()
+                translateChild<TypeAnnotation>(nodeImpl, startPos, this, propInfo)
             } else {
                 None
             }
@@ -1428,8 +1408,7 @@ public open class FuncParam <: Parameter {
             SyntaxNodeImplCreator.createFuncParamImpl(defaultValue, kind, name, typeAnnotation, isNamed: isNamed,
                 annotations: annotations, modifiers: modifiers, comments: comments))
         let startPos = DEFAULT_START_POS
-        let curNode = (this.nodeImpl as NonTerminal).getOrThrow()
-        let redNode = cast<FuncParam>(SyntaxNodeImplTranslator.translate(curNode, startPos, None)).getOrThrow()
+        let redNode = translateRoot<FuncParam>(nodeImpl, startPos)
 
         this.startPos = startPos
         this.name_ = name
@@ -1448,9 +1427,7 @@ public open class FuncParam <: Parameter {
     public prop defaultValue: Option<Expr> {
         get() {
             if (let Some(valuePropInfo) <- propInfos.defaultValuePropInfo) {
-                let curNode = (nodeImpl as NonTerminal).getOrThrow().children[valuePropInfo.index]
-                let offset = valuePropInfo.offset
-                cast<Expr>(SyntaxNodeImplTranslator.translate(curNode, startPos + offset, this)).getOrThrow()
+                translateChild<Expr>(nodeImpl, startPos, this, valuePropInfo)
             } else {
                 None
             }
@@ -1490,9 +1467,7 @@ public open class FuncParam <: Parameter {
      */
     public prop typeAnnotation: TypeAnnotation {
         get() {
-            let curNode = (nodeImpl as NonTerminal).getOrThrow().children[propInfos.typeAnnotationPropInfo.index]
-            let offset = propInfos.typeAnnotationPropInfo.offset
-            cast<TypeAnnotation>(SyntaxNodeImplTranslator.translate(curNode, startPos + offset, this)).getOrThrow()
+            translateChild<TypeAnnotation>(nodeImpl, startPos, this, propInfos.typeAnnotationPropInfo)
         }
     }
 }
@@ -1517,8 +1492,7 @@ public class GenericParam <: Decl {
     public init(name: String, comments!: Array<Comment> = []) {
         super(SyntaxNodeImplCreator.createGenericParamImpl(name, comments: comments))
         let startPos = DEFAULT_START_POS
-        let curNode = (this.nodeImpl as NonTerminal).getOrThrow()
-        let redNode = cast<GenericParam>(SyntaxNodeImplTranslator.translate(curNode, startPos, None)).getOrThrow()
+        let redNode = translateRoot<GenericParam>(nodeImpl, startPos)
 
         this.name_ = name
     }
@@ -1665,8 +1639,7 @@ public class InterfaceDecl <: Decl {
             SyntaxNodeImplCreator.createInterfaceDeclImpl(body, genericConstraints, genericParams, name,
                 superTyAnnotations, annotations: annotations, modifiers: modifiers, comments: comments))
         let startPos = DEFAULT_START_POS
-        let curNode = (this.nodeImpl as NonTerminal).getOrThrow()
-        let redNode = cast<InterfaceDecl>(SyntaxNodeImplTranslator.translate(curNode, startPos, None)).getOrThrow()
+        let redNode = translateRoot<InterfaceDecl>(nodeImpl, startPos)
 
         this.startPos = startPos
         this.name_ = name
@@ -1818,8 +1791,7 @@ public class MacroDecl <: Decl {
             SyntaxNodeImplCreator.createMacroDeclImpl(body, name, params, retTyAnnotation, annotations: annotations,
                 modifiers: modifiers, comments: comments))
         let startPos = DEFAULT_START_POS
-        let curNode = (this.nodeImpl as NonTerminal).getOrThrow()
-        let redNode = cast<MacroDecl>(SyntaxNodeImplTranslator.translate(curNode, startPos, None)).getOrThrow()
+        let redNode = translateRoot<MacroDecl>(nodeImpl, startPos)
 
         this.startPos = startPos
         this.name_ = name
@@ -1947,8 +1919,7 @@ public class MainDecl <: Decl {
         comments!: Array<Comment> = []) {
         super(SyntaxNodeImplCreator.createMainDeclImpl(body, params, retTyAnnotation, comments: comments))
         let startPos = DEFAULT_START_POS
-        let curNode = (this.nodeImpl as NonTerminal).getOrThrow()
-        let redNode = cast<MainDecl>(SyntaxNodeImplTranslator.translate(curNode, startPos, None)).getOrThrow()
+        let redNode = translateRoot<MainDecl>(nodeImpl, startPos)
 
         this.startPos = startPos
         this.propInfos = redNode.propInfos
@@ -2109,8 +2080,7 @@ public class PropDecl <: Decl {
             SyntaxNodeImplCreator.createPropDeclImpl(getter, name, setter, tyAnnotation, annotations: annotations,
                 modifiers: modifiers, comments: comments))
         let startPos = DEFAULT_START_POS
-        let curNode = (this.nodeImpl as NonTerminal).getOrThrow()
-        let redNode = cast<PropDecl>(SyntaxNodeImplTranslator.translate(curNode, startPos, None)).getOrThrow()
+        let redNode = translateRoot<PropDecl>(nodeImpl, startPos)
 
         this.startPos = startPos
         this.name_ = name
@@ -2139,10 +2109,7 @@ public class PropDecl <: Decl {
     public prop getter: Option<PropGetterOrSetter> {
         get() {
             if (let Some(propInfo) <- propInfos.getterPropInfo) {
-                let curNode = (nodeImpl as NonTerminal).getOrThrow().children[propInfo.index]
-                let offset = propInfo.offset
-                cast<PropGetterOrSetter>(SyntaxNodeImplTranslator.translate(curNode, startPos + offset, this))
-                    .getOrThrow()
+                translateChild<PropGetterOrSetter>(nodeImpl, startPos, this, propInfo)
             } else {
                 None
             }
@@ -2171,10 +2138,7 @@ public class PropDecl <: Decl {
     public prop setter: Option<PropGetterOrSetter> {
         get() {
             if (let Some(propInfo) <- propInfos.setterPropInfo) {
-                let curNode = (nodeImpl as NonTerminal).getOrThrow().children[propInfo.index]
-                let offset = propInfo.offset
-                cast<PropGetterOrSetter>(SyntaxNodeImplTranslator.translate(curNode, startPos + offset, this))
-                    .getOrThrow()
+                translateChild<PropGetterOrSetter>(nodeImpl, startPos, this, propInfo)
             } else {
                 None
             }
@@ -2189,9 +2153,7 @@ public class PropDecl <: Decl {
      */
     public prop tyAnnotation: TypeAnnotation {
         get() {
-            let curNode = (nodeImpl as NonTerminal).getOrThrow().children[propInfos.tyAnnotationPropInfo.index]
-            let offset = propInfos.tyAnnotationPropInfo.offset
-            cast<TypeAnnotation>(SyntaxNodeImplTranslator.translate(curNode, startPos + offset, this)).getOrThrow()
+            translateChild<TypeAnnotation>(nodeImpl, startPos, this, propInfos.tyAnnotationPropInfo)
         }
     }
 }
@@ -2312,8 +2274,7 @@ public class PropGetterOrSetter <: Decl {
             SyntaxNodeImplCreator.createPropGetterOrSetterImpl(block, identifier, isGetter, annotations: annotations,
                 comments: comments))
         let startPos = DEFAULT_START_POS
-        let curNode = (this.nodeImpl as NonTerminal).getOrThrow()
-        let redNode = cast<PropGetterOrSetter>(SyntaxNodeImplTranslator.translate(curNode, startPos, None)).getOrThrow()
+        let redNode = translateRoot<PropGetterOrSetter>(nodeImpl, startPos)
 
         this.startPos = startPos
         this.identifier_ = identifier
@@ -2446,8 +2407,7 @@ public class StaticInit <: Decl {
     public init(body: Block, comments!: Array<Comment> = []) {
         super(SyntaxNodeImplCreator.createStaticInitImpl(body, comments: comments))
         let startPos = DEFAULT_START_POS
-        let curNode = (this.nodeImpl as NonTerminal).getOrThrow()
-        let redNode = cast<StaticInit>(SyntaxNodeImplTranslator.translate(curNode, startPos, None)).getOrThrow()
+        let redNode = translateRoot<StaticInit>(nodeImpl, startPos)
 
         this.startPos = startPos
         this.propInfos = redNode.propInfos
@@ -2598,8 +2558,7 @@ public class StructDecl <: Decl {
             SyntaxNodeImplCreator.createStructDeclImpl(body, genericConstraints, genericParams, name, superTyAnnotations,
                 annotations: annotations, modifiers: modifiers, comments: comments))
         let startPos = DEFAULT_START_POS
-        let curNode = (this.nodeImpl as NonTerminal).getOrThrow()
-        let redNode = cast<StructDecl>(SyntaxNodeImplTranslator.translate(curNode, startPos, None)).getOrThrow()
+        let redNode = translateRoot<StructDecl>(nodeImpl, startPos)
 
         this.startPos = startPos
         this.name_ = name
@@ -2752,8 +2711,7 @@ public class TypeAlias <: Decl {
             SyntaxNodeImplCreator.createTypeAliasImpl(aliasName, originalTyAnnotation, typeParameters,
                 modifiers: modifiers, comments: comments))
         let startPos = DEFAULT_START_POS
-        let curNode = (this.nodeImpl as NonTerminal).getOrThrow()
-        let redNode = cast<TypeAlias>(SyntaxNodeImplTranslator.translate(curNode, startPos, None)).getOrThrow()
+        let redNode = translateRoot<TypeAlias>(nodeImpl, startPos)
 
         this.startPos = startPos
         this.aliasName_ = aliasName
@@ -2781,9 +2739,7 @@ public class TypeAlias <: Decl {
      */
     public prop originalTyAnnotation: TypeAnnotation {
         get() {
-            let curNode = (nodeImpl as NonTerminal).getOrThrow().children[propInfos.originalTyAnnotationPropInfo.index]
-            let offset = propInfos.originalTyAnnotationPropInfo.offset
-            cast<TypeAnnotation>(SyntaxNodeImplTranslator.translate(curNode, startPos + offset, this)).getOrThrow()
+            translateChild<TypeAnnotation>(nodeImpl, startPos, this, propInfos.originalTyAnnotationPropInfo)
         }
     }
 
@@ -2797,16 +2753,14 @@ public class TypeAlias <: Decl {
         get() {
             let params = ArrayList<GenericParam>()
             if (let Some(propInfo) <- propInfos.typeParametersPropInfo) {
-                let curNode = (nodeImpl as NonTerminal).getOrThrow().children[propInfo.index]
+                let curNode = nodeImpl.requireNonTerminal().children[propInfo.index]
                 let offset = propInfo.offset
 
-                let lp = LocalParser(((curNode as NonTerminal).getOrThrow()).children, offset)
-                lp.offset.move(lp.consume(kind: SyntaxNodeKind.LtToken).getOrThrow().offset)
+                let lp = LocalParser(curNode.requireNonTerminal().children, offset)
+                lp.offset.move(lp.consumeRequired(kind: SyntaxNodeKind.LtToken).offset)
                 while (!lp.look(SyntaxNodeKind.GtToken)) {
-                    let identNode = lp.consume().getOrThrow()
-                    params.add(
-                        cast<GenericParam>(SyntaxNodeImplTranslator.translate(identNode, startPos + lp.offset, this))
-                            .getOrThrow())
+                    let identNode = lp.consumeRequired()
+                    params.add(translateRequired<GenericParam>(identNode, startPos + lp.offset, this))
                     lp.offset.move(identNode.offset)
                     if (let Some(v) <- lp.lookAndConsume(SyntaxNodeKind.CommaToken)) {
                         lp.offset.move(v.offset)
@@ -2947,8 +2901,7 @@ public class VarDecl <: Decl {
             SyntaxNodeImplCreator.createVarDeclImpl(initializer, kind, name, pattern, tyAnnotation,
                 annotations: annotations, modifiers: modifiers, comments: comments))
         let startPos = DEFAULT_START_POS
-        let curNode = (this.nodeImpl as NonTerminal).getOrThrow()
-        let redNode = cast<VarDecl>(SyntaxNodeImplTranslator.translate(curNode, startPos, None)).getOrThrow()
+        let redNode = translateRoot<VarDecl>(nodeImpl, startPos)
 
         this.startPos = startPos
         this.kind_ = kind
@@ -2965,9 +2918,7 @@ public class VarDecl <: Decl {
     public prop initializer: Option<Expr> {
         get() {
             if (let Some(propInfo) <- propInfos.initializerPropInfo) {
-                let curNode = (nodeImpl as NonTerminal).getOrThrow().children[propInfo.index]
-                let offset = propInfo.offset
-                cast<Expr>(SyntaxNodeImplTranslator.translate(curNode, startPos + offset, this)).getOrThrow()
+                translateChild<Expr>(nodeImpl, startPos, this, propInfo)
             } else {
                 None
             }
@@ -3010,9 +2961,7 @@ public class VarDecl <: Decl {
      */
     public prop pattern: Pattern {
         get() {
-            let curNode = (nodeImpl as NonTerminal).getOrThrow().children[propInfos.patternPropInfo.index]
-            let offset = propInfos.patternPropInfo.offset
-            cast<Pattern>(SyntaxNodeImplTranslator.translate(curNode, startPos + offset, this)).getOrThrow()
+            translateChild<Pattern>(nodeImpl, startPos, this, propInfos.patternPropInfo)
         }
     }
 
@@ -3025,9 +2974,7 @@ public class VarDecl <: Decl {
     public prop tyAnnotation: Option<TypeAnnotation> {
         get() {
             if (let Some(propInfo) <- propInfos.tyAnnotationPropInfo) {
-                let curNode = (nodeImpl as NonTerminal).getOrThrow().children[propInfo.index]
-                let offset = propInfo.offset
-                cast<TypeAnnotation>(SyntaxNodeImplTranslator.translate(curNode, startPos + offset, this)).getOrThrow()
+                translateChild<TypeAnnotation>(nodeImpl, startPos, this, propInfo)
             } else {
                 None
             }

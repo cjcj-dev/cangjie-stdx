@@ -208,11 +208,8 @@ sealed abstract class SyntaxTreeNode <: ToString & ToTokens & Hashable & Equatab
 
         let elements = ArrayList<CommentGroup>()
         while (lp.look(SyntaxNodeKind.CommentGroup)) {
-            let cmtGroupNode = lp.consume().getOrThrow()
-            elements.add(
-                cast<CommentGroup>(
-                    SyntaxNodeImplTranslator.translate((cmtGroupNode as NonTerminal).getOrThrow(), startPos + lp.offset,
-                        parent)).getOrThrow())
+            let cmtGroupNode = lp.consumeRequired()
+            elements.add(translateRequired<CommentGroup>(cmtGroupNode.requireNonTerminal(), startPos + lp.offset, parent))
             lp.moveOffset(cmtGroupNode)
         }
         elements.toArray()
@@ -228,11 +225,11 @@ sealed abstract class SyntaxTreeNode <: ToString & ToTokens & Hashable & Equatab
             let cmts = ArrayList<Comment>()
 
             for (propInfo in commentsPropInfo) {
-                let curNode = (nodeImpl as NonTerminal).getOrThrow().children[propInfo.index]
+                let curNode = nodeImpl.requireNonTerminal().children[propInfo.index]
                 let offset = propInfo.offset
                 let stPos = CodePosition(nodePos.beginLine, nodePos.beginColumn,
                     FileInfos(nodePos.fileName, nodePos.filePath))
-                let commentGroupList = transCommentGroupList((curNode as NonTerminal).getOrThrow(), stPos + offset, this)
+                let commentGroupList = transCommentGroupList(curNode.requireNonTerminal(), stPos + offset, this)
                 for (commentGroup in commentGroupList) {
                     cmts.add(all: commentGroup.elements)
                 }
@@ -378,8 +375,7 @@ public class Annotation <: SyntaxTreeNode {
     public init(arguments: Array<Argument>, identifier: String, opKind: AtOpKind, comments!: Array<Comment> = []) {
         super(SyntaxNodeImplCreator.createAnnotationImpl(arguments, identifier, opKind, comments: comments))
         let startPos = DEFAULT_START_POS
-        let curNode = (this.nodeImpl as NonTerminal).getOrThrow()
-        let redNode = cast<Annotation>(SyntaxNodeImplTranslator.translate(curNode, startPos, None)).getOrThrow()
+        let redNode = translateRoot<Annotation>(nodeImpl, startPos)
 
         this.startPos = startPos
         this.identifier_ = identifier
@@ -397,10 +393,7 @@ public class Annotation <: SyntaxTreeNode {
         get() {
             let argus = ArrayList<Argument>()
             for (propInfo in propInfos.argumentPropInfo) {
-                let curNode = (nodeImpl as NonTerminal).getOrThrow().children[propInfo.index]
-                let offset = propInfo.offset
-                argus.add(
-                    cast<Argument>(SyntaxNodeImplTranslator.translate(curNode, startPos + offset, this)).getOrThrow())
+                argus.add(translateChild<Argument>(nodeImpl, startPos, this, propInfo))
             }
             argus.toArray()
         }
@@ -520,8 +513,7 @@ public class Argument <: SyntaxTreeNode {
     public init(identifier: Option<String>, isInOut: Bool, value: Expr, comments!: Array<Comment> = []) {
         super(SyntaxNodeImplCreator.createArgumentImpl(identifier, isInOut, value, comments: comments))
         let startPos = DEFAULT_START_POS
-        let curNode = (this.nodeImpl as NonTerminal).getOrThrow()
-        let redNode = cast<Argument>(SyntaxNodeImplTranslator.translate(curNode, startPos, None)).getOrThrow()
+        let redNode = translateRoot<Argument>(nodeImpl, startPos)
 
         this.startPos = startPos
         this.identifier_ = identifier
@@ -571,9 +563,7 @@ public class Argument <: SyntaxTreeNode {
      */
     public prop value: Expr {
         get() {
-            let curNode = (nodeImpl as NonTerminal).getOrThrow().children[propInfos.valuePropInfo.index]
-            let offset = propInfos.valuePropInfo.offset
-            cast<Expr>(SyntaxNodeImplTranslator.translate(curNode, startPos + offset, this)).getOrThrow()
+            translateChild<Expr>(nodeImpl, startPos, this, propInfos.valuePropInfo)
         }
     }
 }
@@ -640,8 +630,7 @@ public class Block <: SyntaxTreeNode {
     public init(nodes: Array<SyntaxTreeNode>, comments!: Array<Comment> = []) {
         super(SyntaxNodeImplCreator.createBlockImpl(nodes, comments: comments))
         let startPos = DEFAULT_START_POS
-        let curNode = (this.nodeImpl as NonTerminal).getOrThrow()
-        let redNode = cast<Block>(SyntaxNodeImplTranslator.translate(curNode, startPos, None)).getOrThrow()
+        let redNode = translateRoot<Block>(nodeImpl, startPos)
 
         this.startPos = startPos
         this.propInfos = redNode.propInfos
@@ -657,13 +646,11 @@ public class Block <: SyntaxTreeNode {
         get() {
             let nodeList = ArrayList<SyntaxTreeNode>()
             if (let Some(propInfo) <- propInfos.nodesPropInfo) {
-                let lp = LocalParser((nodeImpl as NonTerminal).getOrThrow().children, propInfo.offset,
+                let lp = LocalParser(nodeImpl.requireNonTerminal().children, propInfo.offset,
                     index: propInfo.index)
                 while (!lp.look(SyntaxNodeKind.RCurlToken)) {
-                    var impl = lp.consume().getOrThrow()
-                    nodeList.add(
-                        cast<SyntaxTreeNode>(SyntaxNodeImplTranslator.translate(impl, startPos + lp.offset, this))
-                            .getOrThrow())
+                    var impl = lp.consumeRequired()
+                    nodeList.add(translateRequired<SyntaxTreeNode>(impl, startPos + lp.offset, this))
                     lp.offset.move(impl.offset)
                 }
             }
@@ -746,8 +733,7 @@ public class Body <: SyntaxTreeNode {
     public init(memberDecls: Array<Decl>, comments!: Array<Comment> = []) {
         super(SyntaxNodeImplCreator.createBodyImpl(memberDecls, comments: comments))
         let startPos = DEFAULT_START_POS
-        let curNode = (this.nodeImpl as NonTerminal).getOrThrow()
-        let redNode = cast<Body>(SyntaxNodeImplTranslator.translate(curNode, startPos, None)).getOrThrow()
+        let redNode = translateRoot<Body>(nodeImpl, startPos)
         this.startPos = startPos
         this.propInfos = redNode.propInfos
         this.posInfos = redNode.posInfos
@@ -763,9 +749,7 @@ public class Body <: SyntaxTreeNode {
         get() {
             let decls = ArrayList<Decl>()
             for (propInfo in propInfos.memberDeclsPropInfo) {
-                let curNode = (nodeImpl as NonTerminal).getOrThrow().children[propInfo.index]
-                let offset = propInfo.offset
-                decls.add(cast<Decl>(SyntaxNodeImplTranslator.translate(curNode, startPos + offset, this)).getOrThrow())
+                decls.add(translateChild<Decl>(nodeImpl, startPos, this, propInfo))
             }
             decls.toArray()
         }
@@ -809,8 +793,7 @@ public class Comment <: SyntaxTreeNode {
     public init(content: String) {
         super(SyntaxNodeImplCreator.createCommentImpl(content), hasComment: false)
         let startPos = DEFAULT_START_POS
-        let curNode = (this.nodeImpl as NonTerminal).getOrThrow()
-        let redNode = cast<Comment>(SyntaxNodeImplTranslator.translate(curNode, startPos, None)).getOrThrow()
+        let redNode = translateRoot<Comment>(nodeImpl, startPos)
         this.startPos = startPos
         this.kind_ = redNode.kind
         this.content_ = content
@@ -862,11 +845,7 @@ class CommentGroup <: SyntaxTreeNode {
         get() {
             let eles = ArrayList<Comment>()
             for (propInfo in propInfos.elementsPropInfo) {
-                let curNode = (nodeImpl as NonTerminal).getOrThrow().children[propInfo.index]
-                let offset = propInfo.offset
-                eles.add(
-                    cast<Comment>(SyntaxNodeImplTranslator.translate(curNode, startPos + offset, parentNode))
-                        .getOrThrow())
+                eles.add(translateChild<Comment>(nodeImpl, startPos, parentNode, propInfo))
             }
             eles.toArray()
         }
@@ -941,8 +920,7 @@ public class GenericConstraint <: SyntaxTreeNode {
         super(SyntaxNodeImplCreator.createGenericConstraintImpl(typeArgument, upperBounds, comments: comments))
         let startPos = DEFAULT_START_POS
 
-        let curNode = (this.nodeImpl as NonTerminal).getOrThrow()
-        let redNode = cast<GenericConstraint>(SyntaxNodeImplTranslator.translate(curNode, startPos, None)).getOrThrow()
+        let redNode = translateRoot<GenericConstraint>(nodeImpl, startPos)
         this.startPos = startPos
         this.propInfos = redNode.propInfos
         this.posInfos = redNode.posInfos
@@ -955,9 +933,7 @@ public class GenericConstraint <: SyntaxTreeNode {
      */
     public prop typeArgument: TypeAnnotation {
         get() {
-            let curNode = (nodeImpl as NonTerminal).getOrThrow().children[propInfos.typeArgumentPropInfo.index]
-            let offset = propInfos.typeArgumentPropInfo.offset
-            cast<TypeAnnotation>(SyntaxNodeImplTranslator.translate(curNode, startPos + offset, this)).getOrThrow()
+            translateChild<TypeAnnotation>(nodeImpl, startPos, this, propInfos.typeArgumentPropInfo)
         }
     }
 
@@ -970,11 +946,7 @@ public class GenericConstraint <: SyntaxTreeNode {
         get() {
             let argus = ArrayList<TypeAnnotation>()
             for (propInfo in propInfos.upperBoundsPropInfo) {
-                let curNode = (nodeImpl as NonTerminal).getOrThrow().children[propInfo.index]
-                let offset = propInfo.offset
-                argus.add(
-                    cast<TypeAnnotation>(SyntaxNodeImplTranslator.translate(curNode, startPos + offset, this))
-                        .getOrThrow())
+                argus.add(translateChild<TypeAnnotation>(nodeImpl, startPos, this, propInfo))
             }
             argus.toArray()
         }
@@ -1047,8 +1019,7 @@ public class GenericConstraints <: SyntaxTreeNode {
         super(SyntaxNodeImplCreator.createGenericConstraintsImpl(constraints, comments: comments))
         let startPos = DEFAULT_START_POS
 
-        let curNode = (this.nodeImpl as NonTerminal).getOrThrow()
-        let redNode = cast<GenericConstraints>(SyntaxNodeImplTranslator.translate(curNode, startPos, None)).getOrThrow()
+        let redNode = translateRoot<GenericConstraints>(nodeImpl, startPos)
         this.startPos = startPos
         this.propInfos = redNode.propInfos
         this.posInfos = redNode.posInfos
@@ -1063,11 +1034,7 @@ public class GenericConstraints <: SyntaxTreeNode {
         get() {
             let cons = ArrayList<GenericConstraint>()
             for (propInfo in propInfos.constraintsPropInfo) {
-                let curNode = (nodeImpl as NonTerminal).getOrThrow().children[propInfo.index]
-                let offset = propInfo.offset
-                cons.add(
-                    cast<GenericConstraint>(SyntaxNodeImplTranslator.translate(curNode, startPos + offset, this))
-                        .getOrThrow())
+                cons.add(translateChild<GenericConstraint>(nodeImpl, startPos, this, propInfo))
             }
             cons.toArray()
         }
@@ -1206,8 +1173,7 @@ public class ParameterList <: SyntaxTreeNode {
     public init(parameters: Array<Parameter>, hasParen!: Bool = true, comments!: Array<Comment> = []) {
         super(SyntaxNodeImplCreator.createParameterListImpl(parameters, hasParen: hasParen, comments: comments))
         let startPos = DEFAULT_START_POS
-        let curNode = (this.nodeImpl as NonTerminal).getOrThrow()
-        let redNode = cast<ParameterList>(SyntaxNodeImplTranslator.translate(curNode, startPos, None)).getOrThrow()
+        let redNode = translateRoot<ParameterList>(nodeImpl, startPos)
         this.startPos = startPos
         this.propInfos = redNode.propInfos
         this.posInfos = redNode.posInfos
@@ -1220,11 +1186,7 @@ public class ParameterList <: SyntaxTreeNode {
         get() {
             let params = ArrayList<Parameter>()
             for (propInfo in propInfos.paramsPropInfo) {
-                var curNode = (nodeImpl as NonTerminal).getOrThrow().children[propInfo.index]
-                var offset = propInfo.offset
-                var currentPos = startPos + offset
-                params.add(
-                    cast<Parameter>(SyntaxNodeImplTranslator.translate(curNode, startPos + offset, this)).getOrThrow())
+                params.add(translateChild<Parameter>(nodeImpl, startPos, this, propInfo))
             }
             params.toArray()
         }
@@ -1288,8 +1250,8 @@ public class SourceFile <: SyntaxTreeNode {
             SyntaxNodeImplCreator.createSourceFileImpl(importLists, pkgHeader, topLevelDecls, ftrDirective: ftrDirective,
                 comments: comments))
         let startPos = DEFAULT_START_POS
-        let curNode = (this.nodeImpl as NonTerminal).getOrThrow()
-        let redNode = cast<SourceFile>(SyntaxNodeImplTranslator.translateFile(curNode, path, parent: None)).getOrThrow()
+        let curNode = this.nodeImpl.requireNonTerminal()
+        let redNode = requireNode<SourceFile>(SyntaxNodeImplTranslator.translateFile(curNode, path, parent: None))
         this.name_ = name
         this.path_ = path
         this.startPos = startPos
@@ -1305,10 +1267,7 @@ public class SourceFile <: SyntaxTreeNode {
         get() {
             let imports = ArrayList<ImportList>()
             for (propInfo in propInfos.importListsPropInfo) {
-                let curNode = (nodeImpl as NonTerminal).getOrThrow().children[propInfo.index]
-                let offset = propInfo.offset
-                imports.add(
-                    cast<ImportList>(SyntaxNodeImplTranslator.translate(curNode, startPos + offset, this)).getOrThrow())
+                imports.add(translateChild<ImportList>(nodeImpl, startPos, this, propInfo))
             }
             imports.toArray()
         }
@@ -1344,9 +1303,7 @@ public class SourceFile <: SyntaxTreeNode {
     public prop pkgHeader: Option<PackageHeader> {
         get() {
             if (let Some(propInfo) <- propInfos.pkgHeaderPropInfo) {
-                let curNode = (nodeImpl as NonTerminal).getOrThrow().children[propInfo.index]
-                let offset = propInfo.offset
-                cast<PackageHeader>(SyntaxNodeImplTranslator.translate(curNode, startPos + offset, this)).getOrThrow()
+                translateChild<PackageHeader>(nodeImpl, startPos, this, propInfo)
             } else {
                 None
             }
@@ -1362,9 +1319,7 @@ public class SourceFile <: SyntaxTreeNode {
         get() {
             let decls = ArrayList<Decl>()
             for (propInfo in propInfos.topLevelDeclsPropInfo) {
-                let curNode = (nodeImpl as NonTerminal).getOrThrow().children[propInfo.index]
-                let offset = propInfo.offset
-                decls.add(cast<Decl>(SyntaxNodeImplTranslator.translate(curNode, startPos + offset, this)).getOrThrow())
+                decls.add(translateChild<Decl>(nodeImpl, startPos, this, propInfo))
             }
             decls.toArray()
         }
@@ -1378,10 +1333,7 @@ public class SourceFile <: SyntaxTreeNode {
     public prop ftrDirective: Option<FeaturesDirective> {
         get() {
             if (let Some(propInfo) <- propInfos.ftrDirectivePropInfo) {
-                let curNode = (nodeImpl as NonTerminal).getOrThrow().children[propInfo.index]
-                let offset = propInfo.offset
-                cast<FeaturesDirective>(SyntaxNodeImplTranslator.translate(curNode, startPos + offset, this))
-                    .getOrThrow()
+                translateChild<FeaturesDirective>(nodeImpl, startPos, this, propInfo)
             } else {
                 None
             }

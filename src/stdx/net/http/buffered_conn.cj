@@ -301,9 +301,8 @@ private unsafe func copyNative(dst: CPointer<Byte>, data: Array<Byte>): Unit {
         dst.write(i + 7, b7)
         i += 8
     }
-    while (i < data.size) {
-        dst.write(i, data[i])
-        i++
+    for (tail in i..data.size) {
+        dst.write(tail, data[tail])
     }
 }
 

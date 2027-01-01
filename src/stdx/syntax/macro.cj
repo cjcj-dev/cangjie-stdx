@@ -17,27 +17,21 @@ private func createMacroOptionalTokenRange(pos: Option<CodePosition>, size: Int6
     return None
 }
 
-private func translateMacroChild<T>(nodeImpl: SyntaxNodeImpl, startPos: CodePosition, parentNode: ?SyntaxTreeNode,
-    propInfo: PropInfo): T where T <: SyntaxTreeNode {
-    let curNode = (nodeImpl as NonTerminal).getOrThrow().children[propInfo.index]
-    return cast<T>(SyntaxNodeImplTranslator.translate(curNode, startPos + propInfo.offset, parentNode)).getOrThrow()
-}
-
 private func translateMacroTokenList(nodeImpl: SyntaxNodeImpl, parentNode: SyntaxTreeNode, propInfo: PropInfo): Tokens {
-    let curNode = (nodeImpl as NonTerminal).getOrThrow().children[propInfo.index]
+    let curNode = nodeImpl.requireNonTerminal().children[propInfo.index]
     return parentNode.transTokenList(curNode)
 }
 
 private func translateMacroInputs(nodeImpl: SyntaxNodeImpl, startPos: CodePosition, parentNode: SyntaxTreeNode,
     propInfo: PropInfo, lParenPos: Option<CodePositionRange>): MacroExpandInput {
-    let curNode = (nodeImpl as NonTerminal).getOrThrow().children[propInfo.index]
+    let curNode = nodeImpl.requireNonTerminal().children[propInfo.index]
     let offset = propInfo.offset
 
     if (lParenPos.isSome()) {
         return WithParens(parentNode.transTokenList(curNode))
     }
     return WithoutParens(
-        cast<Decl>(SyntaxNodeImplTranslator.translate(curNode, startPos + offset, parentNode)).getOrThrow())
+        translateRequired<Decl>(curNode, startPos + offset, parentNode))
 }
 
 class MacroExpandDeclPropInfos {
@@ -131,8 +125,7 @@ public class MacroExpandDecl <: Decl {
             SyntaxNodeImplCreator.createMacroExpandDeclImpl(calleeMacro, macroAttrs, macroInputs,
                 annotations: annotations, comments: comments))
         let startPos = DEFAULT_START_POS
-        let curNode = (this.nodeImpl as NonTerminal).getOrThrow()
-        let redNode = cast<MacroExpandDecl>(SyntaxNodeImplTranslator.translate(curNode, startPos, None)).getOrThrow()
+        let redNode = translateRoot<MacroExpandDecl>(nodeImpl, startPos)
 
         this.startPos = startPos
         this.propInfos = redNode.propInfos
@@ -144,7 +137,7 @@ public class MacroExpandDecl <: Decl {
      */
     public prop calleeMacro: Expr {
         get() {
-            return translateMacroChild<Expr>(nodeImpl, startPos, this, propInfos.calleeMacroPropInfo)
+            return translateChild<Expr>(nodeImpl, startPos, this, propInfos.calleeMacroPropInfo)
         }
     }
 
@@ -257,8 +250,7 @@ public class MacroExpandExpr <: Expr {
             unsafe { SyntaxNodeImplCreator.createMacroExpandExprImpl(calleeMacro, macroAttrs, macroInputs,
                 comments: comments) })
         let startPos = DEFAULT_START_POS
-        let curNode = (this.nodeImpl as NonTerminal).getOrThrow()
-        let redNode = cast<MacroExpandExpr>(SyntaxNodeImplTranslator.translate(curNode, startPos, None)).getOrThrow()
+        let redNode = translateRoot<MacroExpandExpr>(nodeImpl, startPos)
         this.startPos = startPos
         this.propInfos = redNode.propInfos
         this.posInfos = redNode.posInfos
@@ -269,7 +261,7 @@ public class MacroExpandExpr <: Expr {
      */
     public prop calleeMacro: Expr {
         get() {
-            return translateMacroChild<Expr>(nodeImpl, startPos, this, propInfos.calleeMacroPropInfo)
+            return translateChild<Expr>(nodeImpl, startPos, this, propInfos.calleeMacroPropInfo)
         }
     }
 
@@ -400,8 +392,7 @@ public class MacroExpandParam <: Parameter {
             SyntaxNodeImplCreator.createMacroExpandParamImpl(calleeMacro, macroAttrs, macroInputs,
                 annotations: annotations, comments: comments))
         let startPos = DEFAULT_START_POS
-        let curNode = (this.nodeImpl as NonTerminal).getOrThrow()
-        let redNode = cast<MacroExpandParam>(SyntaxNodeImplTranslator.translate(curNode, startPos, None)).getOrThrow()
+        let redNode = translateRoot<MacroExpandParam>(nodeImpl, startPos)
 
         this.startPos = startPos
         this.propInfos = redNode.propInfos
@@ -413,7 +404,7 @@ public class MacroExpandParam <: Parameter {
      */
     public prop calleeMacro: Expr {
         get() {
-            return translateMacroChild<Expr>(nodeImpl, startPos, this, propInfos.calleeMacroPropInfo)
+            return translateChild<Expr>(nodeImpl, startPos, this, propInfos.calleeMacroPropInfo)
         }
     }
 
@@ -519,9 +510,7 @@ public class QuoteInterpolationExpr <: Expr {
     public init(expr: Expr, hasParen!: Bool = false, comments!: Array<Comment> = []) {
         super(SyntaxNodeImplCreator.createQuoteInterpolationExprImpl(expr, hasParen: hasParen, comments: comments))
         let startPos = DEFAULT_START_POS
-        let curNode = (this.nodeImpl as NonTerminal).getOrThrow()
-        let redNode = cast<QuoteInterpolationExpr>(SyntaxNodeImplTranslator.translate(curNode, startPos, None))
-            .getOrThrow()
+        let redNode = translateRoot<QuoteInterpolationExpr>(nodeImpl, startPos)
         this.startPos = startPos
         this.propInfos = redNode.propInfos
         this.posInfos = redNode.posInfos
@@ -532,9 +521,7 @@ public class QuoteInterpolationExpr <: Expr {
      */
     public prop expr: Expr {
         get() {
-            let curNode = (nodeImpl as NonTerminal).getOrThrow().children[propInfos.exprPropInfo.index]
-            let offset = propInfos.exprPropInfo.offset
-            cast<Expr>(SyntaxNodeImplTranslator.translate(curNode, startPos + offset, this)).getOrThrow()
+            translateChild<Expr>(nodeImpl, startPos, this, propInfos.exprPropInfo)
         }
     }
 }
@@ -565,8 +552,7 @@ public class QuoteToken <: SyntaxTreeNode {
     public init(content: Tokens, comments!: Array<Comment> = []) {
         super(SyntaxNodeImplCreator.createQuoteTokenImpl(content, comments: comments))
         let startPos = DEFAULT_START_POS
-        let curNode = (this.nodeImpl as NonTerminal).getOrThrow()
-        let redNode = cast<QuoteToken>(SyntaxNodeImplTranslator.translate(curNode, startPos, None)).getOrThrow()
+        let redNode = translateRoot<QuoteToken>(nodeImpl, startPos)
         this.startPos = startPos
     }
 
@@ -576,7 +562,7 @@ public class QuoteToken <: SyntaxTreeNode {
     public prop content: Tokens {
         get() {
             let content = ArrayList<Token>()
-            for (child in (nodeImpl as NonTerminal).getOrThrow().children) {
+            for (child in nodeImpl.requireNonTerminal().children) {
                 match (child.kind) {
                     case SyntaxNodeKind.Token =>
                         if (let Some(tk) <- (child as TokenTerminal)) {
@@ -667,8 +653,7 @@ public class QuoteExpr <: Expr {
     public init(tokensOrRefExpr: Array<QuoteExprContent>, comments!: Array<Comment> = []) {
         super(SyntaxNodeImplCreator.createQuoteExprImpl(tokensOrRefExpr, comments: comments))
         let startPos = DEFAULT_START_POS
-        let curNode = (this.nodeImpl as NonTerminal).getOrThrow()
-        let redNode = cast<QuoteExpr>(SyntaxNodeImplTranslator.translate(curNode, startPos, None)).getOrThrow()
+        let redNode = translateRoot<QuoteExpr>(nodeImpl, startPos)
         this.posInfos = redNode.posInfos
         this.propInfos = redNode.propInfos
         this.startPos = startPos
@@ -682,17 +667,15 @@ public class QuoteExpr <: Expr {
             let tokensOrRefExprs = ArrayList<QuoteExprContent>()
 
             for (propInfo in propInfos.tokensOrRefExprPropInfo) {
-                let node = (nodeImpl as NonTerminal).getOrThrow().children[propInfo.index]
+                let node = nodeImpl.requireNonTerminal().children[propInfo.index]
                 let offset = propInfo.offset
                 match (node.kind) {
                     case SyntaxNodeKind.QuoteTokenExpr => tokensOrRefExprs.add(
                         TokenPart(
-                            cast<QuoteToken>(SyntaxNodeImplTranslator.translate(node, startPos + offset, this))
-                                .getOrThrow()))
+                            translateRequired<QuoteToken>(node, startPos + offset, this)))
                     case _ => tokensOrRefExprs.add(
                         QuoteInterpolation(
-                            cast<QuoteInterpolationExpr>(SyntaxNodeImplTranslator.translate(node, startPos + offset,
-                                this)).getOrThrow()))
+                            translateRequired<QuoteInterpolationExpr>(node, startPos + offset, this)))
                 }
             }
 

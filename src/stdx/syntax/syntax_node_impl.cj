@@ -15,6 +15,10 @@ private let SyntaxNodeImplID = AtomicUInt64(0)
 
 // The base of NonTerminal (Non-Leaf node) and Terminal (Leaf node)
 abstract class SyntaxNodeImpl {
+    func requireNonTerminal(): NonTerminal {
+        (this as NonTerminal) ?? throw NoneValueException()
+    }
+
     let kind: SyntaxNodeKind
     let preWhiteSpace: Array<SyntaxNodeImpl>
     let virtualParent: Option<SyntaxNodeImpl> = None

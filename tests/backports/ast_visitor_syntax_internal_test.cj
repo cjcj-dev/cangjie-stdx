@@ -12,6 +12,27 @@ import std.collection.ArrayList
 import std.unittest.*
 import std.unittest.testmacro.*
 
+@Test
+func translatedChildrenKeepParentAndOffset() {
+    let expr = BinaryExpr(SymbolRef("left", []), BinaryOpKind.Add, SymbolRef("right", []))
+    @Expect(expr.lhs.nodePos.beginColumn, 1)
+    @Expect(expr.rhs.nodePos.beginColumn, 8)
+    @Expect(expr.rhs.parentNode == Some<SyntaxTreeNode>(expr))
+}
+
+@Test
+func requiredChildRejectsTerminalParent() {
+    let pos = DEFAULT_START_POS
+    let expr = BinaryExpr(Terminal(SyntaxNodeKind.AddToken), pos, None, BinaryOpKind.Add,
+        BinaryExprPosInfos(pos), BinaryExprPropInfos(PropInfo(), PropInfo()), [])
+    try {
+        let _ = expr.lhs
+        @Fail("Expected a non-terminal parent")
+    } catch (e: NoneValueException) {
+        @Expect(e.message, NoneValueException().message)
+    }
+}
+
 private class RecordingVisitor <: ASTVisitor {
     let visited = ArrayList<String>()
 

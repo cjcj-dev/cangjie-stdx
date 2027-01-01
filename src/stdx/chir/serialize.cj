@@ -482,7 +482,7 @@ class CHIRSerializerImpl {
         if (obj._owner.isFunction()) {
             ownedFunc = getId(obj._owner)
         } else {
-            ownedLambda = getId((obj._owner as LocalVar).getOrThrow().expr)
+            ownedLambda = getId(requireAs<LocalVar>(obj._owner).expr)
         }
         valueKind[Int64(valueId) - 1] = EnumCHIRFormat_ValueElemValues(CHIRFormat_ValueElem.ValueElem_PARAMETER)
         let srcCodeName = fbBuilder.createString(obj._srcCodeName)
@@ -1445,7 +1445,7 @@ class CHIRSerializerImpl {
                 CHIRFormat_EnumDef.createEnumDef(fbBuilder, base, ctorsVec, !isExhaustive)
             case d: ClassLikeDef =>
                 defKind[Int64(defId) - 1] = EnumCHIRFormat_CustomTypeDefElemValues(CHIRFormat_CustomTypeDefElem.CustomTypeDefElem_CLASSDEF)
-                let superClass: UInt32 = if (d.superClass.isSome()) { getId(d.superClass.getOrThrow()) } else { UInt32(0) }
+                let superClass: UInt32 = if (let Some(parent) <- d.superClass) { getId(parent) } else { UInt32(0) }
                 let annotationTargetsVec: UInt32 = if (let Some(targets) <- d._annotationTargets) {
                     let ids = getValueIdList(targets)
                     if (ids.size == 0) { UInt32(0) } else { fbBuilder.createUInt32Vector(ids) }

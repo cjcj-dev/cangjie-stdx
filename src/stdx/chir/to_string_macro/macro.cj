@@ -16,11 +16,11 @@ import std.ast.*
  * @return The transformed enum declaration tokens.
  */
 public macro CHIREnumToString(input: Tokens): Tokens {
-    let enumDecl = (parseDecl(input) as EnumDecl).getOrThrow()
+    let enumDecl = (parseDecl(input) as EnumDecl) ?? throw NoneValueException()
     let superTypes = enumDecl.superTypes
     for (superType in superTypes) {
-        let superName = (superType as RefType).getOrThrow().identifier.value
-        if (superName == "ToString") {
+        let refType = (superType as RefType) ?? throw NoneValueException()
+        if (refType.identifier.value == "ToString") {
             diagReport(DiagReportLevel.ERROR, superType.toTokens(), "Enum '${enumDecl.identifier.value}' must not inherit from ToString manually; the @CHIREnumToString macro adds this interface.", "")
             return Tokens(Token(TokenKind.ILLEGAL))
         }

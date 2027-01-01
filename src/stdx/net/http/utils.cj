@@ -96,34 +96,35 @@ extend Int64 {
 /* if status code of response is 3xx besides 304, client need do redirect */
 let needRedirect = {code: UInt16 => code >= 300 && code < 400 && code != HttpStatusCode.STATUS_NOT_MODIFIED}
 
+private func isCanonicalPath(raw: Array<Byte>): Bool {
+    for (i in 1..raw.size) {
+        if (raw[i - 1] != b'/') {
+            continue
+        }
+        if (raw[i] == b'/') {
+            return false
+        }
+        if (raw[i] == b'.') {
+            var end = i + 1
+            if (end < raw.size && raw[end] == b'.') {
+                end++
+            }
+            if (end == raw.size || raw[end] == b'/') {
+                return false
+            }
+        }
+    }
+    return true
+}
+
 /* remove . .. // in path */
 func canonicalPath(path: String): String {
     if (path.isEmpty() || path == "/") {
         return path
     }
     let raw = unsafe { path.rawData() }
-    if (raw[0] == b'/') {
-        var i = 1
-        while (i < raw.size) {
-            if (raw[i - 1] == b'/') {
-                if (raw[i] == b'/') {
-                    break
-                }
-                if (raw[i] == b'.') {
-                    var end = i + 1
-                    if (end < raw.size && raw[end] == b'.') {
-                        end++
-                    }
-                    if (end == raw.size || raw[end] == b'/') {
-                        break
-                    }
-                }
-            }
-            i++
-        }
-        if (i == raw.size) {
-            return path
-        }
+    if (raw[0] == b'/' && isCanonicalPath(raw)) {
+        return path
     }
     let newPath = Array<Byte>(raw.size + 1, repeat: b'/')
     var partLeft = 0

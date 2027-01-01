@@ -25,7 +25,7 @@ public class ClassLikeDef <: CustomTypeDef & Equatable<ClassLikeDef> {
      */
     public prop classType: ClassLikeType {
         get() {
-            return (_type.getOrThrow() as ClassLikeType).getOrThrow()
+            return requireAs<ClassLikeType>(_type.getOrThrow())
         }
     }
 

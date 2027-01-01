@@ -96,7 +96,7 @@ internal func enumCtorInfoToString(obj: EnumCtorInfo, indent: UInt64): String {
 internal func expressionToString(expr: Expression, indent: UInt64): String {
     var result = ""
     if (expr._kind == ExprKind.Lambda) {
-        result += lambdaToString((expr as Lambda).getOrThrow(), indent)
+        result += lambdaToString(requireAs<Lambda>(expr), indent)
     } else {
         result += indentToString(indent)
         result += expr.toString()
@@ -130,7 +130,7 @@ internal func functionToString(obj: Function, indent: UInt64): String {
     }
 
     // return type
-    result += "): " + (obj.ty as FuncType).getOrThrow().returnType.toString()
+    result += "): " + obj.funcType.returnType.toString()
 
     // generic constraints
     result += genericTypeParamsConstraintToString(obj.genericTypeParams)
@@ -143,8 +143,8 @@ internal func functionToString(obj: Function, indent: UInt64): String {
     if (obj._funcKind != FuncKind.Default) {
         comment.add("funcKind: " + obj._funcKind.toString())
     }
-    if (obj._genericDecl.isSome()) {
-        comment.add("genericDecl: " + obj._genericDecl.getOrThrow().identifier)
+    if (let Some(decl) <- obj._genericDecl) {
+        comment.add("genericDecl: " + decl.identifier)
     }
     if (let str <- obj.globalValueToString() && !str.isEmpty()) {
         comment.add(str)
@@ -277,7 +277,7 @@ internal func paramDftValHostParamComment(param: Parameter): String {
     let ownerId = if (let Some(owner) <- (param._owner as Function)) {
         owner.identifier
     } else if (let Some(lv) <- (param._owner as LocalVar) && lv.expr.isLambda()) {
-        (lv.expr as Lambda).getOrThrow().identifier
+        requireAs<Lambda>(lv.expr).identifier
     } else {
         throw CHIRException("paramDftValHostParam owner is neither Function nor Lambda")
     }

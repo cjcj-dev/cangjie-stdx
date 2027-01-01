@@ -14,9 +14,7 @@ private func translatePatternChildren(nodeImpl: SyntaxNodeImpl, startPos: CodePo
     propInfos: Array<PropInfo>): Array<Pattern> {
     let pats = ArrayList<Pattern>()
     for (propInfo in propInfos) {
-        let curNode = (nodeImpl as NonTerminal).getOrThrow().children[propInfo.index]
-        let offset = propInfo.offset
-        pats.add(cast<Pattern>(SyntaxNodeImplTranslator.translate(curNode, startPos + offset, parentNode)).getOrThrow())
+        pats.add(translateChild<Pattern>(nodeImpl, startPos, parentNode, propInfo))
     }
     pats.toArray()
 }
@@ -61,8 +59,7 @@ public class ConstPattern <: Pattern {
     public init(litConstExpr: LitConstExpr, comments!: Array<Comment> = []) {
         super(SyntaxNodeImplCreator.createConstPatternImpl(litConstExpr, comments: comments))
         let startPos = DEFAULT_START_POS
-        let curNode = (this.nodeImpl as NonTerminal).getOrThrow()
-        let redNode = cast<ConstPattern>(SyntaxNodeImplTranslator.translate(curNode, startPos, None)).getOrThrow()
+        let redNode = translateRoot<ConstPattern>(nodeImpl, startPos)
         this.propInfos = redNode.propInfos
         this.startPos = startPos
     }
@@ -72,9 +69,7 @@ public class ConstPattern <: Pattern {
      */
     public prop litConstExpr: LitConstExpr {
         get() {
-            let curNode = (nodeImpl as NonTerminal).getOrThrow().children[propInfos.litConstExprPropInfo.index]
-            let offset = propInfos.litConstExprPropInfo.offset
-            cast<LitConstExpr>(SyntaxNodeImplTranslator.translate(curNode, startPos + offset, this)).getOrThrow()
+            translateChild<LitConstExpr>(nodeImpl, startPos, this, propInfos.litConstExprPropInfo)
         }
     }
 }
@@ -178,8 +173,7 @@ public class EnumPattern <: Pattern {
         comments!: Array<Comment> = []) {
         super(SyntaxNodeImplCreator.createEnumPatternImpl(enumConstructor, enumType, subPatterns, comments: comments))
         let startPos = DEFAULT_START_POS
-        let curNode = (this.nodeImpl as NonTerminal).getOrThrow()
-        let redNode = cast<EnumPattern>(SyntaxNodeImplTranslator.translate(curNode, startPos, None)).getOrThrow()
+        let redNode = translateRoot<EnumPattern>(nodeImpl, startPos)
         this.propInfos = redNode.propInfos
         this.posInfos = redNode.posInfos
         this.startPos = startPos
@@ -190,9 +184,7 @@ public class EnumPattern <: Pattern {
      */
     public prop enumConstructor: SymbolRef {
         get() {
-            let curNode = (nodeImpl as NonTerminal).getOrThrow().children[propInfos.enumConstructorPropInfo.index]
-            let offset = propInfos.enumConstructorPropInfo.offset
-            cast<SymbolRef>(SyntaxNodeImplTranslator.translate(curNode, startPos + offset, this)).getOrThrow()
+            translateChild<SymbolRef>(nodeImpl, startPos, this, propInfos.enumConstructorPropInfo)
         }
     }
 
@@ -204,9 +196,7 @@ public class EnumPattern <: Pattern {
     public prop enumType: Option<CompositeType> {
         get() {
             if (let Some(propInfo) <- propInfos.enumTypePropInfo) {
-                let curNode = (nodeImpl as NonTerminal).getOrThrow().children[propInfo.index]
-                let offset = propInfo.offset
-                cast<CompositeType>(SyntaxNodeImplTranslator.translate(curNode, startPos + offset, this)).getOrThrow()
+                translateChild<CompositeType>(nodeImpl, startPos, this, propInfo)
             } else {
                 None
             }
@@ -303,8 +293,7 @@ public class TuplePattern <: Pattern {
     public init(subPatterns: Array<Pattern>, comments!: Array<Comment> = []) {
         super(SyntaxNodeImplCreator.createTuplePatternImpl(subPatterns, comments: comments))
         let startPos = DEFAULT_START_POS
-        let curNode = (this.nodeImpl as NonTerminal).getOrThrow()
-        let redNode = cast<TuplePattern>(SyntaxNodeImplTranslator.translate(curNode, startPos, None)).getOrThrow()
+        let redNode = translateRoot<TuplePattern>(nodeImpl, startPos)
         this.propInfos = redNode.propInfos
         this.posInfos = redNode.posInfos
         this.startPos = startPos
@@ -369,8 +358,7 @@ public class TypePattern <: Pattern {
     public init(subPattern: Pattern, patternType: TypeAnnotation, comments!: Array<Comment> = []) {
         super(SyntaxNodeImplCreator.createTypePatternImpl(subPattern, patternType, comments: comments))
         let startPos = DEFAULT_START_POS
-        let curNode = (this.nodeImpl as NonTerminal).getOrThrow()
-        let redNode = cast<TypePattern>(SyntaxNodeImplTranslator.translate(curNode, startPos, None)).getOrThrow()
+        let redNode = translateRoot<TypePattern>(nodeImpl, startPos)
         this.propInfos = redNode.propInfos
         this.posInfos = redNode.posInfos
         this.startPos = startPos
@@ -381,9 +369,7 @@ public class TypePattern <: Pattern {
      */
     public prop patternType: TypeAnnotation {
         get() {
-            let curNode = (nodeImpl as NonTerminal).getOrThrow().children[propInfos.patternTypePropInfo.index]
-            let offset = propInfos.patternTypePropInfo.offset
-            cast<TypeAnnotation>(SyntaxNodeImplTranslator.translate(curNode, startPos + offset, this)).getOrThrow()
+            translateChild<TypeAnnotation>(nodeImpl, startPos, this, propInfos.patternTypePropInfo)
         }
     }
     /**
@@ -391,9 +377,7 @@ public class TypePattern <: Pattern {
      */
     public prop subPattern: Pattern {
         get() {
-            let curNode = (nodeImpl as NonTerminal).getOrThrow().children[propInfos.subPatternPropInfo.index]
-            let offset = propInfos.subPatternPropInfo.offset
-            cast<Pattern>(SyntaxNodeImplTranslator.translate(curNode, startPos + offset, this)).getOrThrow()
+            translateChild<Pattern>(nodeImpl, startPos, this, propInfos.subPatternPropInfo)
         }
     }
 }
@@ -416,8 +400,7 @@ public class VarOrEnumPattern <: Pattern {
     public init(identifier: String, comments!: Array<Comment> = []) {
         super(SyntaxNodeImplCreator.createVarOrEnumPatternImpl(identifier, comments: comments))
         let startPos = DEFAULT_START_POS
-        let curNode = (this.nodeImpl as NonTerminal).getOrThrow()
-        let redNode = cast<VarOrEnumPattern>(SyntaxNodeImplTranslator.translate(curNode, startPos, None)).getOrThrow()
+        let redNode = translateRoot<VarOrEnumPattern>(nodeImpl, startPos)
         this.identifier_ = identifier
     }
 
@@ -449,8 +432,7 @@ public class VarPattern <: Pattern {
     public init(name: String, comments!: Array<Comment> = []) {
         super(SyntaxNodeImplCreator.createVarPatternImpl(name, comments: comments))
         let startPos = DEFAULT_START_POS
-        let curNode = (this.nodeImpl as NonTerminal).getOrThrow()
-        let redNode = cast<VarPattern>(SyntaxNodeImplTranslator.translate(curNode, startPos, None)).getOrThrow()
+        let redNode = translateRoot<VarPattern>(nodeImpl, startPos)
         this.name_ = name
     }
 

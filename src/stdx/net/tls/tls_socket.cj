@@ -723,7 +723,7 @@ class TlsSocketHandshakeResult <: TlsHandshakeResult {
 
     public prop peerCertificate: Array<Certificate> {
         get() {
-           _socket.peerCertificate?.map({c => (c as Certificate).getOrThrow()}) ?? []
+            _socket.peerCertificate?.map<Certificate>({ c => c }) ?? []
         }
     }
 

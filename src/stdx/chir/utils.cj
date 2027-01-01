@@ -10,6 +10,11 @@ package stdx.chir
 
 import std.collection.*
 
+// A required CHIR edge of the wrong type fails like an absent Option, not a CHIR validation error.
+internal func requireAs<T>(value: Any): T {
+    (value as T) ?? throw NoneValueException()
+}
+
 internal func assert(condition: Bool, message: String): Unit {
     if (!condition) {
         throw CHIRException(message)
@@ -18,21 +23,21 @@ internal func assert(condition: Bool, message: String): Unit {
 
 internal func calculateFunctionInstType(f: Function, instantiateTypes: ArrayList<Type>): Type {
     var replaceTable = HashMap<GenericType, Type>()
-    var index: Int64 = 0
+    var parentArgCount: Int64 = 0
     if (let Some(parentDef) <- f.declaredParent) {
         let tmpTypeArgs = parentDef.ty.typeArgs
-        while (index < tmpTypeArgs.size) {
+        parentArgCount = tmpTypeArgs.size
+        for (index in 0..parentArgCount) {
             let ty = tmpTypeArgs[index]
             if (ty.isGenericRelated()) {
                 assert(ty.calculateGeneric2InstTypeMapImpl(instantiateTypes[index], replaceTable), "Failed to calculate the generic type to instantiated type mapping.")
             }
-            index++
         }
     }
     let funcGenericTypeParams = f.genericTypeParams
     for (i in 0..funcGenericTypeParams.size) {
         let ty = funcGenericTypeParams[i]
-        replaceTable.add(ty, instantiateTypes[i + index])
+        replaceTable.add(ty, instantiateTypes[i + parentArgCount])
     }
     return getInstType(f.ty, replaceTable)
 }
@@ -41,38 +46,19 @@ internal func createNewTypeWithArgs(oldType: Type, newTypeArgs: ArrayList<Type>)
     if (newTypeArgs.isEmpty()) {
         return oldType
     }
-    match (oldType._kind) {
-        case TypeKind.Tuple =>
-            return TupleType.get(newTypeArgs.toArray())
-        case TypeKind.Struct =>
-            let def = (oldType as StructType).getOrThrow().structDef
-            return StructType.get(def, newTypeArgs.toArray())
-        case TypeKind.ClassLike =>
-            let def = (oldType as ClassLikeType).getOrThrow().classLikeDef
-            return ClassLikeType.get(def, newTypeArgs.toArray())
-        case TypeKind.Enum =>
-            let def = (oldType as EnumType).getOrThrow().enumDef
-            return EnumType.get(def, newTypeArgs.toArray())
-        case TypeKind.Func =>
+    return match (oldType) {
+        case _: TupleType => TupleType.get(newTypeArgs.toArray())
+        case st: StructType => StructType.get(st.structDef, newTypeArgs.toArray())
+        case ct: ClassLikeType => ClassLikeType.get(ct.classLikeDef, newTypeArgs.toArray())
+        case et: EnumType => EnumType.get(et.enumDef, newTypeArgs.toArray())
+        case ft: FuncType =>
             let paramTypes = newTypeArgs[0..(newTypeArgs.size - 1)]
-            let returnType = newTypeArgs.last.getOrThrow()
-            let varArg = (oldType as FuncType).getOrThrow().hasVarArg
-            let cFunc = (oldType as FuncType).getOrThrow().isCFunc
-            return FuncType.get(paramTypes.toArray(), returnType, varArg: varArg, cFunc: cFunc)
-        case TypeKind.Ref =>
-            return RefType.get(newTypeArgs.first.getOrThrow())
-        case TypeKind.Box =>
-            return BoxType.get(newTypeArgs.first.getOrThrow())
-        case TypeKind.CPointer =>
-            return CPointerType.get(newTypeArgs.first.getOrThrow())
-        case TypeKind.RawArray =>
-            let elementType = newTypeArgs.first.getOrThrow()
-            let dims = (oldType as RawArrayType).getOrThrow().dims
-            return RawArrayType.get(elementType, dims)
-        case TypeKind.`VArray` =>
-            let elementType = newTypeArgs.first.getOrThrow()
-            let size = (oldType as VArrayType).getOrThrow().size
-            return VArrayType.get(elementType, size)
+            FuncType.get(paramTypes.toArray(), newTypeArgs[newTypeArgs.size - 1], varArg: ft.hasVarArg, cFunc: ft.isCFunc)
+        case _: RefType => RefType.get(newTypeArgs[0])
+        case _: BoxType => BoxType.get(newTypeArgs[0])
+        case _: CPointerType => CPointerType.get(newTypeArgs[0])
+        case rt: RawArrayType => RawArrayType.get(newTypeArgs[0], rt.dims)
+        case vt: VArrayType => VArrayType.get(newTypeArgs[0], vt.size)
         case _ =>
             throw CHIRException("Type '${oldType.toString()}' does not have type arguments.")
     }
@@ -162,18 +148,16 @@ internal func getInstParentCustomTypeOfCallee(v: Value, funcCallCtx: FuncCallCon
     if (!v.isFunction()) {
         return None  // call a lambda
     }
-    let f = (v as Function).getOrThrow()
+    let f = requireAs<Function>(v)
     if (!f.isMemberMethod()) {
         return None  // global function
     }
     var parentDef = f.declaredParent.getOrThrow()
-    if (!funcCallCtx._objType.isSome()) {
-        return parentDef.ty  // call a member method with implicit `this`
-    }
+    let objType = funcCallCtx._objType ?? return parentDef.ty  // implicit `this`
     if (!parentDef.ty.isBuiltinType() && parentDef.isExtend()) {
-        parentDef = (parentDef.ty as CustomType).getOrThrow().def
+        parentDef = requireAs<CustomType>(parentDef.ty).def
     }
-    let derefThisType = funcCallCtx._objType.getOrThrow().stripAllRefs()
+    let derefThisType = objType.stripAllRefs()
     let typeAndDefIsEquivalent = { ty: CustomType, def: CustomTypeDef =>
         /**
          * 1. def equals def, maybe `def` is generic, `type` is instantiated
@@ -181,7 +165,7 @@ internal func getInstParentCustomTypeOfCallee(v: Value, funcCallCtx: FuncCallCon
          */
         return ty.def == def || ty == def.ty
     }
-    if (derefThisType.isCustomType() && typeAndDefIsEquivalent((derefThisType as CustomType).getOrThrow(), parentDef)) {
+    if (let Some(custom) <- (derefThisType as CustomType) && typeAndDefIsEquivalent(custom, parentDef)) {
         /**
          * 1. a function declared in generic custom type def, is called by instantiated custom type
          *  class A<T> {
@@ -231,9 +215,9 @@ internal func getInstParentCustomTypeOfCallee(v: Value, funcCallCtx: FuncCallCon
          *  B().foo(1)  // `thisType` is B<Bool>, `foo`'s parent def is A<T>, then parent type is A<Int64>
          */
         let allParentTypes = if (derefThisType.isBuiltinType()) {
-            (derefThisType as BuiltinType).getOrThrow().getSuperTypesRecusively()
+            requireAs<BuiltinType>(derefThisType).getSuperTypesRecusively()
         } else {
-            (derefThisType as CustomType).getOrThrow().getSuperTypesRecusively()
+            requireAs<CustomType>(derefThisType).getSuperTypesRecusively()
         }
         var matchedTypes = ArrayList<ClassLikeType>()
         for (parentType in allParentTypes) {
@@ -248,7 +232,7 @@ internal func getInstParentCustomTypeOfCallee(v: Value, funcCallCtx: FuncCallCon
 
 internal func getInstParentType(candidate: Array<ClassLikeType>, f: Function, args: Array<Value>): ClassLikeType {
     if (candidate.size == 1) {
-        return candidate.first.getOrThrow()
+        return candidate[0]
     }
     let offset = if (f.isStatic()) { 0 } else { 1 }
     let argTypes = ArrayList<Type>(args.size - offset, { i => args[i + offset].ty })
@@ -281,8 +265,7 @@ internal func getInstType(genericType: Type, f: Value, funcCallCtx: FuncCallCont
     }
     let genericTypeParams: Array<GenericType>
     if (let Some(lv) <- (f as LocalVar)) {
-        let e = lv.expr as Lambda
-        genericTypeParams = e.getOrThrow().genericTypeParams
+        genericTypeParams = requireAs<Lambda>(lv.expr).genericTypeParams
     } else if (let Some(tempFunc) <- (f as Function)) {
         genericTypeParams = tempFunc.genericTypeParams
     } else {
@@ -312,12 +295,8 @@ internal func getInstType(genericType: Type, replaceTable: HashMap<GenericType, 
     if (!genericType.isGenericRelated()) {
         return genericType
     }
-    if (genericType.isGenericType()) {
-        let res = replaceTable.get((genericType as GenericType).getOrThrow())
-        if (let Some(r) <- res) {
-            return r
-        }
-        return genericType
+    if (let Some(param) <- (genericType as GenericType)) {
+        return replaceTable.get(param) ?? genericType
     }
     var newTypeArgs: ArrayList<Type> = ArrayList<Type>()
     for (arg in genericType.typeArgs) {
@@ -340,7 +319,7 @@ internal func isOptionLike(def: EnumDef): Bool {
 
 internal func meetClosureType(subType: Type, parentType: Type): Bool {
     return subType.isClosureInstBaseType() && parentType.isClosureGenericBaseType() &&
-        (subType as ClassLikeType).getOrThrow().classLikeDef.superClass.getOrThrow() == parentType
+        requireAs<ClassLikeType>(subType).classLikeDef.superClass.getOrThrow() == parentType
 }
 
 internal func paramTypeIsEquivalent(paramType: Type, argType: Type): Bool {

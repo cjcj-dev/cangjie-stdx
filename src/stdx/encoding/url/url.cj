@@ -249,22 +249,19 @@ public class URL <: ToString {
         if (_rawUrl.contains("\\")) {
             throw UrlSyntaxException(_rawUrl, "Backslash is not allowed in URL.")
         }
-        var i = 0
-        while (i < _rawUrl.size) {
+        for (i in 0.._rawUrl.size) {
             match (_rawUrl[i]) {
                 case ':' => // find the first part ends with r':', finish parse in this branch
                     parseScheme(i)
-                    i++
-                    if (i >= _rawUrl.size) {
+                    let start = i + 1
+                    if (start >= _rawUrl.size) {
                         return this
                     }
-                    match (_rawUrl[i]) {
-                        case '/' =>
-                            i++
-                            tryParseFromAuthority(i) // the most likely
-                        case '?' => parseQuery(i + 1, findFrag(i + 1))
-                        case '#' => parseFragment(_rawUrl[i + 1.._rawUrl.size])
-                        case _ => _opaque = _rawUrl[i..findQuery(i + 1)]
+                    match (_rawUrl[start]) {
+                        case '/' => tryParseFromAuthority(start + 1)
+                        case '?' => parseQuery(start + 1, findFrag(start + 1))
+                        case '#' => parseFragment(_rawUrl[start + 1.._rawUrl.size])
+                        case _ => _opaque = _rawUrl[start..findQuery(start + 1)]
                     }
                     return this
                 case '/' => // find the first part ends with r'/', finish
@@ -286,10 +283,10 @@ public class URL <: ToString {
                     }
                     parseFragment(_rawUrl[i + 1.._rawUrl.size])
                     return this
-                case _ => i++ // continue
+                case _ => continue
             }
         }
-        parsePath(0, i)
+        parsePath(0, _rawUrl.size)
         return this
     }
 
@@ -589,12 +586,10 @@ public class URL <: ToString {
     private static func normalizePath(path: String): String {
         // Common absolute paths have no dot segments.
         let raw = unsafe { path.rawData() }
-        var i = 1
-        while (i < raw.size) {
+        for (i in 1..raw.size) {
             if (raw[i] == b'.' && raw[i - 1] == b'/') {
                 return removeDotSegments(path)
             }
-            i++
         }
         return path
     }
@@ -667,23 +662,24 @@ public class URL <: ToString {
 
     private func checkAndDecode(valid: Array<Bool>, raw: String): String {
         let bytes = unsafe { raw.rawData() }
-        var i = 0
-        while (i < bytes.size && bytes[i] != b'%') {
+        for (i in 0..bytes.size) {
+            if (bytes[i] == b'%') {
+                return decodeEscapes(valid, raw, bytes, i)
+            }
             if (!valid[Int64(bytes[i])]) {
                 throw UrlSyntaxException(raw, "Invalid URL part.")
             }
-            i++
         }
-        if (i == bytes.size) {
-            return raw
-        }
+        return raw
+    }
 
+    private func decodeEscapes(valid: Array<Bool>, raw: String, bytes: Array<Byte>, start: Int64): String {
         let hex = URL_HEX_DECODE_TABLE
         let out = Array<Byte>(bytes.size, repeat: 0)
-        bytes.copyTo(out, 0, 0, i)
-        var pos = i
-        while (i < bytes.size) {
-            let b = bytes[i]
+        bytes.copyTo(out, 0, 0, start)
+        var pos = start
+        var i = start
+        while (let Some(b) <- bytes.get(i)) {
             if (!valid[Int64(b)]) {
                 throw UrlSyntaxException(raw, "Invalid URL part.")
             }

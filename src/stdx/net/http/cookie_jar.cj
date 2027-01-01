@@ -844,21 +844,29 @@ func splitCookieDateTokens(date: String): ArrayList<Array<Byte>> {
     return tokens
 }
 
+private func cookieDigits(token: Array<Byte>, start: Int64, limit: Int64): (Int64, Int64) {
+    var value: Int64 = 0
+    let end = start + min(limit, token.size - start)
+    for (i in start..end) {
+        let digit = token[i]
+        if (digit < b'0' || digit > b'9') {
+            return (value, i)
+        }
+        value = value * 10 + Int64(digit - b'0')
+    }
+    return (value, end)
+}
+
 // time = hms-time ( non-digit *OCTET ), hms-time = 1*2DIGIT ":" 1*2DIGIT ":" 1*2DIGIT
 func parseCookieTimeToken(token: Array<Byte>): ?(Int64, Int64, Int64) {
     var i = 0
     let values = Array<Int64>(3, repeat: 0)
     for (field in 0..3) {
-        var n = 0
-        var value: Int64 = 0
-        while (i < token.size && n < 2 && token[i] >= b'0' && token[i] <= b'9') {
-            value = value * 10 + Int64(token[i] - b'0')
-            i++
-            n++
-        }
-        if (n == 0) {
+        let (value, end) = cookieDigits(token, i, 2)
+        if (end == i) {
             return None
         }
+        i = end
         values[field] = value
         if (field < 2) {
             if (i >= token.size || token[i] != b':') {
@@ -876,15 +884,8 @@ func parseCookieTimeToken(token: Array<Byte>): ?(Int64, Int64, Int64) {
 
 // day-of-month = 1*2DIGIT ( non-digit *OCTET )
 func parseCookieDayToken(token: Array<Byte>): ?Int64 {
-    var i = 0
-    var value: Int64 = 0
-    var n = 0
-    while (i < token.size && n < 2 && token[i] >= b'0' && token[i] <= b'9') {
-        value = value * 10 + Int64(token[i] - b'0')
-        i++
-        n++
-    }
-    if (n == 0 || (i < token.size && !isCookieDateNonDigit(token[i]))) {
+    let (value, i) = cookieDigits(token, 0, 2)
+    if (i == 0 || (i < token.size && !isCookieDateNonDigit(token[i]))) {
         return None
     }
     return Some(value)
@@ -892,15 +893,8 @@ func parseCookieDayToken(token: Array<Byte>): ?Int64 {
 
 // year = 2*4DIGIT ( non-digit *OCTET )
 func parseCookieYearToken(token: Array<Byte>): ?Int64 {
-    var i = 0
-    var value: Int64 = 0
-    var n = 0
-    while (i < token.size && n < 4 && token[i] >= b'0' && token[i] <= b'9') {
-        value = value * 10 + Int64(token[i] - b'0')
-        i++
-        n++
-    }
-    if (n < 2 || (i < token.size && !isCookieDateNonDigit(token[i]))) {
+    let (value, i) = cookieDigits(token, 0, 4)
+    if (i < 2 || (i < token.size && !isCookieDateNonDigit(token[i]))) {
         return None
     }
     return Some(value)

@@ -175,18 +175,14 @@ func parsePaxTimestamp(buffer: Array<UInt8>): DateTime {
     var decimalDigit = 0
     var isDecimal = false
 
-    var i = 0
-    if (isNegative) {
-        i++
-    }
-    while (i < buffer.size) {
+    let start = if (isNegative) { 1 } else { 0 }
+    for (i in start..buffer.size) {
         let c = buffer[i]
         if (c == b'.') {
             if (isDecimal) {
                 throw TarException("Invalid PAX timestamp value: '${buffer}'.")
             }
             isDecimal = true
-            i++
             continue
         }
         if (c < b'0' || c > b'9') {
@@ -198,11 +194,9 @@ func parsePaxTimestamp(buffer: Array<UInt8>): DateTime {
             decimalPart = decimalPart * DECIMAL_BASE + Int64(c - b'0')
             decimalDigit++
         } // `else` reaching the upper limit of accuracy (nanosecond)
-        i++
     }
-    while (decimalDigit < NANOSECOND_DIGITS) {
+    for (_ in decimalDigit..NANOSECOND_DIGITS) {
         decimalPart *= DECIMAL_BASE
-        decimalDigit++
     }
     if (isNegative) {
         integerPart = -integerPart

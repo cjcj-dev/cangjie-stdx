@@ -61,7 +61,7 @@ class SyntaxNodeImplTranslator {
     }
 
     private func isForeignModifier(node: SyntaxNodeImpl): Bool {
-        let modi = (node as NonTerminal).getOrThrow()
+        let modi = node.requireNonTerminal()
         for (child in modi.children) {
             if (child.kind == SyntaxNodeKind.ForeignToken) {
                 return true
@@ -357,7 +357,7 @@ class SyntaxNodeImplTranslator {
         let identValues = ArrayList<String>()
         let identifierPos = ArrayList<CodePosition>()
         let dotPoses = ArrayList<CodePosition>()
-        let lp = LocalParser((node as NonTerminal).getOrThrow().children)
+        let lp = LocalParser(node.requireNonTerminal().children)
         while (true) {
             let ident = lp.consume()
             if (let Some(node) <- ident) {
@@ -428,7 +428,7 @@ class SyntaxNodeImplTranslator {
         let result = ArrayList<String>()
         let identifierPos = ArrayList<CodePosition>()
         let dotsPos = ArrayList<CodePosition>()
-        let lp = LocalParser((node as NonTerminal).getOrThrow().children)
+        let lp = LocalParser(node.requireNonTerminal().children)
         while (!lp.isEnd()) {
             let ident = lp.consume()
             if (let Some(v) <- ident) {
@@ -485,7 +485,7 @@ class SyntaxNodeImplTranslator {
                 }
             } else {
                 // note: attr not designed
-                lp.offset.move(lp.consume().getOrThrow().offset)
+                lp.offset.move(lp.consumeRequired().offset)
             }
         }
         if (lSquarePos.isSome()) {
@@ -544,7 +544,7 @@ class SyntaxNodeImplTranslator {
 
     private func transModifier(node: NonTerminal, startPos: CodePosition, parent: ?SyntaxTreeNode): Modifier {
         let lp = LocalParser(node.children)
-        let kindNode = (lp.consume().getOrThrow() as Terminal).getOrThrow()
+        let kindNode = (lp.consumeRequired() as Terminal) ?? throw NoneValueException()
         let kind = match (kindNode.kind) {
             case SyntaxNodeKind.AbstractToken => ModifierKind.Abstract
             case SyntaxNodeKind.InternalToken => ModifierKind.Internal
@@ -686,7 +686,7 @@ class SyntaxNodeImplTranslator {
     private func transParameterList(node: SyntaxNodeImpl, startPos: CodePosition, parent: ?SyntaxTreeNode): ParameterList {
         // BNF :LPAREN？ FuncParam (Comma FuncParam)* RPAREN？
         // BNF :LPAREN？ RPAREN？
-        let lp = LocalParser(((node as NonTerminal).getOrThrow()).children)
+        let lp = LocalParser(node.requireNonTerminal().children)
         var lParenPos: ?CodePosition = None
         if (let Some(v) <- lp.lookAndConsume(SyntaxNodeKind.LParenToken)) {
             lParenPos = startPos + lp.offset
@@ -755,7 +755,7 @@ class SyntaxNodeImplTranslator {
         var curNode = lp.consume()
         let asPos = startPos + lp.offset
         lp.offset.move(curNode?.offset)
-        let aliasName = lp.consume(kind: SyntaxNodeKind.IdentToken).getOrThrow()
+        let aliasName = lp.consumeRequired(kind: SyntaxNodeKind.IdentToken)
         let aliasNamePos = startPos + lp.offset
         let sz = identPos.size
         let posInfo = ImportAliasPosInfos(identPos[sz - 1], asPos, aliasNamePos)
@@ -874,17 +874,16 @@ class SyntaxNodeImplTranslator {
 
     private func transGenericConstraints(node: SyntaxNodeImpl, startPos: CodePosition, parent: ?SyntaxTreeNode): GenericConstraints {
         // BNF: WHERE constraints (, constraints)*
-        let lp = LocalParser((node as NonTerminal).getOrThrow().children)
+        let lp = LocalParser(node.requireNonTerminal().children)
         let whereNode = lp.consume(kind: SyntaxNodeKind.WhereToken)
         let wherePos = startPos + lp.offset
         lp.offset.move(whereNode?.offset)
         let commasPos = ArrayList<CodePosition>()
         let constraintsPropInfos = ArrayList<PropInfo>()
         while (!lp.isEnd()) {
-            let constraintNode = lp.consume(kind: SyntaxNodeKind.GenericConstraint)
-            if (constraintNode.isSome()) {
+            if (let Some(constraintNode) <- lp.consume(kind: SyntaxNodeKind.GenericConstraint)) {
                 constraintsPropInfos.add(PropInfo(lp.cur - 1, lp.offset))
-                lp.offset.move(constraintNode?.offset)
+                lp.offset.move(constraintNode.offset)
             }
 
             if (let Some(v) <- lp.lookAndConsume(SyntaxNodeKind.CommaToken)) {
@@ -922,7 +921,7 @@ class SyntaxNodeImplTranslator {
         var funcKindKeyWordPos: Option<CodePosition> = None
         let mlp = LocalParser(modifierList.children)
         while (let Some(modifier) <- mlp.tryConsume()) {
-            let mp = LocalParser((modifier as NonTerminal).getOrThrow().children)
+            let mp = LocalParser(modifier.requireNonTerminal().children)
             while (let Some(vm) <- mp.tryConsume()) {
                 match (vm.kind) {
                     case SyntaxNodeKind.ForeignToken =>
@@ -1539,14 +1538,14 @@ class SyntaxNodeImplTranslator {
             lCurlPos = startPos + lp.offset
             lp.offset.move(v.offset)
             while (lp.look(SyntaxNodeKind.PropGetterOrSetter)) {
-                let node = lp.consume()
-                var cur = cast<PropGetterOrSetter>(transNode(node.getOrThrow(), startPos + lp.offset, parent))
+                let node = lp.consumeRequired()
+                let cur = cast<PropGetterOrSetter>(transNode(node, startPos + lp.offset, parent))
                 if (let Some(ty) <- cur && ty.isGetter) {
                     getterPropInfo = PropInfo(lp.cur - 1, lp.offset)
                 } else {
                     setterPropInfo = PropInfo(lp.cur - 1, lp.offset)
                 }
-                lp.offset.move(node?.offset)
+                lp.offset.move(node.offset)
             }
             let rCurlNode = lp.consume(kind: SyntaxNodeKind.RCurlToken)
             rCurlPos = startPos + lp.offset
@@ -1563,7 +1562,7 @@ class SyntaxNodeImplTranslator {
         var staticKeyWordPos: CodePosition = CodePosition()
         let mlp = LocalParser(modifierList.children)
         while (let Some(modifier) <- mlp.tryConsume()) {
-            let mp = LocalParser((modifier as NonTerminal).getOrThrow().children)
+            let mp = LocalParser(modifier.requireNonTerminal().children)
             while (let Some(vm) <- mp.tryConsume()) {
                 match (vm.kind) {
                     case SyntaxNodeKind.StaticToken =>
@@ -1881,7 +1880,7 @@ class SyntaxNodeImplTranslator {
     // Expr
     private func transValuedLitConstExpr(node: NonTerminal, startPos: CodePosition, parent: ?SyntaxTreeNode): LitConstExpr {
         let lp = LocalParser(node.children)
-        let litNode = lp.consume().getOrThrow()
+        let litNode = lp.consumeRequired()
         var kind: LitConstKind = match (litNode.kind) {
             case SyntaxNodeKind.IntegerLiteralToken => LitConstKind.IntergerLiteral
             case SyntaxNodeKind.FloatLiteralToken => LitConstKind.FloatLiteral
@@ -2272,7 +2271,7 @@ class SyntaxNodeImplTranslator {
         let lhsPropInfo = PropInfo(lp.cur - 1, lp.offset)
         lp.offset.move(lhsNode?.offset)
 
-        let op = lp.consume().getOrThrow()
+        let op = lp.consumeRequired()
         let opKind = transBinaryOpKind(op)
         let opPos = startPos + lp.offset
         lp.offset.move(op.offset)
@@ -2290,7 +2289,7 @@ class SyntaxNodeImplTranslator {
 
     private func transUnaryExpr(node: NonTerminal, startPos: CodePosition, parent: ?SyntaxTreeNode): UnaryExpr {
         let lp = LocalParser(node.children)
-        let op = lp.consume().getOrThrow()
+        let op = lp.consumeRequired()
         var opKind: UnaryOpKind = match (op) {
             case t: Terminal => match (t.kind) {
                 case SyntaxNodeKind.NotToken => UnaryOpKind.Not
@@ -2437,7 +2436,7 @@ class SyntaxNodeImplTranslator {
             startPropInfo = PropInfo(lp.cur - 1, lp.offset)
             lp.offset.move(startNode?.offset)
         }
-        let op = lp.consume().getOrThrow()
+        let op = lp.consumeRequired()
         var kind: RangeKind = match (op) {
             case t: Terminal => match (t.kind) {
                 case SyntaxNodeKind.RangeOpToken => RangeKind.RangeOp
@@ -3492,7 +3491,7 @@ class SyntaxNodeImplTranslator {
     // TypeAnnotation
     private func transAtomicType(node: NonTerminal, startPos: CodePosition, parent: ?SyntaxTreeNode): AtomicType {
         let lp = LocalParser(node.children)
-        let kindNode = lp.consume().getOrThrow()
+        let kindNode = lp.consumeRequired()
         let kind = match (kindNode.kind) {
             case SyntaxNodeKind.BooleanToken => AtomicTypeKind.BoolType
             case SyntaxNodeKind.Float16Token => AtomicTypeKind.Float16Type
@@ -3682,7 +3681,7 @@ class SyntaxNodeImplTranslator {
         var rAnglePos = CodePosition()
         let commasPos = ArrayList<CodePosition>()
 
-        let lp = LocalParser((node as NonTerminal).getOrThrow().children)
+        let lp = LocalParser(node.requireNonTerminal().children)
         if (let Some(v) <- lp.lookAndConsume(SyntaxNodeKind.LtToken)) {
             lAnglePos = startPos
             lp.offset.move(v.offset)
@@ -3692,7 +3691,7 @@ class SyntaxNodeImplTranslator {
             kind: SyntaxNodeKind => kind.isTypeAnnotation()
         }
         while (lp.look(predictType)) {
-            lp.offset.move(lp.consume().getOrThrow().offset)
+            lp.offset.move(lp.consumeRequired().offset)
             if (let Some(v) <- lp.lookAndConsume(sep)) {
                 commasPos.add(startPos + lp.offset)
                 lp.offset.move(v.offset)
@@ -3706,13 +3705,13 @@ class SyntaxNodeImplTranslator {
 
     private func transGenericParams(node: SyntaxNodeImpl, startPos: CodePosition) {
         // BNF :LT GenericParam (Comma GenericParam)* GT
-        let lp = LocalParser(((node as NonTerminal).getOrThrow()).children)
+        let lp = LocalParser(node.requireNonTerminal().children)
         let ltNode = lp.consume(kind: SyntaxNodeKind.LtToken)
         let lAnglePos = startPos + lp.offset
         lp.offset.move(ltNode?.offset)
         let commasPos = ArrayList<CodePosition>()
         while (!lp.look(SyntaxNodeKind.GtToken)) {
-            lp.offset.move(lp.consume().getOrThrow().offset)
+            lp.offset.move(lp.consumeRequired().offset)
             if (let Some(v) <- lp.lookAndConsume(SyntaxNodeKind.CommaToken)) {
                 commasPos.add(startPos + lp.offset)
                 lp.offset.move(v.offset)
@@ -3805,6 +3804,14 @@ class LocalParser {
             fail("expected a node, but the node list is empty.")
         }
         ret
+    }
+
+    func consumeRequired(): SyntaxNodeImpl {
+        consume() ?? throw NoneValueException()
+    }
+
+    func consumeRequired(kind!: SyntaxNodeKind): SyntaxNodeImpl {
+        consume(kind: kind) ?? throw NoneValueException()
     }
 
     // consume one node, can be empty.
@@ -3921,6 +3928,25 @@ class LocalParser {
             moveOffset(tryConsume())
         }
     }
+}
+
+func translateRoot<T>(node: SyntaxNodeImpl, startPos: CodePosition): T where T <: SyntaxTreeNode {
+    translateRequired<T>(node.requireNonTerminal(), startPos, None)
+}
+
+func translateChild<T>(node: SyntaxNodeImpl, startPos: CodePosition, parent: ?SyntaxTreeNode,
+    info: PropInfo): T where T <: SyntaxTreeNode {
+    let child = node.requireNonTerminal().children[info.index]
+    translateRequired<T>(child, startPos + info.offset, parent)
+}
+
+func translateRequired<T>(node: SyntaxNodeImpl, startPos: CodePosition, parent: ?SyntaxTreeNode): T
+    where T <: SyntaxTreeNode {
+    requireNode<T>(SyntaxNodeImplTranslator.translate(node, startPos, parent))
+}
+
+func requireNode<T>(node: ?SyntaxTreeNode): T where T <: SyntaxTreeNode {
+    cast<T>(node) ?? throw NoneValueException()
 }
 
 func cast<T>(node: ?SyntaxTreeNode): ?T where T <: SyntaxTreeNode {

@@ -46,7 +46,7 @@ class CollectAspects {
             if (!gv.ty.stripAllRefs().isPrimitiveType()) {
                 return false
             }
-            if (gv.initializer == None || !gv.initializer.getOrThrow().isLiteral()) {
+            if (!(gv.initializer?.isLiteral() ?? false)) {
                 return false
             }
         }
@@ -162,7 +162,7 @@ class CollectAspects {
             return false
         }
         let outerDef = getFuncOuterDeclaredOrExtendedDef(f)
-        if (f.isGeneric() || (outerDef.isSome() && outerDef.getOrThrow().isGeneric())) {
+        if (f.isGeneric() || (outerDef?.isGeneric() ?? false)) {
             printError("Function '${f.srcCodeName}' with AOP annotations cannot be generic or belong to a generic type.")
             return false
         }
@@ -268,11 +268,12 @@ class CollectAspects {
             }
         }
         let lastParamType = params[params.size - 1].ty
-        if (!lastParamType.isFuncType()) {
-            printError("Function '${f.srcCodeName}' annotated with @ReplaceFuncBody has last parameter type '${lastParamType.qualifiedName}', expected a function type.")
-            return false
+        let wovenFuncType = match (lastParamType) {
+            case ft: FuncType => ft
+            case _ =>
+                printError("Function '${f.srcCodeName}' annotated with @ReplaceFuncBody has last parameter type '${lastParamType.qualifiedName}', expected a function type.")
+                return false
         }
-        let wovenFuncType = (lastParamType as FuncType).getOrThrow()
         if (wovenFuncType.returnType != f.funcType.returnType) {
             printError("Function '${f.srcCodeName}' annotated with @ReplaceFuncBody has return type '${f.funcType.returnType.qualifiedName}', expected '${wovenFuncType.returnType.qualifiedName}'.")
             return false

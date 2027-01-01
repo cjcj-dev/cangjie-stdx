@@ -281,11 +281,9 @@ public class DataModelStruct <: DataModel {
         let cap = if (size < 16) { 32 } else { size * 2 }
         let map = HashMap<String, Int64>(cap)
         let raw = unsafe { fields.getRawArray() }
-        var i = 0
-        while (i < size) {
+        for (i in 0..size) {
             let name = raw[i].getName()
             map.addIfAbsent(name, i)
-            i++
         }
         fieldIndex = Some(map)
         indexedSize = size
@@ -338,13 +336,11 @@ public class DataModelStruct <: DataModel {
             return addIndexed(fie, key)
         }
         let raw = unsafe { fields.getRawArray() }
-        var i = 0
-        while (i < size) {
+        for (i in 0..size) {
             if (raw[i].getName() == key) {
                 raw[i] = fie
                 return this
             }
-            i++
         }
         this.fields.add(fie)
         return this
@@ -364,13 +360,11 @@ public class DataModelStruct <: DataModel {
             return getIndexed(key)
         }
         let raw = unsafe { fields.getRawArray() }
-        var i = 0
-        while (i < size) {
+        for (i in 0..size) {
             let fie = raw[i]
             if (fie.getName() == key) {
                 return fie.getData()
             }
-            i++
         }
         return DataModelNull()
     }

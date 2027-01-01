@@ -55,7 +55,7 @@ public class StructDef <: CustomTypeDef & Equatable<StructDef> {
      */
     public prop structType: StructType {
         get() {
-            return (_type.getOrThrow() as StructType).getOrThrow()
+            return requireAs<StructType>(_type.getOrThrow())
         }
     }
 

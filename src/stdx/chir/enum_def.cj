@@ -108,7 +108,7 @@ public class EnumDef <: CustomTypeDef & Equatable<EnumDef> {
      */
     public prop enumType: EnumType {
         get() {
-            return (_type.getOrThrow() as EnumType).getOrThrow()
+            return requireAs<EnumType>(_type.getOrThrow())
         }
     }
 
