@@ -50,7 +50,19 @@ exclave func bufferToString(buff: WriteBuffer @local!): String @local! {
 private func initialWriteCapacity(value: JsonValue): Int64 {
     match (value) {
         case obj: JsonObject => 32 + obj.size() * 48
-        case arr: JsonArray => 32 + arr.size() * 16
+        case arr: JsonArray =>
+            let count = arr.size()
+            // A bounded hint for homogeneous arrays; no second traversal or
+            // persistent size cache on the mutable backing list.
+            if (count < 16) { return 32 + count * 16 }
+            let width = match (arr.getItems()[0]) {
+                case _: JsonInt => 21
+                case _: JsonFloat => 25
+                case _: JsonBool | _: JsonNull => 6
+                case s: JsonString => if (s.getValue().size < 125) { s.getValue().size + 3 } else { 128 }
+                case _ => 48
+            }
+            32 + count * width
         case _ => value.estimateCapacity()
     }
 }
@@ -93,7 +105,10 @@ func jsonArrayToFormattedString(
     htmlSafe!: Bool = true
 ): String {
     validateJsonStringFormat(depth, indent)
-    let buff = WriteBuffer(initialWriteCapacity(value))
+    // Include newline and one level of indentation without multiplying by
+    // an untrusted depth or an arbitrarily long indent string.
+    let extra = if (indent.size <= 8) { indent.size + 1 } else { 9 }
+    let buff = WriteBuffer(initialWriteCapacity(value) + extra * value.size())
     jsonWriteArray(value, buff, depth, bracketInNewLine, indent, htmlSafe: htmlSafe)
     return bufferToString(buff)
 }

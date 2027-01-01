@@ -39,6 +39,59 @@ func buildHexDecodeTable(): Array<UInt8> {
 
 let HEX_DECODE_TABLE = buildHexDecodeTable()
 
+private let hexPairs = Array<Byte>(512, {i =>
+    HEX_ENCODE_CHARS_LOW[if ((i & 1) == 0) { i >> 5 } else { (i >> 1) & 15 }]
+})
+
+// The table and the output start at array bases. Copying whole pairs in
+// native order works on either endian; the input slice need not be aligned.
+@OverflowWrapping
+private func encodePairs(data: Array<Byte>, out: Array<Byte>): Unit {
+    unsafe {
+        let input = acquireArrayRawData(data)
+        let pairs = acquireArrayRawData(hexPairs)
+        let output = acquireArrayRawData(out)
+        let src = input.pointer
+        let lut = CPointer<UInt16>(pairs.pointer)
+        let dst = CPointer<UInt16>(output.pointer)
+        for (i in 0..data.size) {
+            dst.write(i, lut.read(Int64(src.read(i))))
+        }
+        releaseArrayRawData(output)
+        releaseArrayRawData(pairs)
+        releaseArrayRawData(input)
+    }
+}
+
+// Decode only complete groups. The first exceptional group is left intact
+// for the whitespace-aware parser, including an unmatched high nibble.
+@OverflowWrapping
+private func decodeGroups(data: Array<Byte>, out: Array<Byte>): Int64 {
+    var i = 0
+    unsafe {
+        let input = acquireArrayRawData(data)
+        let table = acquireArrayRawData(HEX_DECODE_TABLE)
+        let output = acquireArrayRawData(out)
+        let src = input.pointer
+        let lut = table.pointer
+        let dst = output.pointer
+        while (i <= data.size - 4) {
+            let a = lut.read(Int64(src.read(i)))
+            let b = lut.read(Int64(src.read(i + 1)))
+            let c = lut.read(Int64(src.read(i + 2)))
+            let d = lut.read(Int64(src.read(i + 3)))
+            if ((a | b | c | d) >= 16u8) { break }
+            dst.write(i >> 1, (a << 4) | b)
+            dst.write((i >> 1) + 1, (c << 4) | d)
+            i += 4
+        }
+        releaseArrayRawData(output)
+        releaseArrayRawData(table)
+        releaseArrayRawData(input)
+    }
+    return i
+}
+
 /*
  * Decode hexadecimal UTF-8 bytes directly into a single output buffer without an intermediate
  * stripped copy, tolerating ASCII whitespace (' ', '\t', '\r', '\n') anywhere in the input.
@@ -53,29 +106,8 @@ func decodeHexBytes(data: Array<UInt8>): Option<Array<UInt8>> {
         return Option<Array<UInt8>>.None
     }
     let out = Array<UInt8>(n >> 1, repeat: 0)
-    var i: Int64 = 0
-    var outIdx: Int64 = 0
-    // Decode four pairs at once. On whitespace or invalid input, retry
-    // from the same pair with the scalar decoder below.
-    while (i + 7 < n) {
-        let d0 = decodeTable[Int64(data[i])]
-        let d1 = decodeTable[Int64(data[i + 1])]
-        let d2 = decodeTable[Int64(data[i + 2])]
-        let d3 = decodeTable[Int64(data[i + 3])]
-        let d4 = decodeTable[Int64(data[i + 4])]
-        let d5 = decodeTable[Int64(data[i + 5])]
-        let d6 = decodeTable[Int64(data[i + 6])]
-        let d7 = decodeTable[Int64(data[i + 7])]
-        if ((d0 | d1 | d2 | d3 | d4 | d5 | d6 | d7) >= 16u8) {
-            break
-        }
-        out[outIdx] = (d0 << 4) | d1
-        out[outIdx + 1] = (d2 << 4) | d3
-        out[outIdx + 2] = (d4 << 4) | d5
-        out[outIdx + 3] = (d6 << 4) | d7
-        outIdx += 4
-        i += 8
-    }
+    var i = if (n >= 64) { decodeGroups(data, out) } else { 0 }
+    var outIdx = i >> 1
     while (i + 1 < n) {
         let d0 = decodeTable[Int64(data[i])]
         let d1 = decodeTable[Int64(data[i + 1])]
@@ -137,6 +169,10 @@ func encode(data: Array<UInt8>): String {
         return ""
     }
     let chs: Array<UInt8> = Array<UInt8>(chrLen * 2, repeat: 0)
+    if (chrLen >= 32) {
+        encodePairs(data, chs)
+        return unsafe { String.withRawData(chs) }
+    }
     var index: Int64 = 0
     for (i in 0..chrLen) {
         let b = data[i]

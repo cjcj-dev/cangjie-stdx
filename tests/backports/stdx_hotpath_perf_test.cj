@@ -90,6 +90,34 @@ func testBase64Codec(): Unit {
     expect(fromBase64String("Zm9\u{0080}").isNone(), "b64_reject_high_byte")
 }
 
+func testBulkCodecs(): Unit {
+    let bytes = Array<Byte>(520, {i => Byte((i * 137) & 255)})
+    for (n in [23, 24, 25, 29, 30, 31, 32, 33, 62, 63, 64, 65, 94, 95, 96, 97, 98, 99, 100, 511, 512, 513]) {
+        let src = bytes[1..n + 1]
+        // Compose an independent reference from scalar groups (no padding
+        // before the last group) and exercise nonzero input offsets.
+        let hex = StringBuilder()
+        let b64 = StringBuilder()
+        var i = 0
+        while (i < n) {
+            let end = if (i + 12 < n) { i + 12 } else { n }
+            hex.append(toHexString(src[i..end]))
+            b64.append(toBase64String(src[i..end]))
+            i = end
+        }
+        let h = hex.toString()
+        let b = b64.toString()
+        expect(toHexString(src) == h && fromHexString(("!" + h)[1..]) == Some(src), "hex_offset_${n}")
+        expect(toBase64String(src) == b && fromBase64String(("!" + b)[1..]) == Some(src), "base64_offset_${n}")
+        for (pos in [0, 1, 2, 3, 61, 62, 63, 64]) {
+            if (pos >= b.size - 4) { continue }
+            expect(fromHexString(h[..pos] + " \n" + h[pos..]) == Some(src), "hex_space_${n}_${pos}")
+            expect(fromHexString(h[..pos] + "z" + h[pos + 1..]).isNone(), "hex_bad_${n}_${pos}")
+            expect(fromBase64String(b[..pos] + "=" + b[pos + 1..]).isNone(), "base64_bad_${n}_${pos}")
+        }
+    }
+}
+
 func testPemFormatter(): Unit {
     for (len in [0, 48, 49, 150]) {
         let raw = Array<Byte>(len, {i => UInt8((i * 13 + 7) & 0xFF)})
@@ -187,6 +215,13 @@ func testUrlAndForm(): Unit {
 }
 
 func testJsonAndStream(): Unit {
+    let numbers = JsonArray()
+    for (v in [Int64.Min, -100, -99, 0, 10, 99, 100, Int64.Max]) { numbers.add(JsonInt(v)) }
+    for (v in [-0.0, 0.0, -999999999999999.0, 999999999999999.0, 1e15, 0.125]) { numbers.add(JsonFloat(v)) }
+    let expected = "[-9223372036854775808,-100,-99,0,10,99,100,9223372036854775807,-0,0,-999999999999999,999999999999999,1e+15,0.125]"
+    expect(numbers.toString() == expected, "json_integer_float_boundaries")
+    let pretty = "[\n  " + expected[1..expected.size - 1].replace(",", ",\n  ") + "\n]"
+    expect(numbers.toJsonString() == pretty, "json_pretty_number_boundaries")
     let input = "{\"id\":42,\"ok\":true,\"pi\":3.5,\"nil\":null,\"msg\":\"hello & \\\"world\\\"\\n\\u0001\\u007f\\uD83D\\uDE00\",\"arr\":[1,2,{},[]]}"
     let root = JsonValue.fromStr(input).asObject()
     expect(root.size() == 6, "json_obj_size_frozen")
@@ -328,6 +363,7 @@ func testHeaderSlots(): Unit {
 main(): Int64 {
     testHexCodec()
     testBase64Codec()
+    testBulkCodecs()
     testPemFormatter()
     testUrlAndForm()
     testJsonAndStream()

@@ -193,36 +193,14 @@ class WriteBuffer {
         if (n >= 0 && n < 10) {
             return append(b'0' + Byte(n))
         }
-        checkAndExpend(22)
-        let buffer = _buffer
-        var rest = magnitude(n)
-        if (n < 0) {
-            buffer[_size] = b'-'
-            _size++
-        }
-        var end = _size + 1
-        var probe = rest
-        while (probe >= 10) {
-            probe /= 10
-            end++
-        }
-        _size = end
-        while (end > 0) {
-            end--
-            let next = rest / 10
-            buffer[end] = b'0' + Byte(rest - next * 10)
-            rest = next
-            if (rest == 0) {
-                break
-            }
+        checkAndExpend(20)
+        unsafe {
+            let dest = acquireArrayRawData(_buffer)
+            let len = CJ_JSON_WriteBufferAppendInt(dest.pointer + _size, n)
+            releaseArrayRawData(dest)
+            _size += len
         }
         return this
-    }
-
-    // Two's complement negation also covers Int64.Min.
-    @OverflowWrapping
-    private static func magnitude(n: Int64): UInt64 {
-        return if (n < 0) { 0 - UInt64(n) } else { UInt64(n) }
     }
 
     // Write a quoted JSON string with one scan and one capacity check.
@@ -652,7 +630,7 @@ func asumecapacity(json: JsonValue @local?, depth: Int64): Int64 {
         case js: JsonString => js.getValue().size + 2
         case _: JsonBool => 5
         case _: JsonInt => 22
-        case _: JsonFloat => 200
+        case _: JsonFloat => 32
         case _: JsonNull => 4
         // Unreachable once all JsonValue subclasses are covered; kept for exhaustiveness.
         case _ => throw JsonException("Unsupported JsonValue type.")
@@ -696,8 +674,9 @@ func jsonWriteWithoutFormat(json: JsonValue, buff: WriteBuffer, depth: Int64, ht
                 return
             }
             buff.append(b'[')
-            for (item in ja.getItems()) {
-                jsonWriteWithoutFormat(item, buff, depth + 1, htmlSafe: htmlSafe)
+            let items = ja.getItems()
+            for (i in 0..items.size) {
+                jsonWriteWithoutFormat(items[i], buff, depth + 1, htmlSafe: htmlSafe)
                 buff.append(b',')
             }
             buff.removetail()
@@ -802,7 +781,7 @@ func asumecapacity(json: JsonValue, depth: Int64): Int64 {
         case js: JsonString => return js.getValue().size + 2  // "value"
         case _: JsonBool => return 5  // max of "false" and "true"
         case _: JsonInt => return 22  // max len is 22
-        case _: JsonFloat => return 200  // not precision
+        case _: JsonFloat => return 32  // includes formatter scratch space
         case _: JsonNull => return 4  // "null"
         case _ => return 0
     }

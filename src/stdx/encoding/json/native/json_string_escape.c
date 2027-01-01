@@ -105,6 +105,15 @@ int64_t CJ_JSON_ReplaceEscapeChar(const uint8_t* input, int64_t inputlen, uint8_
 // not reproduce the exact IEEE-754 value.
 int64_t CJ_JSON_WriteBufferAppendFloat(uint8_t* buffer, int64_t capacity, double num)
 {
+    // %.15g prints integers below 10^15 without an exponent. Keep -0 and
+    // small caller buffers on the general path (which reports required size).
+    if (capacity >= 16 && num > -1e15 && num < 1e15) {
+        int64_t integer = (int64_t)num;
+        double roundTrip = (double)integer;
+        if (memcmp(&roundTrip, &num, sizeof(double)) == 0) {
+            return CJ_JSON_WriteBufferAppendInt(buffer, integer);
+        }
+    }
     char tmp[32];
     int len;
 #if defined(__unix__) || defined(__APPLE__)
@@ -166,23 +175,29 @@ int64_t CJ_JSON_WriteBufferAppendInt(uint8_t* buffer, const int64_t num)
 
 int64_t CJ_JSON_WriteBufferAppendUint(uint8_t* buffer, const uint64_t num)
 {
-    int64_t index = 0, numStartPos = 0;
-    uint64_t unum = num;
-    do {
-        buffer[index++] = unum % 10 + '0'; // mod 10
-        unum /= 10;                        // mod 10
-    } while (unum > 0);
-
-    uint8_t temp;
-    int64_t i = 0, iOpposite;
-    int64_t mid = (index - 1) / 2;
-    for (i = numStartPos; i <= mid; i++) {
-        iOpposite = (index + numStartPos - i) - 1;
-        temp = buffer[i];
-        buffer[i] = buffer[iOpposite];
-        buffer[iOpposite] = temp;
+    static const char pairs[] =
+        "0001020304050607080910111213141516171819"
+        "2021222324252627282930313233343536373839"
+        "4041424344454647484950515253545556575859"
+        "6061626364656667686970717273747576777879"
+        "8081828384858687888990919293949596979899";
+    uint8_t digits[20];
+    size_t pos = sizeof(digits);
+    uint64_t rest = num;
+    while (rest >= 100) {
+        pos -= 2;
+        memcpy(digits + pos, pairs + 2 * (rest % 100), 2);
+        rest /= 100;
     }
-    return index;
+    if (rest < 10) {
+        digits[--pos] = (uint8_t)('0' + rest);
+    } else {
+        pos -= 2;
+        memcpy(digits + pos, pairs + 2 * rest, 2);
+    }
+    size_t len = sizeof(digits) - pos;
+    memcpy(buffer, digits + pos, len);
+    return (int64_t)len;
 }
 
 int64_t CJ_JSON_StringEscapeCharNumGet(const uint8_t* input, int64_t strlen, bool htmlSafe)
