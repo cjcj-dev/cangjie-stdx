@@ -212,6 +212,10 @@ public class HttpHeaders <: Iterable<(String, Collection<String>)> {
 
     func slot(id: Int64): ?HeaderValue {
         expand()
+        return expandedSlot(id)
+    }
+
+    private func expandedSlot(id: Int64): ?HeaderValue {
         return match {
             case id == HDR_HOST => host
             case id == HDR_CONNECTION => connection
@@ -282,7 +286,7 @@ public class HttpHeaders <: Iterable<(String, Collection<String>)> {
         if (id < 0) {
             return overflow?.get(name) ?? None
         }
-        return if (hasAny(1 << id)) { slot(id) } else { None }
+        return if ((present & (1 << id)) != 0) { expandedSlot(id) } else { None }
     }
 
     func put(name: Str, id: Int64, value: HeaderValue): Unit {
@@ -329,10 +333,14 @@ public class HttpHeaders <: Iterable<(String, Collection<String>)> {
      */
     public func add(name: String, value: String): Unit {
         let id = Str(name).headerId()
-        let key = if (id >= 0) { Str(headerNames[id]) } else { toLowerCaseStr(name) }
+        let key = if (id >= 0) { Str.empty } else { toLowerCaseStr(name) }
         let trimmed = checkFieldValue(value)
         if (!trimmed.isEmpty()) {
-            add(key, id, trimmed)
+            if (id >= 0) {
+                addKnown(id, trimmed)
+            } else {
+                add(key, id, trimmed)
+            }
         }
     }
 
@@ -351,15 +359,20 @@ public class HttpHeaders <: Iterable<(String, Collection<String>)> {
 
     // Only for generated fields with a known slot and an already valid value.
     func addKnown(id: Int64, value: String): Unit {
-        if (let Some(hv) <- slot(id)) {
-            hv.add(value)
+        expand()
+        if ((present & (1 << id)) != 0) {
+            expandedSlot(id).getOrThrow().add(value)
         } else {
-            setKnown(id, value)
+            storeKnown(id, value)
         }
     }
 
     func setKnown(id: Int64, value: String): Unit {
         expand()
+        storeKnown(id, value)
+    }
+
+    private func storeKnown(id: Int64, value: String): Unit {
         store(id, HeaderValue(value))
         present |= 1 << id
         headerMask |= 1u64 << UInt64(id)
@@ -381,7 +394,7 @@ public class HttpHeaders <: Iterable<(String, Collection<String>)> {
      */
     public func set(name: String, value: String): Unit {
         let id = Str(name).headerId()
-        let key = if (id >= 0) { Str(headerNames[id]) } else { toLowerCaseStr(name) }
+        let key = if (id >= 0) { Str.empty } else { toLowerCaseStr(name) }
         let trimmed = checkFieldValue(value)
         if (!trimmed.isEmpty()) {
             put(key, id, HeaderValue(trimmed))
@@ -479,7 +492,7 @@ public class HttpHeaders <: Iterable<(String, Collection<String>)> {
                 buf.appendLength(generatedLength)
                 continue
             }
-            let value = slot(id).getOrThrow()
+            let value = expandedSlot(id).getOrThrow()
             if (id == HDR_CONNECTION && value.isSingle() && value.single == "keep-alive") {
                 buf.append(WIRE_CONN_KEEP_ALIVE)
                 continue

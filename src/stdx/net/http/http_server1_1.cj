@@ -270,6 +270,7 @@ private const COALESCE_SCRATCH_MAX = 16 * 1024
 // window on TCP. Other transports reuse a contiguous scratch array up to 16 KiB.
 private class ResponseBuffer <: HeaderBuffer {
     private var data = Str.empty.raw
+    private var chunkPrefix = Str.empty.raw
     private var head: ?NativeBuf = None
     private var size = 0
 
@@ -398,6 +399,19 @@ private class ResponseBuffer <: HeaderBuffer {
             data[end + 1] = LF
         }
         size = end + 2
+    }
+
+    func appendChunkPrefix(length: Int64): Unit {
+        if (head.isNone()) {
+            reserve(size + 18)
+            size = putChunkPrefix(data, size, length)
+        } else {
+            if (chunkPrefix.isEmpty()) {
+                chunkPrefix = Array<Byte>(18, repeat: 0)
+            }
+            let end = putChunkPrefix(chunkPrefix, 0, length)
+            append(Str(chunkPrefix[..end]))
+        }
     }
 
     public func append(str: Str): Unit {
@@ -1180,8 +1194,7 @@ class HttpEngineConn1 <: HttpEngineConn & BodyProviderConn {
             buf.statusLine(response.version, response.status)
             response.headers.writeTo(buf)
             if (raw.length > 0) {
-                buf.append(raw.length.toHexString())
-                buf.append(WIRE_CRLF)
+                buf.appendChunkPrefix(raw.length)
                 buf.append(Str(raw.rawBody))
                 buf.append(WIRE_CRLF)
             }

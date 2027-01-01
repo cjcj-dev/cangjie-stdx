@@ -83,6 +83,34 @@ private class CountingPipeSocket <: StreamingSocket {
     }
 }
 
+@Test
+func testChunkPrefixAndFallback(): Unit {
+    let sock = CountingPipeSocket(["aF\r\n0000\r\nF;ext=1\r\n".toArray(), "1\r".toArray(), "\n".toArray()])
+    let conn = BufferedConn(sock)
+    conn.logger = mutexLogger()
+    conn.fill()
+    let reader = conn.bufferedReader
+    @Expect(reader.tryChunkSize(), Some(175i64))
+    @Expect(reader.tryChunkSize(), Some(0i64))
+    @Expect(reader.tryChunkSize().isNone(), true)
+    @Expect(conn.readLine(strictCrlf: true).toString(), "F;ext=1")
+    conn.fill()
+    @Expect(reader.tryChunkSize().isNone(), true)
+    @Expect(conn.readLine(strictCrlf: true).toString(), "1")
+    let expected = StringBuilder()
+    for (n in [0, 1, 15, 16, 255, 256, 4095, 4096, 65536]) {
+        let payload = Array<Byte>(n, repeat: b'x')
+        conn.writeChunk(payload)
+        if (n > 0) {
+            expected.append(n.toHexString())
+            expected.append("\r\n")
+            expected.append(String.fromUtf8(payload))
+            expected.append("\r\n")
+        }
+    }
+    @Expect(sock.writtenString(), expected.toString())
+}
+
 private func runMockServer(sock: CountingPipeSocket, handler: (HttpContext) -> Unit): Unit {
     let srv = ServerBuilder().addr("127.0.0.1").port(0).build()
     srv.logger.level = LogLevel.OFF

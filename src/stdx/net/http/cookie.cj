@@ -10,6 +10,11 @@ package stdx.net.http
 
 import std.time.*
 import std.collection.*
+import std.sync.AtomicOptionReference
+
+private class CookieText {
+    CookieText(let value: String) {}
+}
 
 /**
  * let isTokenTableArr: Array<Rune> = [
@@ -51,6 +56,9 @@ public class Cookie {
     // notice that attributes with unrecognized attribute-names are ignored
     // RFC 6265 5.2.
     var _others = ArrayList<String>()
+    // Parsing finishes before publication. The mutable extension list is
+    // deliberately not part of Set-Cookie output.
+    private let formatted = AtomicOptionReference<CookieText>()
 
     /**
      * construct a cookie, do some to check
@@ -159,7 +167,10 @@ public class Cookie {
      * @return set-cookie string which is used in response's Set-Cookie header.
      */
     public func toSetCookieString(): String {
-        var cookieStringBuilder: StringBuilder = StringBuilder()
+        if (let Some(text) <- formatted.load()) {
+            return text.value
+        }
+        let cookieStringBuilder = StringBuilder(cookieName.size + cookieValue.size + 64)
         cookieStringBuilder.append(cookieName)
         cookieStringBuilder.append("=")
         // Processing value
@@ -198,7 +209,9 @@ public class Cookie {
         if (httpOnly) {
             cookieStringBuilder.append("; HttpOnly")
         }
-        return cookieStringBuilder.toString()
+        let result = cookieStringBuilder.toString()
+        formatted.store(CookieText(result))
+        return result
     }
 }
 

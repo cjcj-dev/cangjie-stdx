@@ -264,6 +264,22 @@ class HeaderTable {
         let fieldName = field[0]
         let val = field[1]
 
+        // Exact static matches always precede dynamic entries. Leave name-only
+        // and nonstandard values to the normal table search.
+        if (!fieldName.isEmpty() && fieldName[0] == b':') {
+            match (fieldName) {
+                case ":method" =>
+                    if (val == "GET") { return EntryIndex(2) }
+                    if (val == "POST") { return EntryIndex(3) }
+                case ":path" where val == "/" => return EntryIndex(4)
+                case ":scheme" =>
+                    if (val == "https") { return EntryIndex(7) }
+                    if (val == "http") { return EntryIndex(6) }
+                case ":status" where val == "200" => return EntryIndex(8)
+                case _ => ()
+            }
+        }
+
         var staticNameIdx: Int64 = 0
         if (let Some(bucket) <- STATIC_NAME_MAP.get(fieldName)) {
             if (bucket.firstValue == val) {

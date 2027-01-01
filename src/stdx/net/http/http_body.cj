@@ -489,6 +489,9 @@ class HttpChunkedBodyProvider <: InputStream & Resource {
      * chunk-size = 1 *HEXDIG
      */
     private func readChunkSize(): Int64 {
+        if (let Some(size) <- conn.bufferedReader.tryChunkSize()) {
+            return size
+        }
         let line = readLine()
         let chunkSize = match (line.splitFirst(SEMICOLON)) {
             case Some(s) => s

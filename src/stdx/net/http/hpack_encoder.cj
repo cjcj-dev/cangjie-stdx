@@ -197,7 +197,11 @@ class Encoder {
                 match (index) {
                     // Indexed Header Field Representation (prefix 1, 7-bit)
                     case EntryIndex(idx) =>
-                        writeInt(idx, 0x80u8, 7)
+                        if (idx < 127) {
+                            writeByte(0x80u8 | Byte(idx))
+                        } else {
+                            writeInt(idx, 0x80u8, 7)
+                        }
                         if (trace) {
                             httpLogTrace(logger,
                                 "[${this.name}.Encoder#encode] header:(${field[0]}: ${field[1]}), EntryIndex(${idx})")

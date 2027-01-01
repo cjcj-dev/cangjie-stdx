@@ -598,7 +598,8 @@ class ClientStream {
         }
 
         for ((k, v) in req.headers.map) {
-            if (H2_EXCLUDE_HEADERS.contains(k.toString())) {
+            let name = k.toString()
+            if (H2_EXCLUDE_HEADERS.contains(name)) {
                 continue
             }
             // the h2 connection goes through a CONNECT tunnel, so the
@@ -612,7 +613,7 @@ class ClientStream {
                 continue
             }
 
-            headers.add((k.toString(), v.toString()))
+            headers.add((name, v.toString()))
         }
         engineConn?.writeHeaders(headers, streamEnd: streamEnd)
         httpLogDebug(logger, "[ClientStream#writeHeaders] finish write header of stream: ${streamId}")
